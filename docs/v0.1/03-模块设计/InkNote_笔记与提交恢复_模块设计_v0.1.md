@@ -55,7 +55,7 @@ aborted → preparing      仅限用户显式 retry，attemptNo + 1
 3. 按第 7 节把显式附件序列化到最终 Markdown，再用 AST 得到最终 note_assets、标题和搜索文本。append 的完整结果包含旧正文/旧图。未知/外部路径保留禁用文本，不登记或访问。
 4. 将完整成品写 .staging/save/operationId/attemptNo/，完成 fsync/校验，短事务记录基线、expectedHash、stagePath、pendingEffects 并改 prepared。stage 只存新成品，不备份旧正文。
 5. 再核对目标未离开基线；未知内容停止、不合并。write-file-atomic 写入冻结成品，保留 stage 到 applied，不先删旧文件。Windows 文件语义待原型验证，不承诺外部并发编辑兼容。
-6. 一个短事务更新 notes 缓存、完整 note_assets，应用仍有效素材决定，调用 M05 finalize：加载完整成品、清空额外附件和已消费决定、同步 editSeq/savedSeq、推进 contextEpoch 并失效旧 job/candidate；清 activeOperationId，标 applied 并存去重结果。上下文失效只更新本地行，网络终止在提交后尽力执行。
+6. 一个短事务更新 notes 缓存、完整 note_assets，应用仍有效素材决定，调用 M05 finalize：加载完整成品、清空额外附件和已消费决定、同步 editSeq/savedSeq、推进保存 contextEpoch；保留生成任务/候选，清 activeOperationId 后仅在本地继续等待保存锁的结果落盘，标 applied 并存去重结果。删除目标等失效操作仍在提交后尽力终止网络。
 7. 第 6 步提交后才发正式成功，随后清理 stage 和大字段；清理失败不重写文件/决定，不把已保存改为失败。
 
 prepared 前已知未写入可 aborted；prepared 后不确定必须 pendingRecovery。文件已替换而 DB 暂时失败不能返回 saved，也不能回滚 DB 后假定文件未变。回调和文件阶段更新核对当前 attemptNo，旧 attempt 的迟到结果不能提交到新 attempt。

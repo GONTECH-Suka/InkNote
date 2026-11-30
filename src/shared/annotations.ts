@@ -15,3 +15,10 @@ export const sourceSchema = z.object({ appName: z.string().max(256).optional(), 
 export type AnnotationDocument = z.infer<typeof annotationSchema>;
 export type MaterialSource = z.infer<typeof sourceSchema>;
 export const emptyAnnotations = (): AnnotationDocument => ({ schemaVersion: 1, items: [], crops: [] });
+export function textAnnotations(document: AnnotationDocument) {
+  let question = 0, comment = 0;
+  return document.items.flatMap(item => {
+    if (item.kind !== 'question' && item.kind !== 'comment') return [];
+    return [{ item, label: item.kind === 'question' ? `Q${++question}` : `C${++comment}`, scope: item.rect ? '所选区域' : '整张图片' }];
+  });
+}

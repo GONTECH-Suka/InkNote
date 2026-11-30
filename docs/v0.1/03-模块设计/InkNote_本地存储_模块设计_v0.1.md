@@ -115,3 +115,12 @@ schema 3→4 增加 note_deletions(note_id PK/FK notes, relative_path)，在事�
 schema 4→5 事务增加 materials.deleted_at 与 material_cleanup(asset_id PK/FK assets, relative_path)，不改变旧正文、素材与图片。删除素材前检查所有已保存笔记引用，有任何引用则整批禁止。事务先记录素材墓碑及原图/成品清理意图，再进行 assets 范围内的受控 unlink；无递归目录删除。
 
 当前打开文件的内存图片引用、active/retained 编辑记录及已保存笔记均受保护。受保护资源保留并出队，当前不承诺后续自动回收。其他文件清理失败返回待清理数量，记录仍在队列，启动恢复后重试。素材墓碑与资源元数据保留，列表/编辑/输出排除墓碑，旧 importId 不复活删除项。无素材回收站或新版本历史功能。
+
+## 补充：schema 6 与生成状态（2026-11-30）
+
+schema 5→6 事务增加 generation_jobs（previewId 唯一、draft FK ON DELETE CASCADE、上下文、状态、候选引用、测试类型/结果）和 generation_preview_files（私有图路径索引）。无 Token、HTTP 响应头、OCR 文本或完整请求档案。候选为有界文件，未落盘只保留一份内存结果。重启清理私有输入副本、标记未终结任务 interrupted，无自动网络重试；已持久候选保持可读。普通保存保留生成任务和候选；关闭已保存笔记保留成功候选，目标删除或未保存新文件丢弃才使旧生成失效，事务提交后才 abort。素材清理同时保护预览和持久候选正在引用的图片。
+
+
+## 补充：schema 7 与分次编排（2026-11-30）
+
+schema 6→7 在同一事务为 generation_jobs 增加 applied_ids、asset_ids、candidate_quality，并建立 generation_result_cleanup 清理索引。成功替换、放弃和目标删除时登记旧候选文件清理；删除失败下次启动重试。旧候选资源引用在恢复时从已有 Markdown 补全，title 缺失时从已有 H1 兼容读取。保存后的 noteId 是候选重开关联，重新取得当前编辑授权后才绑定新 draftId。最近异常返回可与最近可用结果并存供核对，异常返回不替换可用候选；新的可用结果替换两者。

@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
-import sharp from 'sharp';
-import { randomUUID } from 'node:crypto';
 import { openLibrary } from '../src/service/library';
 import { createEditorPreferences } from '../src/main/preferences';
 import type { Result } from '../src/shared/contracts';
@@ -28,11 +26,10 @@ test('notes edit directly: manual Ctrl+S, persisted automatic saving, and cancel
     const record = value(await api.drafts.open({ intent: 'create' })); const editor = value(await api.drafts.acquireEditor({ draftId: record.id }));
     value(await api.drafts.save({ draftId: record.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 文件笔记\n\n原正文', attachmentAssetIds: [] } }));
     const saved = value(await api.notes.save({ draftId: record.id, expectedEditSeq: 1 }));
-    const clipboardImage = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#ffffff' } }).png().toBuffer() }));
     value(await api.drafts.close({ draftId: record.id, leaseId: editor.leaseId, action: 'retain' }));
     window.inknote = { ...api, preferences, runtime: { getState: async () => ({ state: 'ready', libraryEpoch: 'test' }), chooseLibrary: async () => { throw Error('unused'); },
       onStateChanged: () => () => {}, onCloseRequested: () => () => {}, copyText: async () => {}, confirmClose: async () => {},
-      importClipboard: async () => ({ ok: true, value: clipboardImage }), getAssetUrl: async () => ({ ok: false, error: { code: 'TEST_NO_BROWSER_RESOURCE', messageKey: 'TEST_NO_BROWSER_RESOURCE', actions: [] } }) } };
+      importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async () => ({ ok: false, error: { code: 'TEST_NO_BROWSER_RESOURCE', messageKey: 'TEST_NO_BROWSER_RESOURCE', actions: [] } }) } };
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); Range.prototype.getClientRects = () => [] as unknown as DOMRectList; Range.prototype.getBoundingClientRect = () => new DOMRect();
     const { App } = await import('../src/renderer/src/App');
     const button = (name: string) => Array.from(host.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === name || node.textContent === name)!;
@@ -65,9 +62,7 @@ test('notes edit directly: manual Ctrl+S, persisted automatic saving, and cancel
     await type('# 文件笔记\n\n保存期间继续输入的第二段'); await act(async () => { await delay(1200); releaseWrite(); });
     await settle(() => host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
     expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain('保存期间继续输入的第二段');
-    await click('从剪贴板加入图片'); await settle(() => Boolean(host.querySelector('.attachments')));
-    await settle(() => host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
-    expect(value(await api.notes.read({ noteId: saved.noteId! })).images.map(image => image.assetId)).toContain(clipboardImage.asset.assetId);
+    expect(button('从剪贴板加入图片')).toBeUndefined();
     await selectMode('manual'); await type('# 文件笔记\n\n不要保存这段');
     const close = host.querySelector<HTMLButtonElement>('button[aria-label="关闭文件笔记"]')!;
     await act(async () => close.click()); expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('是否保存');

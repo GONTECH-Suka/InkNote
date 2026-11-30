@@ -1,12 +1,24 @@
 import { z } from 'zod';
 import { annotationSchema, sourceSchema } from './annotations';
 import { outputSpecSchema } from './images';
+import { generationPrepareSchema } from './generation';
 
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const cursor = z.object({ updatedAt: seq, id }).strict().optional();
 const draftId = z.object({ draftId: id }).strict();
 export const commandSchemas = {
+  'generation.prepare': generationPrepareSchema,
+  'generation.test': z.object({ kind: z.enum(['text','vision']), configRevision: id }).strict(),
+  'generation.start': z.object({ previewId: id }).strict(),
+  'generation.discardPreview': z.object({ previewId: id }).strict(),
+  'generation.get': z.object({ jobId: id }).strict(),
+  'generation.latest': draftId,
+  'generation.cancel': z.object({ jobId: id }).strict(),
+  'generation.retryPersist': z.object({ jobId: id }).strict(),
+  'generation.getCandidate': z.object({ jobId: id }).strict(),
+  'generation.markApplied': z.object({ jobId: id, blockIds: z.array(z.string().max(100)).max(10000) }).strict(),
+  'generation.resolveCandidate': z.object({ jobId: id, action: z.enum(['accept','discard']) }).strict(),
   'images.prepareOutput': z.object({ spec: outputSpecSchema }).strict(),
   'drafts.open': z.object({ intent: z.enum(['create', 'edit', 'append']), noteId: id.optional(), seedId: id.optional() }).strict(),
   'materials.prepareDraft': z.object({ orderedMaterialIds: z.array(id).min(1).max(200), expectedEditSeqs: z.array(seq).max(200), selectedAssetIds: z.array(id).max(100), trackUsageOnly: z.boolean().optional() }).strict(),

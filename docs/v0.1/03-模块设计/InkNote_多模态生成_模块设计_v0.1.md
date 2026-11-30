@@ -1,5 +1,8 @@
 # InkNote 多模态生成模块设计 v0.1
 
+> 当前进度（2026-11-30）：已实现并通过本地服务/页面自动验证，现行输入与接口见第 9 节；真实服务与原生凭据仍待人工验收。下文较早状态描述保留设计历史。
+
+
 编号 M04。依据：系统设计第 9、11、12 节；PRD AI-01～11、PRIV-01、AC-08～15/21/23。公共契约见[模块总览](InkNote_模块总览与公共契约_v0.1.md)。状态：2026-11-29 完成 MR-03/06 文档修订；真实服务、G2 与 MOD-R03/06 尚未运行验证。
 
 ## 1. 职责与复用
@@ -45,7 +48,7 @@ PreviewSnapshot 包含 previewId、draftId、生成上下文、配置版本及�
 
 ## 4. start、单次调用与取消
 
-previewId 只能消费一次，先查持久 previewId→jobId 映射，再校验失效；重复 start 返回原 job，不能再次收费。无既有 job 时核对预览的 draftId/contextEpoch/intent/target 与 M05 相同、草稿可操作且无保存锁/候选/待暂存结果；普通正文修改只使 sourceDraftSeq 变旧，不扩大冻结发送输入。
+previewId 只能消费一次，先查持久 previewId→jobId 映射，再校验失效；重复 start 返回原 job，不能再次收费。无既有 job 时核对预览的 draftId 与授权编辑会话仍有效、文件可操作且无保存锁/待暂存结果；普通保存不改变冻结输入，已有候选不阻止主动再次整理；普通正文修改只使 sourceDraftSeq 变旧，不扩大冻结发送输入。
 
 一个模型槽位覆盖生成和两类测试，不自动排队。先持久化 queued job 及生成上下文，保证本地 seed 可恢复，再取得批准配置的 Token 并发一次请求；存储失败不发送。全应用只保留一份内存待暂存结果，存在 persistencePending 时阻止新生成并展示处理入口；已释放的模型槽位仍可用于用户主动模型测试，不与离线记录混淆。
 
@@ -61,7 +64,7 @@ persistencePending → cancelled / superseded / interrupted
 
 queued 取消不发送；running 取消先作终态标记、终止 AbortSignal，立即让 UI 继续操作。模型槽位在本地传输关闭/清理后释放，不等待候选落盘；取消、超时或 superseded 后的迟到回调不能成为候选。服务端可能继续处理/计费，不能宣称费用撤销。
 
-每个回调及候选落盘事务都核对 jobId、执行代次、libraryEpoch、job 当前状态和草稿上下文。正式保存、换目标/意图、丢弃推进 M05 contextEpoch，并在同一事务标记旧 job superseded、清候选；提交后才尽力 abort 传输。不能仅用 sourceDraftSeq 警告允许跨意图采用。retained 稿上下文不变，任务可正常完成，通知工作台恢复入口。
+每个回调及候选落盘事务都核对 jobId、执行代次、libraryEpoch、job 当前状态和草稿上下文。普通编辑和正式保存允许任务继续，sourceDraftSeq 标识发送快照，不作为覆盖正文的授权。关闭已保存笔记保留成功候选，重开按 noteId 找回并重新绑定受控编辑会话；删除笔记和丢弃未保存新文件使任务失效，提交后才尽力 abort。分次采用见《笔记编排模块设计》。
 
 SDK 非流式、maxRetries=0，超时初值 120 秒；禁自动修复/重发，3xx 不跟随且不转发 Token。模型失败只能由用户重新 prepare/start。服务重启将 queued/running/persistencePending 标 interrupted，preview 失效，内存结果不承诺找回，不自动重发；已 completed 且持久化的候选仍由 M05 恢复。
 
@@ -75,7 +78,6 @@ SDK 非流式、maxRetries=0，超时初值 120 秒；禁自动修复/重发，3
 type ModelResult = {
   title: string;
   sourceMarkdown: string;
-  suggestedQuestions: string[];
   analysisMarkdown: string;
   imageReports: { imageId: string;
     state: 'readable' | 'uncertain' | 'unreadable'; warning: string }[];
@@ -86,9 +88,13 @@ type ModelResult = {
 
 开发者模板不授予模型文件/网络能力。来源和图片引用由应用拼接，模型 Markdown 中的路径/HTML/链接仍经 M09 禁用策略，不能直接登记 assets。
 
+当前提示词版本为 `inknote-md-5`：输出只整理笔记与回答已提出的问题，不再生成建议追问、推荐问题或聊天式结尾。协议移除 suggestedQuestions 字段，应用不再追加对应章节；旧模型若仍返回该额外字段，忽略它且不影响正常正文解析。下述 v4 引入的图片前置规则继续保留。既有已保存笔记与保留候选不自动改写。
+
+提示词版本 `inknote-md-4`：生成笔记先看图再读解释，默认顺序为标题、应用插入的相关图片、标注重点、来源摘要/问题解答及其他有内容的章节。模型不输出图片路径、占位说明或重复图片章节，标注解读使用实际 imageId 对应前面的图片。应用将本次图片按输入顺序放在标题后的首个内容块之前，不再将生成图片统一追加到末尾。仅影响新生成候选；既有笔记与保留候选的用户布局不自动改动。
+
 ## 6. 候选持久化与本地重试（MR-06）
 
-正常顺序：校验模型结果和生成上下文 → 将需保留图片发布成普通资源（已正式登记则复用）→ 一个短事务再次核对 M05 上下文并写唯一候选、标 completed → 发事件 → 清无引用发送副本。候选只改元数据，不替换人工正文。正式保存锁存在时仍不能采用；保存成功的同一 finalize 事务会失效该候选，保存失败且上下文未变则保留。
+正常顺序：校验模型结果和生成上下文 → 将需保留图片发布成普通资源（已正式登记则复用）→ 一个短事务再次核对 M05 上下文并写唯一候选、标 completed → 发事件 → 清无引用发送副本。候选只改元数据，不替换人工正文。正式保存锁存在时仍不能采用；保存成功后保留候选，并可仅在本地继续完成等待锁释放的结果落盘。
 
 模型建议单列；用户原文由应用从冻结本地记录组装。invalid 结果可保留受限长度纯文本候选供手工核对，不存完整 SDK 响应、headers、推理过程或请求档案，不自动修复 JSON。结果容量按草稿上限校验，超限明确提示而非截断后称完整。
 
@@ -103,7 +109,7 @@ type ModelResult = {
 3. 只重试必要图片发布和候选事务，最终事务再次核对上下文；复用同 jobId、candidateId 和资源 ID，失败仍 pending。此路径绝不调用 Token 获取、模型 Adapter 或网络，也不消耗 preview 再 start。
 4. 成功 completed 后清内存/无引用临时图；cancel 可放弃 pending 结果，稿件/素材不删。进程重启后 resultAvailable=false，返回 RESULT_NOT_AVAILABLE，并说明重新生成是用户另行批准的新请求。
 
-如果上下文已被保存/换目标/丢弃推进，取消/失效优先于本地重试；即使异步图片发布已完成，最终事务也不得把候选写回旧稿，孤立正式资源按 M07 规则保留，不误删已有图。
+如果目标被删除或未保存新文件被丢弃，取消/失效优先于本地重试；即使异步图片发布已完成，最终事务也不得把候选写回旧稿，孤立正式资源按 M07 规则保留，不误删已有图。
 
 ## 7. 两类测试与失败分类
 
@@ -127,3 +133,10 @@ MODEL_AUTH_FAILED、MODEL_RATE_LIMITED、MODEL_ENDPOINT_INVALID、MODEL_TIMEOUT�
 | MOD-R06 | 候选写失败后 requestCount=1，恢复磁盘经 retryPersist 成功仍为 1；重试重放、取消和进程重启均安全 |
 
 GEN-T01～07 用受控测试传输和真实本地库，GEN-T08 为用户主动配置后的真实服务测试。PRD 内容质量固定样例另做人工核对，不以 Schema 通过代替内容验收。
+## 9. 当前实现与已确认输入修订（2026-11-30）
+
+本节替代旧逐项问题输入，按用户确认提交：截图笔记的批准 Markdown、开发者内置输出模板、对应图片。当前 generation.prepare 接收 draftId、expectedDraftSeq、configRevision、approvedMarkdown、可选 assetIds、taskText、analysisEnabled；返回冻结图片编号/尺寸、实际 Markdown/模板、目的地、字节量、过期时间。只准当前文件图片，不回读原标注补发删去的文字；用户通过标注成品/文字表达局部意图，不增加 OCR 元数据。
+
+公共命令为 prepare/discardPreview/start/get/latest/cancel/retryPersist/getCandidate/markApplied/resolveCandidate，generation.test 为 M08 共用槽位入口。Token 经受控 main/utility RPC 获取，不通过这些命令返回。候选按 Markdown 结构分次插入当前文件，标题独立采用、图片引用可移动，所有变化进入统一编辑器撤销与保存链路。schema 7 保留候选采用标记、资源引用及清理索引，重启中断未完成任务而不重发。详见[笔记编排模块设计](InkNote_笔记编排_模块设计_v0.1.md)。
+
+实现及测试证据见[实施记录](../06-实施/InkNote_模型接入实施_2026-11-30.md)。真实服务 GEN-T08、内容质量与原生加密仍待验收，不宣称全部关卡完成。

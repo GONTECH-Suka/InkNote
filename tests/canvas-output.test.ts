@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Result } from '../src/shared/contracts';
+import { generationFixture, value } from './support/generation-fixture';
 
 Konva.setCanvasBackend({ name: 'test-native-canvas',
   createCanvas: () => createCanvas(300, 300) as unknown as HTMLCanvasElement,
@@ -82,4 +83,29 @@ test('a real Konva annotated image can be published and saved as a portable offl
     const original = value(await library.readAsset({ assetId: material.asset.assetId }));
     expect(Buffer.from(original.bytes)).toEqual(bytes);
   } finally { library.close(); await rm(folder, { recursive: true, force: true }); }
+});
+test('multimodal generation sends the marked image with numbered questions and rules explaining the visual marks', async () => {
+  const fixture = await generationFixture({ imageSize: { width: 160, height: 100 } });
+  try {
+    value(await fixture.api.materials.updateAnnotations({ materialId: fixture.image.materialId, expectedEditSeq: 0, source: {}, annotations: { schemaVersion: 1, crops: [], items: [
+      { id: randomUUID(), kind: 'pen', points: [15,30,100,30], color: '#ff0000', widthPx: 3 },
+      { id: randomUUID(), kind: 'question', rect: { x: 10, y: 5, width: 120, height: 35 }, text: '红色划线处为什么这样设计？' },
+    ] } }));
+    const output = value(await fixture.api.images.prepareOutput({ spec: { materialId: fixture.image.materialId, editSeq: 1, range: 'full', includeAnnotations: true } }));
+    if (output.kind !== 'render') throw Error('render expected');
+    const original = value(await fixture.library.readAsset({ assetId: fixture.image.asset.assetId }));
+    const canvas = renderOutputCanvas(output.ticket, await loadImage(Buffer.from(original.bytes)) as unknown as CanvasImageSource);
+    const asset = value(await fixture.api.images.completeOutput({ ticketId: output.ticket.ticketId, bytes: Buffer.from(canvas.toDataURL('image/png').split(',')[1], 'base64') }));
+    const seed = value(await fixture.api.materials.prepareDraft({ orderedMaterialIds: [fixture.image.materialId], expectedEditSeqs: [1], selectedAssetIds: [asset.assetId], trackUsageOnly: true }));
+    const note = value(await fixture.api.drafts.open({ intent: 'create', seedId: seed.seedId })); value(await fixture.api.drafts.acquireEditor({ draftId: note.id }));
+    const preview = value(await fixture.api.generation.prepare({ draftId: note.id, expectedDraftSeq: 0, configRevision: fixture.revision, taskText: '', analysisEnabled: false }));
+    const job = value(await fixture.api.generation.start({ previewId: preview.previewId })); expect((await fixture.wait(job.jobId)).state).toBe('completed');
+    const request = JSON.parse(fixture.requests[0]), rules = request.messages[0].content as string;
+    for (const mark of ['圈画','高亮','箭头','勾号','叉号','Q1','C1']) expect(rules).toContain(mark);
+    const content = request.messages[1].content as { type: string; text?: string; image_url?: { url: string } }[];
+    expect(content[0].text).toContain('Q1 · 所选区域'); expect(content[0].text).toContain('红色划线处为什么这样设计？');
+    const sent = Buffer.from(content.find(item => item.type === 'image_url')!.image_url!.url.split(',')[1], 'base64');
+    const pixel = await sharp(sent).extract({ left: 80, top: 30, width: 1, height: 1 }).removeAlpha().raw().toBuffer(); expect([...pixel]).toEqual([255,0,0]);
+    const originalPixel = await sharp(original.bytes).extract({ left: 80, top: 30, width: 1, height: 1 }).removeAlpha().raw().toBuffer(); expect([...originalPixel]).toEqual([255,255,255]);
+  } finally { await fixture.close(); }
 });

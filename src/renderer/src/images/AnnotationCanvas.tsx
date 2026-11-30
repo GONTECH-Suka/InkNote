@@ -16,10 +16,11 @@ const toolHints: Record<Tool, string> = {
   comment: '拖动框选要说明的区域，再填写批注。',
 };
 export interface CaptureCanvasLayout { scale: number; toolbar: HTMLElement | null }
-export function AnnotationCanvas({ material, annotations, readOnly, onChange, undo, redo, canUndo, canRedo, captureLayout }: {
+export function AnnotationCanvas({ material, annotations, readOnly, onChange, undo, redo, canUndo, canRedo, captureLayout, onToolChange }: {
   material: MaterialSnapshot; annotations: AnnotationDocument; readOnly: boolean;
   onChange: (document: AnnotationDocument) => void; undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean;
   captureLayout?: CaptureCanvasLayout;
+  onToolChange?(): void;
 }) {
   const [image, setImage] = useState<HTMLImageElement | null>(null); const [error, setError] = useState('');
   const [retry, setRetry] = useState(0); const [tool, setTool] = useState<Tool>(captureLayout ? 'pen' : 'select');
@@ -129,14 +130,14 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
   }
   const drawing = tool === 'pen' || tool === 'rect' || tool === 'highlight';
   const tools = <><div className="annotation-tools">{(['select', 'pen', 'rect', 'highlight', 'question'] as Tool[]).map(value => <button
-      key={value} title={toolHints[value]} disabled={readOnly} aria-pressed={tool === value} onClick={() => { setTool(value); setMoreOpen(false); }}>{toolNames[value]}</button>)}
+      key={value} title={toolHints[value]} disabled={readOnly} aria-pressed={tool === value} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{toolNames[value]}</button>)}
       <div className="annotation-more" ref={more} onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMoreOpen(false); more.current?.querySelector('button')?.focus(); }
       }}>
         <button disabled={readOnly} aria-expanded={moreOpen} aria-controls={moreId} title="批注与裁剪工具"
           aria-pressed={tool === 'crop' || tool === 'comment'} onClick={() => setMoreOpen(!moreOpen)}>{tool === 'crop' || tool === 'comment' ? toolNames[tool] : '更多'}</button>
         {moreOpen && <div className="annotation-more-options" id={moreId} role="group" aria-label="更多标注工具">{(['comment', 'crop'] as Tool[]).map(value =>
-          <button key={value} disabled={readOnly} title={toolHints[value]} onClick={() => { setTool(value); setMoreOpen(false); }}>{toolNames[value]}</button>)}</div>}
+          <button key={value} disabled={readOnly} title={toolHints[value]} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{toolNames[value]}</button>)}</div>}
       </div>
       {drawing && <input aria-label="标注颜色" title={tool === 'highlight' ? '高亮颜色' : '线条颜色'} type="color" value={color} disabled={readOnly} onChange={event => setColor(event.target.value)} />}
       {(tool === 'pen' || tool === 'rect') && <label className="annotation-style-control">粗细<select aria-label="线宽" title="线条粗细" value={width} disabled={readOnly} onChange={event => setWidth(Number(event.target.value))}>{[2, 4, 8, 12].map((size, index) => <option key={size} value={size}>{['细', '中', '粗', '加粗'][index]}</option>)}</select></label>}

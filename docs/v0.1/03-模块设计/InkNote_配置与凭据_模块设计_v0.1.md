@@ -1,10 +1,13 @@
 # InkNote 配置与凭据模块设计 v0.1
 
+> 当前进度（2026-11-30）：已实现并通过本地服务/页面自动验证，现行输入与接口见末尾 M08 已实现接口补充；真实服务与原生凭据仍待人工验收。下文较早状态描述保留设计历史。
+
+
 编号 M08。依据：系统设计第 9.1/9.4、13 节；PRD AI-08～11、PRIV-01。公共契约见[模块总览](InkNote_模块总览与公共契约_v0.1.md)，API 事实参考[技术依据核查](../05-调研/InkNote_技术依据核查_v0.1.md)。状态：2026-11-29 完成 MR-05 文档修订；配置交错、系统加密与打包待 G0/MOD-R05 验证。
 
 ## 1. 职责与数据
 
-管理一个生效模型配置、配置版本、两个独立测试结果和加密 Token。main 独占 safeStorage 与配置文件，service 只在用户主动测试/生成时获得该次请求所需的内存 Token；renderer 只知道 Token 是否已设置，不能通过普通读取找回原文。
+管理一个生效模型配置、配置版本、两个独立测试结果和加密 Token。main 独占 safeStorage 与配置文件，service 只在用户主动测试/生成时获得该次请求所需的内存 Token；renderer 只获取配置状态及用于辨认的 Token 末四位，不能通过普通读取找回原文。
 
 | 数据 | 位置与规则 |
 | --- | --- |
@@ -26,7 +29,7 @@ model.test({ kind: 'text' | 'vision'; configRevision: string })
   -> Result<{ jobId: string }>;
 ```
 
-PublicModelConfig 仅含服务基础地址、模型名、revision、tokenConfigured、加密能力与两个测试状态。tokenUpdate=keep 不解密后返回；clear 删除活动引用并使模型调用不可用，不影响离线记录。配置变更不自动发请求、不自动运行测试，不依赖 /models。
+PublicModelConfiguration 仅含服务基础地址、模型名、revision、tokenConfigured、可选 tokenSuffix、加密能力与两个测试状态。main 在本地读取受保护凭据以提取末四位，只返回后缀，不将明文或后缀另行写入偏好文件；Token 长度不超过四位时不返回后缀，避免泄露完整凭据。凭据无法解锁时仍可编辑配置，界面保留遮罩。tokenUpdate=keep 保留现有凭据；clear 删除活动引用并使模型调用不可用，不影响离线记录。界面移除更新方式选择，新输入使用密码框、显示圆点及末四位供核对，填入新值直接保存替换，留空保存保留原凭据。配置变更不自动发请求、不自动运行测试，不依赖 /models。
 
 内部 `getRequestConfig(revision, purpose)` 仅允许 M04 的已验证 start/test 调用，返回快照和短作用域 Token；普通 preload 不提供它。主进程必须检查调用来源和用途，禁止通用“解密字符串”IPC。
 
@@ -71,7 +74,7 @@ decrypt 报损坏/系统账户变化等错误时显示需要重新填写 Token�
 
 ## 6. 验证
 
-- CONFIG-T01：读取配置只能获得 tokenConfigured；Token 不进入 SQLite、正文、日志、renderer 持久状态或错误栈展示。
+- CONFIG-T01：读取配置只能获得 tokenConfigured 与可选末四位；完整 Token 不进入 SQLite、正文、日志、renderer 持久状态或错误栈展示。
 - CONFIG-T02：URL 基础路径/尾斜杠/完整端点/非法协议/用户信息，目标正确且不会拼两次 chat/completions。
 - CONFIG-T03：replace/keep/clear、凭据写失败、配置写失败、清理失败、重启，对外只见旧或新完整配置。
 - CONFIG-T04：加密能力不可用、密文损坏，明确提示重填/离线，不生成明文备份；打包后验证实际 safeStorage 返回类型。
@@ -86,3 +89,9 @@ Windows 用户账户与安装包是首版测试环境。macOS Keychain 与权限
 preferences.get() 与 preferences.setSaveMode({ saveMode: 'manual' | 'auto' }) 由 main 持有，专用命名 IPC 仅工作台可用。默认 manual；auto 为停止输入 1000ms 后写入真实笔记文件。设置位于应用 userData/preferences.json 的 editorSaveMode，不是库内数据，也不是模型配置。
 
 createEditorPreferences 使用同一修改队列读最新完整对象、合并该字段、write-file-atomic 持久化，成功后才更新 UI；保留其他设置字段。未来模型设置必须接入同一个偏好写入所有者，不能另写整份文件。读取失败明确提示并让编辑器以手动模式继续，不能静默开启自动保存或覆盖损坏配置。已开始的文件提交不因切换模式而回滚；切换只控制后续调度。
+
+## 补充：M08 已实现接口（2026-11-30）
+
+model.getConfiguration/configure、model.test/getTest/cancelTest 已由命名 preload 接入。PublicModelConfiguration 使用 revision 字段，test 输入 configRevision。一个 createEditorPreferences 所有者为保存设置、模型提交与测试回调提供同一队列，密文映射先写、偏好提交后才清孤立密文；失败保留旧活动 Token。safeStorage 使用锁定版本异步 API 和 result 字段，无明文降级。shouldReEncrypt 自动轮换留待原生验证，不假称已完成。
+
+service 只能通过 main/utility 私有 RPC 取得批准版本的请求配置，renderer 无通用解密入口。真实加密字节与故障队列由系统 Adapter 测试，实际 Windows safeStorage/Keychain/商业服务仍待验收，见[实施记录](../06-实施/InkNote_模型接入实施_2026-11-30.md)。

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, protocol, session, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, protocol, safeStorage, session, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import { imageHeaders, rendererOrigin } from './resource-policy';
 import { serviceStartupCode } from '../shared/service-startup';
 import { createEditorPreferences } from './preferences';
 import { saveModeSchema } from '../shared/preferences';
+import { ModelError, modelConfigurationSchema } from '../shared/model';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const testMode = process.env.INKNOTE_TEST_MODE === '1';
@@ -25,37 +26,66 @@ let state: RuntimeState = { state: 'noLibrary', libraryEpoch: null };
 let permitClose = false;
 let root: string | null = null;
 let restarts = 0;
+let choosingLibrary = false;
+let serviceAttempt = 0;
+let modelSettings: ReturnType<typeof createEditorPreferences> | null = null;
 let captureWindows: ReturnType<typeof createCaptureWindow> | null = null;
 const requests = new Map<string, { resolve: (result: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
 const capabilities = new Map<string, { epoch: string; windowId: number; assetId: string; expires: number }>();
+const previewCapabilities = new Map<string, { epoch: string; windowId: number; previewId: string; imageId: string; expires: number }>();
 const error = (code: string) => ({ ok: false, error: { code, messageKey: code, actions: [] } });
 const notify = () => { window?.webContents.send('inknote:runtime:stateChanged', state); };
-async function startService(selectedRoot: string, expectedExisting = false) {
+async function startService(selectedRoot: string, expectedExisting = false, beforeActivate?: () => Promise<void>) {
+  const attempt = ++serviceAttempt;
   const epoch = randomUUID();
-  capabilities.clear();
   const child = utilityProcess.fork(join(__dirname, 'service.js'), [selectedRoot, epoch, expectedExisting ? '1' : '0'], { serviceName: 'InkNote local library', stdio: 'pipe' });
   child.stdout?.on('data', () => {});
   child.stderr?.on('data', chunk => { if (testMode) console.error('InkNote service:', String(chunk)); });
-  worker = child;
-  root = selectedRoot;
-  let wasReady = false;
+  let wasReady = false, activating = false, failed = false;
   await new Promise<void>((resolveReady, rejectReady) => {
-    const timer = setTimeout(() => rejectReady(new Error('SERVICE_START_TIMEOUT')), 20_000);
+    const fail = (cause: Error) => { failed = true; clearTimeout(timer); if (worker !== child) child.kill(); rejectReady(cause); };
+    const timer = setTimeout(() => fail(new Error('SERVICE_START_TIMEOUT')), 20_000);
     child.on('message', message => {
-      if (message.epoch !== epoch || worker !== child) return;
-      if (message.type === 'startupFailed') { clearTimeout(timer); rejectReady(new Error(serviceStartupCode(message.error))); return; }
-      if (message.type === 'ready') { wasReady = true; clearTimeout(timer); state = { state: 'ready', libraryEpoch: epoch }; notify(); resolveReady(); return; }
+      if (message.epoch !== epoch || failed) return;
+      if (message.type === 'startupFailed') { fail(new Error(serviceStartupCode(message.error))); return; }
+      if (message.type === 'ready') {
+        if (activating) return; activating = true; clearTimeout(timer);
+        void (async () => {
+          try {
+            if (attempt !== serviceAttempt) throw new Error('SERVICE_START_SUPERSEDED');
+            await beforeActivate?.(); if (failed || attempt !== serviceAttempt) throw new Error('SERVICE_EXITED');
+            const previous = worker; worker = child; root = selectedRoot; wasReady = true; clearTimeout(timer);
+            capabilities.clear(); previewCapabilities.clear();
+            for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('LIBRARY_EPOCH_CHANGED')); } requests.clear();
+            state = { state: 'ready', libraryEpoch: epoch, libraryPath: selectedRoot, ...(beforeActivate ? { workspaceChanged: true } : {}) };
+            notify(); previous?.kill(); resolveReady();
+          } catch (cause) { fail(cause as Error); }
+        })(); return;
+      }
+      if (worker !== child) return;
+      if (message.type === 'modelRuntimeRequest') {
+        void (async () => {
+          try {
+            if (!modelSettings) throw new ModelError('MODEL_CONFIGURATION_UNAVAILABLE');
+            const api = modelSettings.modelRuntime;
+            const value = message.action === 'getConfiguration' ? await api.getConfiguration() : message.action === 'getRequestConfig' ? await api.getRequestConfig(message.payload.revision) :
+              message.action === 'recordTestResult' ? await api.recordTestResult(message.payload.revision, message.payload.kind, message.payload.result) : (() => { throw new ModelError('INVALID_COMMAND'); })();
+            if (worker === child) child.postMessage({ type: 'modelRuntimeReply', epoch, rpcId: message.rpcId, result: { ok: true, value } });
+          } catch (cause) { if (worker === child) child.postMessage({ type: 'modelRuntimeReply', epoch, rpcId: message.rpcId, result: error(cause instanceof ModelError ? cause.message : 'MODEL_CONFIGURATION_UNAVAILABLE') }); }
+        })(); return;
+      }
       const pending = requests.get(message.requestId);
       if (pending) { clearTimeout(pending.timer); requests.delete(message.requestId); pending.resolve(message.result); }
     });
     child.once('exit', () => {
-      clearTimeout(timer); rejectReady(new Error('SERVICE_EXITED'));
+      failed = true; clearTimeout(timer); if (!activating || wasReady) rejectReady(new Error('SERVICE_EXITED'));
       if (worker !== child) return;
       worker = null;
       state = { state: 'unavailable', libraryEpoch: null, errorCode: state.errorCode ?? 'SERVICE_EXITED' };
       for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('SERVICE_UNAVAILABLE')); }
       requests.clear(); notify();
-      if (wasReady && restarts++ === 0 && root && !permitClose) void startService(root, true).catch(cause => {
+      if (wasReady && restarts++ === 0 && root && !permitClose && !choosingLibrary) void startService(root, true).catch(cause => {
+        if (worker) return;
         state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) }; notify();
       });
     });
@@ -76,7 +106,11 @@ function sendCommand(command: ServiceCommand, payload: unknown, ownerId = window
 }
 async function boot() {
 await app.whenReady();
-const preferences = createEditorPreferences(app.getPath('userData'));
+const preferences = createEditorPreferences(app.getPath('userData'), { protection: {
+  available: () => safeStorage.isAsyncEncryptionAvailable(), encrypt: text => safeStorage.encryptStringAsync(text), decrypt: bytes => safeStorage.decryptStringAsync(bytes),
+} }); modelSettings = preferences;
+ipcMain.handle('inknote:model:getConfiguration', event => { authorize(event); return preferences.model.getConfiguration(); });
+ipcMain.handle('inknote:model:configure', (event, input) => { authorize(event); const parsed = modelConfigurationSchema.safeParse(input); return parsed.success ? preferences.model.configure(parsed.data) : error('INVALID_MODEL_CONFIGURATION'); });
 ipcMain.handle('inknote:preferences:get', event => { authorize(event); return preferences.get(); });
 ipcMain.handle('inknote:preferences:setSaveMode', (event, input) => {
   authorize(event); const mode = saveModeSchema.safeParse(input?.saveMode);
@@ -100,6 +134,12 @@ await partition.protocol.handle('app', async request => {
     const url = new URL(request.url);
     if (url.host === 'inknote' && request.method === 'GET') {
       const captureResource = captureWindows?.resource(url); if (captureResource) return captureResource;
+    }
+    if (url.host === 'inknote' && request.method === 'GET' && url.pathname.startsWith('/previews/')) {
+      const cap = previewCapabilities.get(url.searchParams.get('cap') ?? '');
+      if (!cap || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() || !window || cap.windowId !== window.webContents.id || url.pathname !== `/previews/${cap.previewId}/${cap.imageId}`) return new Response('', { status: 403 });
+      const image = await sendCommand('readPreviewImage', { previewId: cap.previewId, imageId: cap.imageId }, cap.windowId) as Result<{ bytes: Uint8Array; mime: string }>;
+      return image.ok ? new Response(new Uint8Array(image.value.bytes), { headers: imageHeaders(image.value.mime, devOrigin) }) : new Response('', { status: 404 });
     }
     if (url.host === 'inknote' && request.method === 'GET' && url.pathname.startsWith('/assets/')) {
       const assetId = url.pathname.slice(8);
@@ -125,18 +165,32 @@ await partition.protocol.handle('app', async request => {
 ipcMain.handle('inknote:runtime:getState', event => { authorize(event, true); return state; });
 ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   authorize(event);
-  if (root) return error('LIBRARY_ALREADY_OPEN');
-  const picked = await dialog.showOpenDialog(window!, { title: '选择 InkNote 本地笔记库目录', properties: ['openDirectory', 'createDirectory'] });
-  if (picked.canceled) return error('CANCELLED');
+  if (choosingLibrary || captureWindows?.isActive()) return error('CAPTURE_BUSY');
+  choosingLibrary = true;
+  const previousRoot = root; let settingsTouched = false;
   try {
-    await startService(picked.filePaths[0]);
-    await mkdir(app.getPath('userData'), { recursive: true });
-    await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot: picked.filePaths[0] }), { fsync: true });
+    const picked = await dialog.showOpenDialog(window!, { title: root ? '更换 InkNote 工作区' : '选择 InkNote 本地笔记库目录', properties: ['openDirectory', 'createDirectory'] });
+    if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
+    const selectedRoot = await realpath(picked.filePaths[0]);
+    if (root && state.state === 'ready') {
+      const currentRoot = await realpath(root);
+      if ((process.platform === 'win32' ? currentRoot.toLowerCase() === selectedRoot.toLowerCase() : currentRoot === selectedRoot)) return { ok: true, value: state };
+    }
+    await startService(selectedRoot, false, async () => {
+      await mkdir(app.getPath('userData'), { recursive: true });
+      settingsTouched = true;
+      await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot }), { fsync: true });
+    });
+    restarts = 0;
     return { ok: true, value: state };
   } catch (cause) {
     const code = serviceStartupCode(cause);
-    state = { state: 'unavailable', libraryEpoch: null, errorCode: code }; notify(); return error(code);
-  }
+    if (settingsTouched && previousRoot && root === previousRoot) try {
+      await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot: previousRoot }), { fsync: true });
+    } catch { return error('PREFERENCES_UNAVAILABLE'); }
+    if (!worker || state.state !== 'ready') { state = { state: 'unavailable', libraryEpoch: null, errorCode: code }; notify(); }
+    return error(code);
+  } finally { choosingLibrary = false; }
 });
 ipcMain.handle('inknote:runtime:copyText', (event, text) => { authorize(event); if (typeof text !== 'string' || text.length > 2_000_000) throw new Error('INVALID_TEXT'); return clipboard.writeText(text); });
 ipcMain.handle('inknote:runtime:importClipboard', async event => {
@@ -158,6 +212,13 @@ ipcMain.handle('inknote:runtime:getAssetUrl', async (event, assetId) => {
   const cap = randomUUID();
   capabilities.set(cap, { epoch: state.libraryEpoch!, windowId: event.sender.id, assetId, expires: Date.now() + 300_000 });
   return { ok: true, value: { url: `app://inknote/assets/${assetId}?cap=${cap}` } };
+});
+ipcMain.handle('inknote:runtime:getGenerationImageUrl', async (event, input) => {
+  authorize(event); if (!input || typeof input.previewId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.previewId) || typeof input.imageId !== 'string' || !/^image_[1-9][0-9]{0,4}$/.test(input.imageId)) return error('INVALID_ASSET');
+  const image = await sendCommand('readPreviewImage', input, event.sender.id) as Result<unknown>; if (!image.ok) return image;
+  for (const [id, cap] of previewCapabilities) if (cap.expires < Date.now()) previewCapabilities.delete(id);
+  const cap = randomUUID(); previewCapabilities.set(cap, { epoch: state.libraryEpoch!, windowId: event.sender.id, previewId: input.previewId, imageId: input.imageId, expires: Date.now() + 300000 });
+  return { ok: true, value: { url: `app://inknote/previews/${input.previewId}/${input.imageId}?cap=${cap}` } };
 });
 ipcMain.handle('inknote:runtime:confirmClose', event => { authorize(event); permitClose = true; window?.close(); });
 ipcMain.handle('inknote:command', async (event, message) => {
@@ -187,7 +248,7 @@ ipcMain.handle('inknote:images:completeOutput', async (event, message) => {
   if (captureWindows?.isOwner(event) && result.ok) captureWindows.trackAsset(result.value.assetId);
   return result;
 });
-ipcMain.handle('inknote:capture:begin', event => { authorize(event); return captureWindows?.begin() ?? error('CAPTURE_NOT_READY'); });
+ipcMain.handle('inknote:capture:begin', event => { authorize(event); return choosingLibrary ? error('CAPTURE_BUSY') : captureWindows?.begin() ?? error('CAPTURE_NOT_READY'); });
 ipcMain.handle('inknote:capture:getSession', event => captureWindows?.getSession(event) ?? error('CAPTURE_NOT_READY'));
 ipcMain.handle('inknote:capture:confirm', (event, input) => {
   const parsed = captureConfirmSchema.safeParse(input);
@@ -230,14 +291,15 @@ window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) even
 window.webContents.on('will-attach-webview', event => event.preventDefault());
 window.webContents.on('render-process-gone', () => {
   capabilities.clear();
+  previewCapabilities.clear();
   worker?.postMessage({ command: 'ownerDisconnected', owner: String(window!.webContents.id) });
 });
 window.on('close', event => { if (!permitClose) { event.preventDefault(); window?.webContents.send('inknote:runtime:closeRequested'); } });
-window.on('closed', () => { permitClose = true; capabilities.clear(); worker?.kill(); window = null; });
+window.on('closed', () => { permitClose = true; capabilities.clear(); previewCapabilities.clear(); worker?.kill(); window = null; });
 app.on('second-instance', () => { window?.show(); window?.focus(); });
 app.on('window-all-closed', () => app.quit());
 await window.loadURL(uiUrl);
-if (!testMode) globalShortcut.register('Control+Alt+I', () => { void captureWindows?.begin('shortcut'); });
+if (!testMode) globalShortcut.register('Control+Alt+I', () => { if (!choosingLibrary) void captureWindows?.begin('shortcut'); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 }
 void boot().catch(async cause => {

@@ -8,6 +8,12 @@
 
 不是通用 RPC、文件服务器或网络代理。只读图片、复制文字、业务命令均使用专用操作；不开放任意 FS、shell、SQL、fetch、ipcRenderer 或解密 Interface。
 
+### 工作区更换（2026-11-30）
+
+工作台通过已授权的 chooseLibrary 打开原生文件夹选择。M05 先冲刷标注、等待编排/保存并保存未保存笔记；未完成保存恢复或保存失败时不更换。main 保留旧服务并启动候选服务，候选就绪且目录设置保存后才替换 epoch、撤销旧资源能力并停止旧服务。失败销毁候选；已触及目录设置时回写原路径。同一真实目录不重复启动，启动尝试编号阻止迟到启动覆盖较新选择。截图活动与目录选择互斥，快捷键亦受约束。
+
+RuntimeState 增加可选 libraryPath 和 workspaceChanged。明确切换成功时 M05 重建工作台，清空旧标签、搜索与暂存界面状态，再加载新库；意外服务重启仍沿用 stale 保护。取消和打开失败不重建原工作台。此入口打开另一个文件夹，不复制或迁移原笔记库。
+
 ## 2. 通信与授权
 
 renderer → preload → main 校验 → utilityProcess。main/服务间使用内部消息通道；无 HTTP 监听端口。preload 以固定方法暴露 M01～M08 已定义命令和固定事件订阅，不能暴露 `invoke(channel, ...args)`。
@@ -84,3 +90,8 @@ AST 解析得到的“库内路径”还须 M07 的登记/realpath 检查；单�
 | MOD-R06 | retryPersist 授权后只触发本地调用，网络监测显示无第二次模型请求 |
 
 UI 测试可用 Playwright Electron，网络/协议、窗口授权和 Canvas 同源输出必须在安装后的生产配置验证；开发窗口能跑不等于安全策略或正常图片已经通过。
+## 补充：模型与发送图（2026-11-30）
+
+模型配置为 main 的命名 getConfiguration/configure IPC；generation 命令经过既有 Zod、窗口和 epoch 校验。worker 的专用 modelRuntimeRequest/Reply 仅在当前 utilityProcess 通道及 epoch 下受理，支持读取公开配置、读取批准 revision 的短作用域 Token 和合并测试结果，普通 renderer 无此通道。
+
+发送副本通过 app://inknote/previews/{previewId}/{imageId}?cap 提供同源只读图；cap 绑定工作台窗口、库 epoch 与短期有效期，服务再次校验 owner、preview 与副本摘要。窗口/renderer 终止或服务重启撤销 capability。原生协议待正常 Electron 环境验收；Chrome 中使用受控测试资源桥接。

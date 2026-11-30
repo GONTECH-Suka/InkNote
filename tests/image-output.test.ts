@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import Database from 'better-sqlite3';
 import { afterEach, expect, test } from 'vitest';
 import { openLibrary } from '../src/service/library';
 import type { Result } from '../src/shared/contracts';
@@ -15,8 +16,32 @@ async function setup() {
   const library = await openLibrary({ selectedRoot: folder }); cleanup.push(async () => library.close());
   const bytes = await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer();
   const imported = value(await library.importCaptured({ importId: randomUUID(), bytes }));
-  return { library, api: library.connect('window-A'), imported, bytes };
+  return { folder, library, api: library.connect('window-A'), imported, bytes };
 }
+
+test('an existing library regenerates legacy question labels while preserving old note images and reusing current outputs', async () => {
+  const { folder, library, api, imported, bytes } = await setup();
+  value(await api.materials.updateAnnotations({ materialId: imported.materialId, expectedEditSeq: 0, source: {}, annotations: {
+    schemaVersion: 1, crops: [], items: [{ id: randomUUID(), kind: 'question', text: 'Why?', rect: { x: 1, y: 1, width: 4, height: 3 } }],
+  } }));
+  const spec = { materialId: imported.materialId, editSeq: 1, range: 'full' as const, includeAnnotations: true };
+  const first = value(await api.images.prepareOutput({ spec }));
+  if (first.kind !== 'render') throw Error('render expected');
+  const legacy = value(await api.images.completeOutput({ ticketId: first.ticket.ticketId, bytes }));
+  library.close();
+  // Compatibility fixture: the previous application stored unversioned output specs.
+  const fixture = new Database(join(folder, 'library.sqlite'));
+  try { fixture.prepare('UPDATE assets SET output_spec=? WHERE id=?').run(JSON.stringify(spec), legacy.assetId); }
+  finally { fixture.close(); }
+  const reopened = await openLibrary({ selectedRoot: folder }); cleanup.push(async () => reopened.close());
+  const nextApi = reopened.connect('window-A');
+  const next = value(await nextApi.images.prepareOutput({ spec }));
+  expect(next.kind).toBe('render'); if (next.kind !== 'render') throw Error('legacy labels were reused');
+  const current = value(await nextApi.images.completeOutput({ ticketId: next.ticket.ticketId, bytes }));
+  expect(current.assetId).not.toBe(legacy.assetId);
+  expect(value(await nextApi.images.prepareOutput({ spec }))).toEqual({ kind: 'ready', asset: current });
+  expect(Buffer.from(value(await reopened.readAsset({ assetId: legacy.assetId })).bytes)).toEqual(bytes);
+});
 
 test('a plain crop is published at original pixel dimensions, reusable, and selectable for an offline draft', async () => {
   const { library, api, imported } = await setup();

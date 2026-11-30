@@ -6,7 +6,7 @@ import type { CapturedMaterial, CaptureCompleted, CaptureView } from '../shared/
 import { createDesktopCapture } from './desktop-capture';
 import { createCapture } from './capture-session';
 
-export type ServiceCommand = Command | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput';
+export type ServiceCommand = Command | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage';
 interface Options {
   session: Session; preload: string; uiUrl: string;
   runtime(): { state: string; libraryEpoch: string | null };
@@ -40,6 +40,7 @@ export function createCaptureWindow(options: Options) {
     return result;
   }
   return {
+    isActive: () => Boolean(window) || acquiring || finishing,
     isOwner: owner,
     isOwnerId(ownerId: number) { return Boolean(window && !window.isDestroyed() && window.webContents.id === ownerId); },
     isAssetAllowed(assetId: string) { return valid() && assets.has(assetId); },

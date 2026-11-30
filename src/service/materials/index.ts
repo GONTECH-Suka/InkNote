@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { FrozenDecision, MaterialDecision, MaterialSnapshot, MaterialStamp, MaterialStatus } from '../../shared/contracts';
 import { BusinessError } from '../errors';
-import { annotationSchema, sourceSchema, type AnnotationDocument, type MaterialSource } from '../../shared/annotations';
+import { annotationSchema, sourceSchema, textAnnotations, type AnnotationDocument, type MaterialSource } from '../../shared/annotations';
 
 interface MaterialRow {
   id: string; original_asset_id: string; status: MaterialStatus; edit_seq: number; state_seq: number;
@@ -37,8 +37,10 @@ export function createMaterials(db: Database.Database) {
       if (input.selectedAssetIds.some(id => !allowed.has(id))) return fail('INVALID_ASSET');
       const sections = snapshots.map((material, index) => {
         const text = [`## 素材 ${index + 1}`];
-        for (const item of material.annotations.items) {
-          if ('text' in item && item.text) text.push(`### ${item.kind === 'question' ? '用户问题' : '用户批注'}\n\n${item.text}`);
+        const entries = textAnnotations(material.annotations);
+        for (const kind of ['question', 'comment'] as const) {
+          const group = entries.filter(entry => entry.item.kind === kind && entry.item.text.trim());
+          if (group.length) text.push(`### ${kind === 'question' ? '用户问题' : '用户批注'}\n\n${group.map((entry, index) => `${index + 1}. **${entry.label} · ${entry.scope}**\n\n   ${entry.item.text.replace(/\n/g, '\n   ')}`).join('\n\n')}`);
         }
         const source = [material.source.appName, material.source.windowTitle, material.source.url].filter(Boolean);
         if (source.length) text.push(`### 来源\n\n${source.join('\n\n')}`);

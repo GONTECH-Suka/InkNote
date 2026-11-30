@@ -10,12 +10,15 @@ import { BusinessError as DomainError } from './errors';
 import { sourceSchema, type MaterialSource } from '../shared/annotations';
 import type { RectPx } from '../shared/image-geometry';
 import { createImageOutputs } from './images/outputs';
+import { createGeneration } from './model/generation';
+import { ModelError, type ModelRuntime } from '../shared/model';
+import type { createModelTransport } from './model/transport';
 
 const fail = (code: string): never => { throw new DomainError(code); };
 async function result<T>(run: () => T | Promise<T>): Promise<Result<T>> {
   try { return { ok: true, value: await run() }; }
   catch (error) {
-    const code = error instanceof DomainError ? error.message : 'STORAGE_UNAVAILABLE';
+    const code = error instanceof DomainError || error instanceof ModelError ? error.message : 'STORAGE_UNAVAILABLE';
     return { ok: false, error: { code, messageKey: code, actions: [] } };
   }
 }
@@ -33,7 +36,7 @@ interface Operation {
   pending_effects_json: string | null;
 }
 
-export async function openLibrary(options: { selectedRoot: string; fileSystem?: FileSystem; expectedExisting?: boolean }) {
+export async function openLibrary(options: { selectedRoot: string; fileSystem?: FileSystem; expectedExisting?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
   const root = await realpath(options.selectedRoot);
   const files = new LibraryFiles(root, options.fileSystem);
   const databasePath = await files.path('library.sqlite');
@@ -46,9 +49,10 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
   // A directory failure must not leave a newly created, uninitialized database behind.
   if (!exists) for (const name of ['notes', 'assets', 'cache', '.staging/save']) await files.ensureDirectory(name);
   const db = new Database(databasePath);
+  let closed = false;
   const version = db.pragma('user_version', { simple: true }) as number;
   const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 5) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
+  if (version > 7) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
   if (exists && (applicationId !== 0x494e4b4e || version < 1)) { db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
   db.pragma('foreign_keys = ON');
   db.pragma('journal_mode = WAL');
@@ -107,6 +111,20 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
       CREATE TABLE material_cleanup (asset_id TEXT PRIMARY KEY REFERENCES assets(id),relative_path TEXT NOT NULL);
       PRAGMA user_version=5;`);
   })();
+  if (version < 6) db.transaction(() => {
+    db.exec(`CREATE TABLE generation_jobs (id TEXT PRIMARY KEY,preview_id TEXT NOT NULL UNIQUE,owner TEXT NOT NULL,
+      draft_id TEXT REFERENCES drafts(id) ON DELETE CASCADE,context_epoch INTEGER NOT NULL,source_draft_seq INTEGER NOT NULL,
+      state TEXT NOT NULL,candidate_id TEXT NOT NULL,candidate_ref TEXT,error_code TEXT,test_kind TEXT,test_result TEXT);
+      CREATE TABLE generation_preview_files (preview_id TEXT NOT NULL,relative_path TEXT PRIMARY KEY);
+      PRAGMA user_version=6;`);
+  })();
+  if (version < 7) db.transaction(() => {
+    db.exec(`ALTER TABLE generation_jobs ADD COLUMN applied_ids TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE generation_jobs ADD COLUMN asset_ids TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE generation_jobs ADD COLUMN candidate_quality TEXT NOT NULL DEFAULT 'valid';
+      CREATE TABLE generation_result_cleanup (relative_path TEXT PRIMARY KEY);
+      PRAGMA user_version=7;`);
+  })();
   } catch (error) { db.close(); throw error; }
   const images = createImages(db, files);
   const materials = createMaterials(db);
@@ -146,6 +164,11 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     const noteImages = await Promise.all(assetIds.map(assetId => images.inspect(assetId)));
     return { id, title: titleOf(bodyMarkdown), bodyMarkdown, updatedAt: row.updated_at, images: noteImages };
   };
+  const generation = createGeneration({ db, files, images, getDraft, runtime: options.modelRuntime, transport: options.modelTransport, assertOwner(owner, draftId) {
+    const lease = leases.get(draftId); if (!lease || lease.owner !== owner) fail('DRAFT_OWNER_CHANGED');
+    const draft = getDraft(draftId); assertAvailable(draft.targetNoteId); if (!['active','retained'].includes(draft.lifecycle)) fail('DRAFT_NOT_RESUMABLE');
+  } });
+  await generation.recover();
   const getOperation = (id: string): Operation => {
     const row = db.prepare('SELECT * FROM save_operations WHERE operation_id=?').get(id) as Operation | undefined;
     return row ?? fail('OPERATION_NOT_FOUND');
@@ -176,6 +199,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
       edit_seq=edit_seq+1,saved_seq=edit_seq+1,context_epoch=context_epoch+1,active_operation_id=NULL,
       lifecycle=CASE WHEN lifecycle='retained' THEN 'closed' ELSE lifecycle END,updated_at=? WHERE id=?`)
       .run(op.note_id, body, now, op.draft_id);
+    queueMicrotask(() => { if (!closed) void generation.afterSave(op.draft_id).catch(() => {}); });
     const view: SaveView = { state: 'saved', operationId: op.operation_id, attemptNo: op.attempt_no,
       noteId: op.note_id, savedSeq: draft.editSeq + 1, allowedActions: [] };
     const warnings = [...new Set([...(op.warnings_json ? JSON.parse(op.warnings_json) as string[] : []), ...decisionWarnings])];
@@ -287,6 +311,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     }
     const drafts = db.prepare('SELECT id FROM drafts WHERE target_note_id=?').all(noteId) as { id: string }[];
     try { db.transaction(() => {
+      for (const { id } of drafts) generation.invalidateDraft(id);
       db.prepare('DELETE FROM save_operations WHERE note_id=? OR draft_id IN (SELECT id FROM drafts WHERE target_note_id=?)').run(noteId, noteId);
       db.prepare('DELETE FROM drafts WHERE target_note_id=?').run(noteId);
       db.prepare('DELETE FROM note_assets WHERE note_id=?').run(noteId);
@@ -302,7 +327,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
   }
   const deleting = new Map<string, Promise<{ noteId: string }>>();
   async function cleanupMaterials(retained: string[] = []) {
-    const protectedIds = new Set(retained);
+    const protectedIds = new Set([...retained, ...generation.retainedAssetIds()]);
     for (const row of db.prepare("SELECT body_markdown,attachment_asset_ids FROM drafts WHERE lifecycle IN ('active','retained')").all() as { body_markdown: string; attachment_asset_ids: string }[]) {
       for (const image of markdownImages(row.body_markdown)) protectedIds.add(image.assetId);
       for (const id of JSON.parse(row.attachment_asset_ids) as string[]) protectedIds.add(id);
@@ -318,9 +343,9 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     return { retainedCount, pendingCount };
   }
   await cleanupMaterials();
-  let closed = false;
   return {
-    close() { if (!closed) { db.close(); closed = true; } },
+    close() { if (!closed) { generation.close(); db.close(); closed = true; } },
+    readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
     disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); },
     importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource }) => result(async () => {
       const old = db.prepare('SELECT original_asset_id,deleted_at FROM materials WHERE id=?').get(input.importId) as { original_asset_id: string; deleted_at: number | null } | undefined;
@@ -349,6 +374,9 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
         assertAvailable(getDraft(draftId).targetNoteId);
       };
       return {
+        generation: Object.fromEntries(Object.entries(generation.connect(owner)).map(([name, method]) => [name, (input: never) => result<unknown>(() => method(input))])) as {
+          [K in keyof ReturnType<typeof generation.connect>]: (input: Parameters<ReturnType<typeof generation.connect>[K]>[0]) => Promise<Result<Awaited<ReturnType<ReturnType<typeof generation.connect>[K]>>>>
+        },
         images: {
           prepareOutput: (input: Parameters<typeof outputs.prepare>[1]) => result(() => outputs.prepare(owner, input)),
           completeOutput: (input: Parameters<typeof outputs.complete>[1]) => result(() => outputs.complete(owner, input)),
@@ -458,6 +486,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             if (action === 'discard' && draft.activeOperationId) return fail('DRAFT_LOCKED');
             const clean = draft.savedSeq !== null && draft.savedSeq === draft.editSeq && !draft.activeOperationId;
             const lifecycle = action === 'discard' ? 'discarded' : clean ? 'closed' : 'retained';
+            if (lifecycle === 'discarded' || lifecycle === 'closed') generation.invalidateDraft(draftId, Boolean(draft.targetNoteId));
             db.prepare('UPDATE drafts SET lifecycle=?,context_epoch=context_epoch+?,updated_at=? WHERE id=?')
               .run(lifecycle, action === 'discard' ? 1 : 0, Date.now(), draftId);
             leases.delete(draftId);

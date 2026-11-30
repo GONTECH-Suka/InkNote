@@ -73,6 +73,33 @@ const assert = require('node:assert/strict');
     await page.getByText('标注已保存',{exact:true}).waitFor();
     toolbar=await page.getByRole('toolbar',{name:'截图标注工具'}).boundingBox();
     assert.ok(toolbar.x>=0&&toolbar.y>=0&&toolbar.x+toolbar.width<=1280&&toolbar.y+toolbar.height<=720,JSON.stringify(toolbar));
+    if(process.env.INKNOTE_CAPTURE_QUESTIONS==='1'){
+      const initialHeight=toolbar.height;
+      for(let index=2;index<=9;index++){
+        await page.getByRole('button',{name:'添加整图问题',exact:true}).click();
+        await page.locator('textarea').last().fill(`补充问题 ${index}`);
+      }
+      await page.getByText('标注已保存',{exact:true}).waitFor();
+      const after=await page.getByRole('toolbar',{name:'截图标注工具'}).boundingBox();
+      await page.screenshot({path:'.cache/capture-many-questions.png'});
+      assert.ok(after.height<=initialHeight+4,`question editor grew from ${initialHeight}px to ${after.height}px`);
+      assert.equal(await page.locator('textarea').count(),1);
+      await page.getByLabel('切换问题或批注',{exact:true}).selectOption({index:0});
+      assert.equal(await page.locator('textarea').inputValue(),'What is the key idea here?');
+      await page.getByLabel('切换问题或批注',{exact:true}).selectOption({index:8});
+      assert.equal(await page.locator('textarea').inputValue(),'补充问题 9');
+      await page.getByRole('button',{name:'画笔',exact:true}).click();assert.equal(await page.locator('textarea').count(),0);
+      await page.getByRole('button',{name:/^文字说明/}).click();assert.equal(await page.locator('textarea').inputValue(),'补充问题 9');
+      await draw('提问',280,200,430,280);await page.getByLabel('问题（所选区域）',{exact:true}).fill('这里对应 Q10 的问题');
+      await page.getByRole('button',{name:'添加整图批注',exact:true}).click();await page.locator('textarea').fill('这是 C1 的批注');await page.getByText('标注已保存',{exact:true}).waitFor();
+      assert.equal(await page.getByLabel('切换问题或批注',{exact:true}).locator('option:checked').textContent(),'C1 · 批注 · 整张图片');
+      const snapshot=unwrap(await command('materials.get',{materialId:sessionId}));assert.equal(snapshot.annotations.items.filter(item=>item.kind==='question').length,10);
+      const region=snapshot.annotations.items.find(item=>item.kind==='question'&&item.text==='这里对应 Q10 的问题');await page.getByLabel('切换问题或批注',{exact:true}).selectOption(region.id);assert.equal(await page.locator('textarea').inputValue(),'这里对应 Q10 的问题');
+      await page.screenshot({path:'.cache/capture-many-questions.png'});
+      await page.setViewportSize({width:940,height:640});await page.waitForTimeout(100);const narrow=await page.getByRole('toolbar',{name:'截图标注工具'}).boundingBox();assert.ok(narrow.x>=0&&narrow.y>=0&&narrow.x+narrow.width<=940&&narrow.y+narrow.height<=640,JSON.stringify(narrow));
+      await page.screenshot({path:'.cache/capture-questions-narrow.png'});
+      assert.deepEqual(errors,[]);console.log('CAPTURE_QUESTIONS_PASS: fixed editor for 10 questions and a comment, matching Q/C labels, tool collapse, saved text and narrow viewport');return;
+    }
     const list=unwrap(await command('basket.list',{inBasket:false}));
     const material=unwrap(await command('materials.get',{materialId:list.items[0].id}));
     assert.ok(material.annotations.items.some(i=>i.kind==='pen'&&i.points.length>=4));

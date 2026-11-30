@@ -1,10 +1,11 @@
 import Konva from 'konva';
-import type { AnnotationDocument } from '../../../shared/annotations';
+import { textAnnotations, type AnnotationDocument } from '../../../shared/annotations';
 import type { OutputTicket } from '../../../shared/images';
 
 // Both the editor and the isolated export scene use this same shape construction.
 export function annotationNodes(document: AnnotationDocument): (Konva.Shape | Konva.Group)[] {
-  return document.items.flatMap<Konva.Shape | Konva.Group>((item, index) => {
+  const labels = new Map(textAnnotations(document).map(entry => [entry.item.id, entry.label]));
+  return document.items.flatMap<Konva.Shape | Konva.Group>(item => {
     if (item.kind === 'pen') return [new Konva.Line({ id: item.id, points: item.points, stroke: item.color,
       strokeWidth: item.widthPx, lineCap: 'round', lineJoin: 'round' })];
     if (item.kind === 'rect' || item.kind === 'highlight') return [new Konva.Rect({ id: item.id, ...item.rect,
@@ -13,7 +14,7 @@ export function annotationNodes(document: AnnotationDocument): (Konva.Shape | Ko
     if (!('rect' in item) || !item.rect) return [];
     const group = new Konva.Group({ id: item.id });
     group.add(new Konva.Rect({ ...item.rect, stroke: '#355c46', strokeWidth: 2, dash: [6, 3] }));
-    group.add(new Konva.Text({ x: item.rect.x + 3, y: item.rect.y + 3, text: `${item.kind === 'question' ? 'Q' : 'C'}${index + 1}`,
+    group.add(new Konva.Text({ x: item.rect.x + 3, y: item.rect.y + 3, text: labels.get(item.id)!,
       fill: '#355c46', fontSize: 16, fontFamily: 'Arial' }));
     return [group];
   });

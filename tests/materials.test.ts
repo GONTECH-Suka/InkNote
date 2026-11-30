@@ -24,6 +24,25 @@ async function setup(fileSystem?: FileSystem) {
     bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: '#ffffff' } }).png().toBuffer() }));
   return { library, api, root, importImage };
 }
+test('multiple questions share one Markdown heading and use numbered entries that identify their image regions', async () => {
+  const { api, importImage } = await setup(); const image = await importImage();
+  value(await api.materials.updateAnnotations({ materialId: image.materialId, expectedEditSeq: 0, source: {}, annotations: {
+    schemaVersion: 1, crops: [], items: [
+      { id: randomUUID(), kind: 'pen', points: [0,0,1,1], color: '#ff0000', widthPx: 1 },
+      { id: randomUUID(), kind: 'question', text: '框内为什么这样设计？', rect: { x: 0, y: 0, width: 2, height: 2 } },
+      { id: randomUUID(), kind: 'comment', text: '这是我的理解' },
+      { id: randomUUID(), kind: 'question', text: '与整张图有什么关系？' },
+      { id: randomUUID(), kind: 'question', text: '请解释圈画的连接', rect: { x: 1, y: 1, width: 2, height: 1 } },
+    ],
+  } }));
+  const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [image.materialId], expectedEditSeqs: [1], selectedAssetIds: [image.asset.assetId], trackUsageOnly: true }));
+  const file = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId }));
+  expect(file.bodyMarkdown.match(/^### 用户问题$/gm)).toHaveLength(1);
+  expect(file.bodyMarkdown.match(/^### 用户批注$/gm)).toHaveLength(1);
+  expect(file.bodyMarkdown).toContain('Q1 · 所选区域'); expect(file.bodyMarkdown).toContain('Q2 · 整张图片'); expect(file.bodyMarkdown).toContain('Q3 · 所选区域'); expect(file.bodyMarkdown).toContain('C1 · 整张图片');
+  const editor = value(await api.drafts.acquireEditor({ draftId: file.id })); const saved = value(await api.notes.save({ draftId: file.id, expectedEditSeq: editor.draft.editSeq }));
+  expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown.match(/^### 用户问题$/gm)).toHaveLength(1);
+});
 
 test('saving a recovery copy clears the original material decisions before the original operation is retried', async () => {
   let blocked = true;

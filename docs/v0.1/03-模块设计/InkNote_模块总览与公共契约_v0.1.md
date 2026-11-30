@@ -9,7 +9,7 @@
 | M01 桌面与采集 | main；renderer/capture | 系统窗口、捕获会话、剪贴板；内存会话 |
 | M02 标注与图片 | renderer/capture；service/images | 标注几何与输出规则、图片文件发布；assets 元数据 |
 | M03 素材与素材篮 | service/materials；renderer/basket | materials 当前内容和状态、篮内顺序 |
-| M04 多模态生成 | service/jobs、model；prompts | previews 短期冻结输入、jobs 与至多一个当前候选 |
+| M04 多模态生成 | service/jobs、model；prompts | previews 短期冻结输入、jobs、最近可用候选及最近异常返回（供核对） |
 | M05 草稿与编辑 | service/drafts；renderer/composer、notes | drafts 当前内容、意图、编辑所有权和序号 |
 | M06 笔记与提交恢复 | service/notes | Markdown 正文、note_assets、save_operations；notes 搜索缓存 |
 | M07 本地存储 | service/storage | SQLite 连接、短事务、受控文件原语、库生命周期 |
@@ -90,7 +90,7 @@ type AssetView = { assetId: string; width: number; height: number;
 2. **标注：** M02 编辑几何 → M03 以 expectedEditSeq 暂存当前内容 → 必要时 M02 生成与该内容序号绑定的展示/裁切图。
 3. **离线保存：** M03/M02 冻结所选本地内容 → M05 创建草稿 → 用户编辑、确认图片和素材决定 → M06 正式提交；不经过模型或凭据。
 4. **AI：** M04 prepare 解析/建立 M05 seed 草稿并冻结图片、文字与 GenerationContext → 用户确认 start → 单次请求 → 候选/必要图片本地持久化 → 释放临时输入。落盘失败为 persistencePending，只能 retryPersist/cancel；不是再发模型请求。
-5. **正式保存：** 当前界面只读并冲刷 → M06 按序号登记 preparing/attemptNo 并锁定 → 附件序列化成品与 prepared → 替换文件 → 联合事务应用决定、转换稿件、推进 contextEpoch 并失效旧任务/候选 → 正式成功。aborted 只由用户显式 recover(retry, expectedAttempt) 重新准备，notes.save 重放只查询。
+5. **正式保存：** 当前界面只读并冲刷 → M06 按序号登记 preparing/attemptNo 并锁定 → 附件序列化成品与 prepared → 替换文件 → 联合事务应用决定、转换稿件、推进保存 contextEpoch 并保留生成任务/候选 → 正式成功。aborted 只由用户显式 recover(retry, expectedAttempt) 重新准备，notes.save 重放只查询。
 
 不得让 UI 排列文件与数据库写入；不得以重发模型请求修复保存失败。所有耗时 I/O/模型等待在数据库事务之外；事务内只处理内存校验及短 SQL。任务串行约束只限制外部模型，不能把截图和自动暂存排在 120 秒请求后面。
 
@@ -103,7 +103,7 @@ type AssetView = { assetId: string; width: number; height: number;
 | 草稿所有权 | 单编辑 lease；active/retained 共同占用目标，关闭/重启可 list/resume | 页面关闭不释放未完成稿目标；干净 closed/明确 discarded 才释放 |
 | 任务并发 | 一个模型槽位；全应用至多一个内存待暂存结果 | 传输结束释放槽位，pending 阻止新生成但允许主动测试/离线记录 |
 | 图片限额 | 10 实际发送图、20MB/原文件、32MP/图、32MB 序列化请求 | 沿用待验证初值，与服务更小限制取小值 |
-| 库切换 | 首版选定后打开当前库；迁移/活动编辑中热切换不做 | 路径不可用可重试，不能静默新建空库 |
+| 库切换 | 顶部更换工作区入口；先保存修改，新库可用后切换；不迁移数据 | 取消/失败保留原库，截图期间禁止切换，不静默新建替代空库 |
 | 原生与安全行为 | G0～G3、DR-01～08、生产安装包验证 | 均未执行；不靠文档宣称通过 |
 
 没有新增需要用户掌握技术栈才能选择的产品分歧。具体兼容服务、支持显示组合、性能和正式限额仍按系统设计的原型关卡确定。
@@ -150,7 +150,7 @@ type AssetView = { assetId: string; width: number; height: number;
 | --- | --- | --- |
 | MR-01 | operationId 按稿/提交序号唯一；aborted 显式 retry 核对 expectedAttempt 后 attemptNo+1；旧请求不自动重试 | M06/M07；MOD-R01 |
 | MR-02 | active/retained 共用目标唯一约束；list/resume 找回暂存稿，closed 不恢复旧快照 | M05/M07/M09；MOD-R02 |
-| MR-03 | preview/job/candidate 绑定 GenerationContext；正式保存等推进 contextEpoch，旧 job superseded，候选不能跨语义采用 | M04/M05/M06；MOD-R03 |
+| MR-03 | preview/job/candidate 保留来源快照；普通保存保留任务/候选，删除目标或丢弃未保存新文件才失效；重开按 noteId 找回并重新授权 | M04/M05/M06；MOD-R03 |
 | MR-04 | DraftContent.bodyMarkdown + attachmentAssetIds 为输入；成品写普通图片章节，selectedAssetIds/关联从成品派生，成功清空额外附件 | M05/M06；MOD-R04 |
 | MR-05 | main 唯一设置修改队列，configure/测试结果/其他设置/凭据清理都在队列内读最新快照并提交 | M08；MOD-R05 |
 | MR-06 | generation.retryPersist(jobId) 只落盘，不取 Token/联网；JobView 给 persistencePending/resultAvailable/allowedActions，进程重启不承诺找回内存返回 | M04/M09；MOD-R06 |

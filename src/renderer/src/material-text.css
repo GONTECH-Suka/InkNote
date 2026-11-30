@@ -1,0 +1,14 @@
+.material-text .material-text-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin-bottom:6px}
+.material-text-heading>label{display:flex;align-items:center;gap:8px;color:#4f6847;font-size:14px;font-weight:500;cursor:text}
+.material-text-heading>label>span{font-size:12px;font-weight:400;color:#7f8e73}
+.material-text-heading>.icon-button.text-delete{width:30px;height:30px;flex-basis:30px;padding:6px;color:#86927a;border:1px solid #dfe5d6;background:transparent}
+.material-text-heading>.icon-button.text-delete:hover{color:#9b5847;background:#f5e8df;border-color:#e6cbba}
+.material-text .material-text-validation{display:flex;align-items:flex-start;gap:6px;margin:0 0 8px;padding:8px 10px;border-radius:6px;background:#f7efde;color:#896936;font-size:13px;line-height:1.65}
+.material-text-validation>.ui-icon{width:15px;height:15px;flex-shrink:0;margin-top:3px}
+.material-text>textarea{margin-top:0}
+.material-text>textarea:focus{outline:0;border-color:#809c70;box-shadow:0 0 0 2px #809c7018}
+.material-text>textarea[aria-invalid=true]{border-color:#c2a565;box-shadow:0 0 0 2px #c2a56512}
+.material-text>textarea[aria-invalid=true]:focus{border-color:#b7944b;box-shadow:0 0 0 2px #c2a56525}
+.capture-details .material-text-heading{min-height:28px;margin-bottom:4px}
+.capture-details .material-text-heading>.icon-button.text-delete{width:26px;height:26px;flex-basis:26px;padding:5px}
+.capture-details .material-text-validation{padding:6px 8px;font-size:12px;margin-bottom:5px}

@@ -12,6 +12,17 @@ async function invoke(command: Command, payload: unknown) {
   return ipcRenderer.invoke('inknote:command', { epoch, command, payload });
 }
 const bridge: InkNoteBridge = {
+  model: {
+    getConfiguration: () => ipcRenderer.invoke('inknote:model:getConfiguration'), configure: input => ipcRenderer.invoke('inknote:model:configure', input),
+    test: input => invoke('generation.test', input), getTest: input => invoke('generation.get', input), cancelTest: input => invoke('generation.cancel', input),
+  },
+  generation: {
+    markApplied: input => invoke('generation.markApplied', input),
+    test: input => invoke('generation.test', input),
+    prepare: input => invoke('generation.prepare', input), start: input => invoke('generation.start', input), discardPreview: input => invoke('generation.discardPreview', input),
+    get: input => invoke('generation.get', input), latest: input => invoke('generation.latest', input), cancel: input => invoke('generation.cancel', input),
+    retryPersist: input => invoke('generation.retryPersist', input), getCandidate: input => invoke('generation.getCandidate', input), resolveCandidate: input => invoke('generation.resolveCandidate', input),
+  },
   preferences: { get: () => ipcRenderer.invoke('inknote:preferences:get'), setSaveMode: input => ipcRenderer.invoke('inknote:preferences:setSaveMode', input) },
   images: {
     prepareOutput: input => invoke('images.prepareOutput', input),
@@ -43,6 +54,7 @@ const bridge: InkNoteBridge = {
     confirmClose: () => ipcRenderer.invoke('inknote:runtime:confirmClose'),
     importClipboard: () => ipcRenderer.invoke('inknote:runtime:importClipboard'),
     getAssetUrl: assetId => ipcRenderer.invoke('inknote:runtime:getAssetUrl', assetId),
+    getGenerationImageUrl: input => ipcRenderer.invoke('inknote:runtime:getGenerationImageUrl', input),
     onCloseRequested(callback) {
       const listener = () => callback();
       ipcRenderer.on('inknote:runtime:closeRequested', listener);

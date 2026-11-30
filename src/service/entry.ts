@@ -3,6 +3,8 @@ import { serviceStartupCode } from '../shared/service-startup';
 import { commandSchemas, type Command } from '../shared/commands';
 import type { RectPx } from '../shared/image-geometry';
 import type { MaterialSource } from '../shared/annotations';
+import { ModelError, type ModelRuntime, type PublicModelConfiguration, type RequestModelConfiguration } from '../shared/model';
+import { randomUUID } from 'node:crypto';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('UTILITY_PROCESS_REQUIRED');
@@ -11,14 +13,28 @@ let phase: 'loadingModules' | 'openingLibrary' = 'loadingModules';
 async function boot() {
 const { openLibrary } = await import('./library');
 phase = 'openingLibrary';
-const library = await openLibrary({ selectedRoot: root, expectedExisting: expectedExisting === '1' });
+const modelRequests = new Map<string, { resolve(value: unknown): void; reject(cause: Error): void; timer: ReturnType<typeof setTimeout> }>();
+function modelRequest<T>(action: string, payload: unknown): Promise<T> { const rpcId = randomUUID(); return new Promise((resolve, reject) => {
+  const timer = setTimeout(() => { modelRequests.delete(rpcId); reject(new ModelError('MODEL_CONFIGURATION_UNAVAILABLE')); }, 20000);
+  modelRequests.set(rpcId, { resolve: value => resolve(value as T), reject, timer }); parent!.postMessage({ type: 'modelRuntimeRequest', epoch, rpcId, action, payload });
+}); }
+const modelRuntime: ModelRuntime = {
+  getConfiguration: () => modelRequest<PublicModelConfiguration>('getConfiguration', {}), getRequestConfig: revision => modelRequest<RequestModelConfiguration>('getRequestConfig', { revision }),
+  recordTestResult: (revision, kind, result) => modelRequest<void>('recordTestResult', { revision, kind, result }),
+};
+const library = await openLibrary({ selectedRoot: root, expectedExisting: expectedExisting === '1', modelRuntime });
 const sessions = new Map<string, LibrarySession>();
 const tasks = new Set<Promise<void>>();
 parent.on('message', event => {
+  if (event.data?.type === 'modelRuntimeReply' && event.data.epoch === epoch) {
+    const pending = modelRequests.get(event.data.rpcId); if (pending) { clearTimeout(pending.timer); modelRequests.delete(event.data.rpcId); if (event.data.result?.ok) pending.resolve(event.data.result.value); else pending.reject(new ModelError(event.data.result?.error?.code ?? 'MODEL_CONFIGURATION_UNAVAILABLE')); } return;
+  }
   const task = (async () => {
     const message = event.data as { requestId: string; epoch: string; owner: string;
-      command: Command | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput'; payload: unknown };
+      command: Command | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage'; payload: unknown };
     if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
+    if (message.epoch === epoch && message.command === 'readPreviewImage') { parent.postMessage({ requestId: message.requestId, epoch, result: await library.readPreviewImage(message.owner, message.payload as { previewId: string; imageId: string }) }); return; }
+    if (message.command === 'readPreviewImage') return;
     if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {
       const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource };
       const response = message.command === 'importCaptured' ? await library.importCaptured({

@@ -9,6 +9,8 @@ import { BusinessError } from '../errors';
 import type { createImages } from './index';
 
 const fail = (code: string): never => { throw new BusinessError(code); };
+// Q/C labels are part of rendered pixels; never reuse images from an older label scheme.
+const outputKey = (spec: OutputSpec) => JSON.stringify(spec.includeAnnotations ? { ...spec, annotationRenderVersion: 2 } : spec);
 export function createImageOutputs(db: Database.Database, images: ReturnType<typeof createImages>) {
   const tickets = new Map<string, { owner: string; expires: number; view: OutputTicket; assetId: string; pending?: Promise<AssetView> }>();
   const current = (spec: OutputSpec) => {
@@ -21,7 +23,7 @@ export function createImageOutputs(db: Database.Database, images: ReturnType<typ
   };
   async function publish(spec: OutputSpec, bytes: Buffer, id: string = randomUUID(), stillAuthorized = () => true) {
     const asset = await images.publishOriginal(id, bytes);
-    const key = JSON.stringify(spec);
+    const key = outputKey(spec);
     const assetId = db.transaction(() => {
       current(spec);
       if (!stillAuthorized()) return fail('OUTPUT_TICKET_INVALID');
@@ -70,7 +72,7 @@ export function createImageOutputs(db: Database.Database, images: ReturnType<typ
           item.rect.x + item.rect.width > rect.x + rect.width || item.rect.y + item.rect.height > rect.y + rect.height))) return fail('CROP_REGIONS_OUTSIDE');
       if (target.width * target.height > 32_000_000) return fail('IMAGE_TOO_LARGE');
       const old = db.prepare('SELECT id FROM assets WHERE material_id=? AND generated_edit_seq=? AND output_spec=?')
-        .get(spec.materialId, spec.editSeq, JSON.stringify(spec)) as { id: string } | undefined;
+        .get(spec.materialId, spec.editSeq, outputKey(spec)) as { id: string } | undefined;
       if (old) {
         const asset = await images.inspect(old.id);
         if (asset.availability !== 'ready') return fail('IMAGE_NOT_READY');

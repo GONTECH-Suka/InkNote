@@ -1,9 +1,17 @@
 import type { LibrarySession } from '../service/library';
 import type { AssetView, Result } from './contracts';
 import type { EditorPreferences } from './preferences';
+import type { ModelConfigurationInput, PublicModelConfiguration } from './model';
+import type { GenerationJob } from './generation';
 
-export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; errorCode?: string }
-export type InkNoteBridge = LibrarySession & { preferences: {
+export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; libraryPath?: string; workspaceChanged?: boolean; errorCode?: string }
+export type InkNoteBridge = LibrarySession & { model?: {
+  getConfiguration(): Promise<Result<PublicModelConfiguration>>;
+  configure(input: ModelConfigurationInput): Promise<Result<PublicModelConfiguration>>;
+  test(input: { kind: 'text' | 'vision'; configRevision: string }): Promise<Result<{ jobId: string }>>;
+  getTest(input: { jobId: string }): Promise<Result<GenerationJob>>;
+  cancelTest(input: { jobId: string }): Promise<Result<GenerationJob>>;
+}; preferences: {
   get(): Promise<Result<EditorPreferences>>;
   setSaveMode(input: EditorPreferences): Promise<Result<EditorPreferences>>;
 }; runtime: {
@@ -13,6 +21,7 @@ export type InkNoteBridge = LibrarySession & { preferences: {
   confirmClose(): Promise<void>;
   importClipboard(): Promise<Result<{ materialId: string; asset: AssetView }>>;
   getAssetUrl(assetId: string): Promise<Result<{ url: string }>>;
+  getGenerationImageUrl?(input: { previewId: string; imageId: string }): Promise<Result<{ url: string }>>;
   onCloseRequested(callback: () => void): () => void;
   onStateChanged(callback: (state: RuntimeState) => void): () => void;
 } };

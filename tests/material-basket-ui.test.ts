@@ -26,20 +26,33 @@ test('basket shows reference usage, protects used selections, and confirms unuse
     window.inknote = { ...api, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
       getState: async () => ({ state: 'ready', libraryEpoch: 'test' }), chooseLibrary: async () => { throw Error('unused'); }, onStateChanged: () => () => {},
       onCloseRequested: () => () => {}, copyText: async () => {}, confirmClose: async () => {},
-      importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async () => { throw Error('unused'); },
+      importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async id => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId: id })).bytes).toString('base64')}` } }),
     } };
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const { MaterialBasket } = await import('../src/renderer/src/MaterialBasket');
     const button = (name: string, scope: ParentNode = host) => Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent === name)!;
     async function settle(check: () => boolean) { for (let i = 0; i < 100; i++) { await act(async () => { await delay(5); }); if (check()) return; } throw Error(`UI did not settle: ${host.textContent}`); }
-    await act(async () => root.render(createElement(MaterialBasket, { onClose() {}, async onUse() {} })));
+    await act(async () => root.render(createElement(MaterialBasket, { async onUse() {} })));
     await settle(() => host.querySelectorAll('.material-card').length === 2);
+    const guide = host.querySelector<HTMLDetailsElement>('.basket-guide')!, summary = guide.querySelector('summary')!;
+    await act(async () => summary.click()); expect(guide.open).toBe(true);
+    await act(async () => guide.querySelector('p')!.dispatchEvent(new Event('pointerdown', { bubbles: true }))); expect(guide.open).toBe(true);
+    await act(async () => host.querySelector('select')!.dispatchEvent(new Event('pointerdown', { bubbles: true }))); expect(guide.open).toBe(false);
+    await act(async () => { summary.click(); summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(guide.open).toBe(false); expect(document.activeElement).toBe(summary);
+    await settle(() => host.querySelectorAll('.material-thumbnail img').length === 2);
+    expect(button('写入新笔记')).toBeUndefined();
     expect(Array.from(host.querySelectorAll('option')).map(node => node.textContent)).toEqual(['全部素材', '未使用', '已使用']);
     const usedCard = Array.from(host.querySelectorAll('.material-card')).find(node => node.querySelector('.material-usage')?.textContent === '已使用')!;
     const unusedCard = Array.from(host.querySelectorAll('.material-card')).find(node => node.querySelector('.material-usage')?.textContent === '未使用')!;
     expect(button('删除素材', usedCard).disabled).toBe(true);
     await act(async () => host.querySelector<HTMLInputElement>('.select-page input')!.click());
+    expect(button('写入新笔记').disabled).toBe(false);
     expect(button('删除所选').disabled).toBe(true);
+    await act(async () => button('取消选择').click());
+    expect(button('写入新笔记')).toBeUndefined();
+    expect(host.querySelector<HTMLInputElement>('.select-page input')!.checked).toBe(false);
+    await act(async () => host.querySelector<HTMLInputElement>('.select-page input')!.click());
     await act(async () => button('删除素材', unusedCard).click());
     await act(async () => button('取消').click());
     expect(value(await api.basket.list({ usage: 'all' })).items).toHaveLength(2);
@@ -47,9 +60,28 @@ test('basket shows reference usage, protects used selections, and confirms unuse
     await act(async () => button('确认删除').click());
     await settle(() => !host.querySelector('[role=alertdialog]') && host.querySelectorAll('.material-card').length === 1);
     expect(value(await api.basket.list({ usage: 'all' })).items.map(item => item.id)).toEqual([used.materialId]);
+    const success = host.querySelector('[role=status]')!;
+    expect(success.textContent).toContain('素材和未引用的图片文件已删除。');
+    expect(success.querySelector('button[aria-label="关闭提示"]')).not.toBeNull();
+    expect(success.querySelector('button')!.textContent).toBe('');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => success.querySelector<HTMLButtonElement>('button')!.click());
+    expect(host.querySelector('[role=status]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(host.querySelector('[role=status]')).toBeNull();
+    vi.useRealTimers();
     const note = value(await api.notes.read({ noteId: saved.noteId! }));
     value(await api.notes.remove({ noteId: note.id, expectedUpdatedAt: note.updatedAt }));
     await act(async () => button('刷新').click()); await settle(() => !button('删除素材').disabled);
     expect(host.querySelector('.material-usage')?.textContent).toBe('未使用');
-  } finally { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => button('删除素材').click());
+    await act(async () => button('确认删除').click());
+    await settle(() => host.querySelectorAll('.material-card').length === 0);
+    expect(host.querySelector('[role=status]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(host.querySelector('[role=status]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(host.querySelector('[role=status]')).toBeNull();
+  } finally { vi.useRealTimers(); await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); }
 });

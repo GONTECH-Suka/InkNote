@@ -78,5 +78,22 @@ test('leaving the basket for a new note or an existing note saves the latest mat
     const captured = value(await api.drafts.open({ intent: 'create' }));
     await act(async () => completeCapture({ action: 'draft', materialId: image.materialId, draftId: captured.id })); await settle(() => !host.querySelector('.basket-overlay'));
     expect(value(await api.materials.get({ materialId: image.materialId })).annotations.items).toEqual([expect.objectContaining({ text: '截图完成跳转也必须保留' })]);
+    await act(async () => completeCapture({ action: 'basket', materialId: image.materialId }));
+    await settle(() => Boolean(button('添加整图问题')) && !button('删除素材').disabled);
+    await act(async () => button('删除素材').click()); await act(async () => button('确认删除').click());
+    await settle(() => host.querySelectorAll('.material-card').length === 0 && !host.querySelector('[role=alertdialog]'));
+    expect(host.textContent).not.toContain('MATERIAL_NOT_FOUND');
+    // Sidebar navigation used to retain the screenshot focus across basket remounts.
+    await act(async () => button('新建笔记').click()); await settle(() => !host.querySelector('.basket-overlay'));
+    await act(async () => button('打开素材篮').click()); await settle(() => Boolean(host.querySelector('.basket-overlay')));
+    await act(async () => { await delay(30); });
+    expect(host.textContent).not.toContain('MATERIAL_NOT_FOUND');
+    await act(async () => completeCapture({ action: 'basket', materialId: image.materialId }));
+    await settle(() => host.textContent!.includes('MATERIAL_NOT_FOUND'));
+    const dismiss = host.querySelector<HTMLButtonElement>('button[aria-label="关闭错误提示"]');
+    expect(dismiss).not.toBeNull();
+    await act(async () => dismiss!.click());
+    await settle(() => !host.textContent!.includes('MATERIAL_NOT_FOUND'));
+    expect(host.textContent).not.toContain('MATERIAL_NOT_FOUND');
   } finally { await act(async () => root.unmount()); host.remove(); delete window.inknoteCapture; restoreCanvas(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); }
 });

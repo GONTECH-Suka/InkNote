@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
-export function ConfirmDialog({ title, children, confirmLabel, busy, error, onCancel, onConfirm, alternativeLabel, onAlternative, tone = 'danger' }: {
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '取消', busy, error, onCancel, onConfirm, alternativeLabel, onAlternative, tone = 'danger' }: {
   title: string; children: ReactNode; confirmLabel: string; busy: boolean; error: string;
   onCancel(): void; onConfirm(): void;
-  alternativeLabel?: string; onAlternative?(): void; tone?: 'danger' | 'primary';
+  alternativeLabel?: string; onAlternative?(): void; tone?: 'danger' | 'primary'; cancelLabel?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null); const cancel = useRef<HTMLButtonElement>(null); const titleId = useId();
   useEffect(() => {
@@ -15,7 +15,7 @@ export function ConfirmDialog({ title, children, confirmLabel, busy, error, onCa
     onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
     <h2 id={titleId}>{title}</h2><div className="confirm-description">{children}</div>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <div className="actions"><button ref={cancel} disabled={busy} onClick={onCancel}>取消</button>
+    <div className="actions"><button ref={cancel} disabled={busy} onClick={onCancel}>{cancelLabel}</button>
       {alternativeLabel && <button className="danger" disabled={busy} onClick={onAlternative}>{alternativeLabel}</button>}
       <button className={tone === 'danger' ? 'danger-button' : 'primary'} disabled={busy} onClick={onConfirm}>{busy ? '正在处理…' : confirmLabel}</button></div>
   </dialog>;

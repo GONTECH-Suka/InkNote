@@ -36,8 +36,9 @@ test('all notes and matching search results remain reachable beyond the first pa
       expect(new Set(Array.from(host.querySelectorAll('.list-item strong')).map(node => node.textContent)).size).toBe(61);
     }
     await act(async () => root.render(createElement(App))); await allPages();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="搜索笔记"]')!.click());
     await act(async () => {
-      const input = host.querySelector<HTMLInputElement>('[aria-label="搜索笔记"]')!;
+      const input = host.querySelector<HTMLInputElement>('input[aria-label="搜索笔记"]')!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '共同关键词'); input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await settle(() => host.querySelectorAll('.list-item').length === 50); await allPages();

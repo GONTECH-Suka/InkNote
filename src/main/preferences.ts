@@ -1,32 +1,96 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { saveModeSchema, type EditorPreferences } from '../shared/preferences';
 import type { Result } from '../shared/contracts';
+import { ModelError, modelConfigurationSchema, type CredentialProtection, type ModelConfigurationInput, type ModelRuntime, type ModelTestKind, type ModelTestResult, type PublicModelConfiguration } from '../shared/model';
+import type { FileSystem } from '../service/storage/files';
 
-export function createEditorPreferences(directory: string) {
-  const path = join(directory, 'preferences.json'); let queue: Promise<unknown> = Promise.resolve();
-  async function read(): Promise<Record<string, unknown>> {
+interface StoredModel { revision: string; baseURL: string; model: string; tokenRef?: string; textTest: ModelTestResult; visionTest: ModelTestResult }
+export function createEditorPreferences(directory: string, options: { protection?: CredentialProtection; fileSystem?: FileSystem } = {}) {
+  const path = join(directory, 'preferences.json'), credentialsPath = join(directory, 'credentials.bin');
+  const fs = options.fileSystem ?? { read: readFile, writeAtomic: async (path: string, bytes: Buffer) => { await writeFileAtomic(path, bytes, { fsync: true }); } };
+  let queue: Promise<unknown> = Promise.resolve(), uncertain = false;
+  const initial: StoredModel = { revision: randomUUID(), baseURL: '', model: '', textTest: { state: 'untested' }, visionTest: { state: 'untested' } };
+  async function read(file = path): Promise<Record<string, unknown>> {
     try {
-      const value: unknown = JSON.parse(await readFile(path, 'utf8'));
+      const value: unknown = JSON.parse((await fs.read(file)).toString('utf8'));
       if (typeof value !== 'object' || value === null || Array.isArray(value)) throw Error('INVALID_PREFERENCES');
       return value as Record<string, unknown>;
     } catch (cause) { if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw cause; }
   }
-  async function result(run: () => Promise<EditorPreferences>): Promise<Result<EditorPreferences>> {
+  const stored = (data: Record<string, unknown>): StoredModel => {
+    if (!data.modelConfiguration) return initial;
+    const value = data.modelConfiguration as StoredModel;
+    if (!value || typeof value.revision !== 'string' || typeof value.baseURL !== 'string' || typeof value.model !== 'string') throw Error('INVALID_PREFERENCES');
+    return value;
+  };
+  async function write(file: string, data: unknown) { await mkdir(directory, { recursive: true }); await fs.writeAtomic(file, Buffer.from(JSON.stringify(data))); }
+  function mutate<T>(action: () => Promise<T>): Promise<T> { const task = queue.catch(() => {}).then(() => { if (uncertain) throw Error('PREFERENCES_UNAVAILABLE'); return action(); }); queue = task; return task; }
+  async function result<T>(run: () => Promise<T>): Promise<Result<T>> {
     try { return { ok: true, value: await run() }; }
-    catch { return { ok: false, error: { code: 'PREFERENCES_UNAVAILABLE', messageKey: 'PREFERENCES_UNAVAILABLE', actions: [] } }; }
+    catch (cause) { const code = cause instanceof ModelError ? cause.message : 'PREFERENCES_UNAVAILABLE'; return { ok: false, error: { code, messageKey: code, actions: [] } }; }
   }
+  async function available() { return options.protection ? options.protection.available() : false; }
+  async function publicConfig(value: StoredModel): Promise<PublicModelConfiguration> {
+    const encryptionAvailable = await available(); let tokenSuffix: string | undefined;
+    if (value.tokenRef && encryptionAvailable && options.protection) try {
+      const encrypted = (await read(credentialsPath))[value.tokenRef];
+      if (typeof encrypted === 'string') {
+        const token = (await options.protection.decrypt(Buffer.from(encrypted, 'base64'))).result;
+        if (token.length > 4) tokenSuffix = token.slice(-4);
+      }
+    } catch { /* Configuration remains editable if the OS cannot unlock the credential. */ }
+    return { revision: value.revision, baseURL: value.baseURL, model: value.model, tokenConfigured: Boolean(value.tokenRef), ...(tokenSuffix ? { tokenSuffix } : {}), encryptionAvailable, textTest: value.textTest, visionTest: value.visionTest };
+  }
+  const modelRuntime: ModelRuntime = {
+    async getConfiguration() { await queue.catch(() => {}); return publicConfig(stored(await read())); },
+    getRequestConfig: revision => mutate(async () => {
+      const config = stored(await read());
+      if (config.revision !== revision) throw new ModelError('MODEL_CONFIG_CHANGED');
+      if (!config.tokenRef || !config.baseURL || !config.model) throw new ModelError('MODEL_NOT_CONFIGURED');
+      if (!options.protection || !await available()) throw new ModelError('CREDENTIAL_PROTECTION_UNAVAILABLE');
+      const credentials = await read(credentialsPath), encrypted = credentials[config.tokenRef];
+      if (typeof encrypted !== 'string') throw new ModelError('CREDENTIAL_UNREADABLE');
+      let token: string;
+      try { token = (await options.protection.decrypt(Buffer.from(encrypted, 'base64'))).result; } catch { throw new ModelError('CREDENTIAL_UNREADABLE'); }
+      return { revision, baseURL: config.baseURL, model: config.model, token };
+    }),
+    recordTestResult: (revision: string, kind: ModelTestKind, test: ModelTestResult) => mutate(async () => {
+      const data = await read(), config = stored(data); if (config.revision !== revision) return;
+      await write(path, { ...data, modelConfiguration: { ...config, [kind === 'text' ? 'textTest' : 'visionTest']: test } });
+    }),
+  };
   return {
     get: () => result(async () => { await queue.catch(() => {}); const data = await read(); return { saveMode: saveModeSchema.parse(data.editorSaveMode ?? 'manual') }; }),
-    setSaveMode: (input: EditorPreferences) => {
-      const task = queue.catch(() => {}).then(async () => {
+    setSaveMode: (input: EditorPreferences) => result(() => mutate(async () => {
         const saveMode = saveModeSchema.parse(input.saveMode); const data = await read();
-        await mkdir(directory, { recursive: true });
-        await writeFileAtomic(path, JSON.stringify({ ...data, editorSaveMode: saveMode }), { fsync: true });
+        await write(path, { ...data, editorSaveMode: saveMode });
         return { saveMode };
-      });
-      queue = task; return result(() => task);
+      })),
+    modelRuntime,
+    model: {
+      getConfiguration: () => result(() => modelRuntime.getConfiguration()),
+      configure: (input: ModelConfigurationInput) => result(() => mutate(async () => {
+        const parsed = modelConfigurationSchema.safeParse(input); if (!parsed.success) throw new ModelError('INVALID_MODEL_CONFIGURATION');
+        const data = await read(), current = stored(data);
+        if (input.expectedRevision && input.expectedRevision !== current.revision) throw new ModelError('MODEL_CONFIG_CHANGED');
+        let url: URL; try { url = new URL(input.baseURL.trim()); } catch { throw new ModelError('INVALID_BASE_URL'); }
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new ModelError('INVALID_BASE_URL');
+        if (/\/chat\/completions\/?$/i.test(url.pathname)) throw new ModelError('BASE_URL_EXPECTED');
+        const baseURL = url.href.replace(/\/+$/, ''), credentials = await read(credentialsPath);
+        let tokenRef = input.tokenUpdate.mode === 'keep' ? current.tokenRef : undefined;
+        if (input.tokenUpdate.mode === 'replace') {
+          if (!options.protection || !await available()) throw new ModelError('CREDENTIAL_PROTECTION_UNAVAILABLE');
+          tokenRef = randomUUID(); credentials[tokenRef] = (await options.protection.encrypt(input.tokenUpdate.value)).toString('base64'); await write(credentialsPath, credentials);
+        }
+        const config: StoredModel = { revision: randomUUID(), baseURL, model: parsed.data.model, ...(tokenRef ? { tokenRef } : {}), textTest: { state: 'untested' }, visionTest: { state: 'untested' } };
+        try { await write(path, { ...data, modelConfiguration: config }); }
+        catch (cause) { let committed: StoredModel; try { committed = stored(await read()); } catch { uncertain = true; throw cause; } if (committed.revision !== config.revision) throw cause; }
+        try { await write(credentialsPath, tokenRef ? { [tokenRef]: credentials[tokenRef] } : {}); } catch { /* Retain encrypted orphans after a successful settings commit. */ }
+        return publicConfig(config);
+      })),
     },
   };
 }
