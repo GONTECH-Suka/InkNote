@@ -80,3 +80,9 @@ decrypt 报损坏/系统账户变化等错误时显示需要重新填写 Token�
 - MOD-R05：在配置/凭据替换与两种测试回调之间注入异步等待，枚举入队顺序；新 revision 不回退、测试字段不互丢、其他设置不丢且活动 tokenRef 存在。网络等待不占队列。
 
 Windows 用户账户与安装包是首版测试环境。macOS Keychain 与权限交互未来在此 Adapter 验证，不因 Electron 跨平台就标为已支持。
+
+## 补充：笔记保存设置
+
+preferences.get() 与 preferences.setSaveMode({ saveMode: 'manual' | 'auto' }) 由 main 持有，专用命名 IPC 仅工作台可用。默认 manual；auto 为停止输入 1000ms 后写入真实笔记文件。设置位于应用 userData/preferences.json 的 editorSaveMode，不是库内数据，也不是模型配置。
+
+createEditorPreferences 使用同一修改队列读最新完整对象、合并该字段、write-file-atomic 持久化，成功后才更新 UI；保留其他设置字段。未来模型设置必须接入同一个偏好写入所有者，不能另写整份文件。读取失败明确提示并让编辑器以手动模式继续，不能静默开启自动保存或覆盖损坏配置。已开始的文件提交不因切换模式而回滚；切换只控制后续调度。

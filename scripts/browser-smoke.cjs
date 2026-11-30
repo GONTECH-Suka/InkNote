@@ -1,0 +1,20 @@
+// Production renderer + real built service; only OS/preload are adapted for Chrome.
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { resolve } = require('node:path');
+const run = promisify(execFile);
+const scenarios = [
+  ['notes', {}], ['notes', { INKNOTE_IMAGE_PREVIEW: '1' }],
+  ['notes', { INKNOTE_MATERIAL_CATALOG: '1' }], ['notes', { INKNOTE_SIDEBAR_LAYOUT: '1' }],
+  ['notes', { INKNOTE_CROSS_FEATURE: '1' }], ['capture', {}],
+];
+(async () => {
+  for (const [name, flags] of scenarios) {
+    const env = { ...process.env };
+    for (const key of ['INKNOTE_IMAGE_PREVIEW', 'INKNOTE_MATERIAL_CATALOG', 'INKNOTE_SIDEBAR_LAYOUT', 'INKNOTE_SIDEBAR_BASELINE', 'INKNOTE_CROSS_FEATURE']) delete env[key];
+    const { stdout, stderr } = await run(process.execPath, [resolve(`scripts/browser-${name}-smoke.cjs`)], {
+      env: { ...env, ...flags }, windowsHide: true, timeout: 60000,
+    });
+    process.stdout.write(stdout); process.stderr.write(stderr);
+  }
+})().catch(error => { console.error(error.stdout || '', error.stderr || '', error.message); process.exitCode = 1; });

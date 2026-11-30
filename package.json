@@ -1,13 +1,25 @@
 {
   "name": "inknote",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.1.0",
+  "description": "InkNote local multimodal notes desktop app",
+  "main": "./out/main/index.js",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build && npm run test:built",
+    "test:desktop": "node scripts/desktop-smoke.mjs",
+    "test:browser": "node scripts/browser-smoke.cjs",
+    "pack:win": "npm run build && electron-builder --win --dir",
+    "test:service": "electron scripts/service-smoke.cjs",
+    "test:built": "node --test tests/built-service.test.cjs"
   },
   "repository": {
     "type": "git",
@@ -15,7 +27,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "type": "commonjs",
   "bugs": {
     "url": "https://github.com/GONTECH-Suka/InkNote/issues"
@@ -23,8 +35,10 @@
   "homepage": "https://github.com/GONTECH-Suka/InkNote#readme",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@napi-rs/canvas": "^1.2.1",
     "@playwright/test": "^1.65.1",
     "@types/better-sqlite3": "^9.6.0",
+    "@types/jsdom": "^30.0.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^24.19.4",
     "@types/react": "^19.3.3",
@@ -36,6 +50,7 @@
     "electron-vite": "^5.0.0",
     "eslint": "^10.16.0",
     "globals": "^17.14.0",
+    "jsdom": "^26.1.0",
     "playwright": "^1.65.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0",

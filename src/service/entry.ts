@@ -1,0 +1,65 @@
+import type { LibrarySession } from './library';
+import { serviceStartupCode } from '../shared/service-startup';
+import { commandSchemas, type Command } from '../shared/commands';
+import type { RectPx } from '../shared/image-geometry';
+import type { MaterialSource } from '../shared/annotations';
+
+const parent = process.parentPort;
+if (!parent) throw new Error('UTILITY_PROCESS_REQUIRED');
+const [root, epoch, expectedExisting] = process.argv.slice(2);
+let phase: 'loadingModules' | 'openingLibrary' = 'loadingModules';
+async function boot() {
+const { openLibrary } = await import('./library');
+phase = 'openingLibrary';
+const library = await openLibrary({ selectedRoot: root, expectedExisting: expectedExisting === '1' });
+const sessions = new Map<string, LibrarySession>();
+const tasks = new Set<Promise<void>>();
+parent.on('message', event => {
+  const task = (async () => {
+    const message = event.data as { requestId: string; epoch: string; owner: string;
+      command: Command | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput'; payload: unknown };
+    if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
+    if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {
+      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource };
+      const response = message.command === 'importCaptured' ? await library.importCaptured({
+        ...capture, bytes: Buffer.from(capture.bytes),
+      }) : message.command === 'completeImageOutput' ? await library.connect(message.owner).images.completeOutput(
+        message.payload as { ticketId: string; bytes: Uint8Array }
+      ) : message.command === 'readAsset' ? await library.readAsset(message.payload as { assetId: string }) :
+        await library.inspectAsset(message.payload as { assetId: string });
+      parent.postMessage({ requestId: message.requestId, epoch, result: response });
+      return;
+    }
+    if (message.command === 'importCaptured' || message.command === 'readAsset' || message.command === 'inspectAsset' || message.command === 'completeImageOutput') return;
+    const schema = commandSchemas[message.command];
+    const parsed = schema?.safeParse(message.payload);
+    if (message.epoch !== epoch || !parsed?.success) {
+      parent.postMessage({ requestId: message.requestId, epoch, result: { ok: false, error: {
+        code: 'INVALID_COMMAND', messageKey: 'INVALID_COMMAND', actions: [],
+      } } });
+      return;
+    }
+    let api = sessions.get(message.owner);
+    if (!api) { api = library.connect(message.owner); sessions.set(message.owner, api); }
+    // All commands have been parsed against the fixed business-command table above.
+    const [module, action] = message.command.split('.') as [keyof LibrarySession, string];
+    const method = (api[module] as unknown as Record<string, (payload: unknown) => Promise<unknown>>)[action];
+    const response = await method(parsed.data);
+    parent.postMessage({ requestId: message.requestId, epoch, result: response });
+  })().catch(() => {
+    parent.postMessage({ requestId: event.data?.requestId, epoch, result: { ok: false, error: {
+      code: 'SERVICE_FAILURE', messageKey: 'SERVICE_FAILURE', actions: [],
+    } } });
+  });
+  tasks.add(task);
+  void task.finally(() => tasks.delete(task));
+});
+parent.postMessage({ type: 'ready', epoch });
+}
+void boot().catch(cause => {
+  parent.postMessage({ type: 'startupFailed', epoch, error: {
+    code: serviceStartupCode(cause, phase === 'loadingModules' ? 'SERVICE_MODULE_LOAD_FAILED' : 'LIBRARY_OPEN_FAILED'),
+  } });
+  // Give the parent-port notification a turn to flush before exiting.
+  setTimeout(() => process.exit(1), 25);
+});

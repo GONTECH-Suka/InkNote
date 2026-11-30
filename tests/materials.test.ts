@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { afterEach, expect, test } from 'vitest';
+import { openLibrary } from '../src/service/library';
+import type { Result } from '../src/shared/contracts';
+import { disk, type FileSystem } from '../src/service/storage/files';
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.error.code);
+  return result.value;
+}
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const clean of cleanup.splice(0).reverse()) await clean(); });
+async function setup(fileSystem?: FileSystem) {
+  const root = await mkdtemp(join(tmpdir(), 'inknote-materials-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const library = await openLibrary({ selectedRoot: root, fileSystem });
+  cleanup.push(async () => library.close());
+  const api = library.connect('workbench');
+  const importImage = async () => value(await library.importCaptured({ importId: randomUUID(),
+    bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: '#ffffff' } }).png().toBuffer() }));
+  return { library, api, root, importImage };
+}
+
+test('saving a recovery copy clears the original material decisions before the original operation is retried', async () => {
+  let blocked = true;
+  const { api, importImage } = await setup({ ...disk, async writeAtomic(path, bytes) {
+    if (blocked && !path.includes('.staging') && path.endsWith('.md')) throw new Error('locked');
+    await disk.writeAtomic(path, bytes);
+  } });
+  const image = await importImage();
+  const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [image.materialId], expectedEditSeqs: [0], selectedAssetIds: [image.asset.assetId] }));
+  const draft = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId }));
+  const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: {
+    bodyMarkdown: draft.bodyMarkdown, attachmentAssetIds: draft.attachmentAssetIds,
+    decisions: [{ materialId: image.materialId, decision: 'adopt', expectedEditSeq: 0, expectedStateSeq: 0 }],
+  } }));
+  const operation = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(operation.state).toBe('pendingRecovery');
+  const copy = value(await api.notes.recover({ operationId: operation.operationId, expectedAttempt: 0, action: 'saveAsNew' }));
+  expect(value(await api.drafts.get({ draftId: draft.id })).decisions).toEqual([]);
+  expect(value(await api.drafts.get({ draftId: copy.draftId! })).decisions).toEqual([]);
+  blocked = false;
+  expect(value(await api.notes.recover({ operationId: operation.operationId, expectedAttempt: 0, action: 'retry' })).state).toBe('applied');
+  expect(value(await api.materials.get({ materialId: image.materialId }))).toMatchObject({ status: 'pending', stateSeq: 0 });
+});
+
+test('materials can be included, ignored and removed independently, and their images survive a library restart', async () => {
+  const { library, api, root, importImage } = await setup();
+  const imported = await importImage();
+  expect(value(await api.materials.get({ materialId: imported.materialId })))
+    .toMatchObject({ status: 'pending', inBasket: false, editSeq: 0, stateSeq: 0 });
+  const initial = value(await api.basket.list({}));
+  expect(initial.items).toEqual([]);
+  const included = value(await api.basket.update({ action: 'include', materialIds: [imported.materialId], expectedBasketRevision: initial.basketRevision }));
+  value(await api.materials.setStatus({ materialId: imported.materialId, expectedEditSeq: 0, expectedStateSeq: 0, status: 'ignored' }));
+  value(await api.basket.update({ action: 'remove', materialIds: [imported.materialId], expectedBasketRevision: included.basketRevision }));
+  library.close();
+  const reopened = await openLibrary({ selectedRoot: root, expectedExisting: true });
+  cleanup.push(async () => reopened.close());
+  const fresh = reopened.connect('new-window');
+  expect(value(await fresh.basket.list({ status: 'ignored', inBasket: false })).items)
+    .toMatchObject([{ id: imported.materialId, status: 'ignored', stateSeq: 1 }]);
+  expect(value(await reopened.inspectAsset({ assetId: imported.asset.assetId })).availability).toBe('ready');
+});
+
+test('filtered reordering preserves unselected slots and rejects an outdated revision after another image is included', async () => {
+  const { api, importImage } = await setup();
+  const a = await importImage(); const b = await importImage(); const c = await importImage();
+  const first = value(await api.basket.update({ action: 'include', materialIds: [a.materialId, b.materialId, c.materialId], expectedBasketRevision: 0 }));
+  value(await api.materials.setStatus({ materialId: b.materialId, expectedEditSeq: 0, expectedStateSeq: 0, status: 'ignored' }));
+  const d = await importImage();
+  const latest = value(await api.basket.update({ action: 'include', materialIds: [d.materialId], expectedBasketRevision: first.basketRevision }));
+  const reorder = { action: 'reorder' as const, materialIds: [a.materialId, c.materialId], orderedIds: [c.materialId, a.materialId], expectedBasketRevision: first.basketRevision };
+  expect(await api.basket.update(reorder)).toMatchObject({ ok: false, error: { code: 'BASKET_STALE' } });
+  value(await api.basket.update({ ...reorder, expectedBasketRevision: latest.basketRevision }));
+  const all = await Promise.all([a, b, c, d].map(async entry => value(await api.materials.get({ materialId: entry.materialId }))));
+  expect(all.sort((left, right) => left.basketOrder - right.basketOrder).map(entry => entry.id))
+    .toEqual([c.materialId, b.materialId, a.materialId, d.materialId]);
+  const page = value(await api.basket.list({ limit: 2 }));
+  expect(page.items.map(item => item.id)).toEqual([c.materialId, a.materialId]);
+  expect(value(await api.basket.list({ limit: 2, cursor: page.nextCursor })).items.map(item => item.id)).toEqual([d.materialId]);
+});
+
+test('editing ignored material makes its new content pending and a repeated edit cannot advance sequences twice', async () => {
+  const { api, importImage } = await setup();
+  const imported = await importImage();
+  value(await api.materials.setStatus({ materialId: imported.materialId, expectedEditSeq: 0, expectedStateSeq: 0, status: 'ignored' }));
+  const input = { materialId: imported.materialId, expectedEditSeq: 0, source: { appName: 'Reader' },
+    annotations: { schemaVersion: 1 as const, items: [{ id: randomUUID(), kind: 'question' as const, text: '这一部分如何理解？' }], crops: [] } };
+  const updated = value(await api.materials.updateAnnotations(input));
+  expect(updated).toMatchObject({ status: 'pending', editSeq: 1, stateSeq: 2, annotations: input.annotations });
+  expect(value(await api.materials.updateAnnotations(input))).toEqual(updated);
+  expect(await api.materials.updateAnnotations({ ...input, source: { appName: 'Another reader' } }))
+    .toMatchObject({ ok: false, error: { code: 'STALE_MATERIAL' } });
+  expect(await api.materials.updateAnnotations({ ...input, expectedEditSeq: 1,
+    annotations: { ...input.annotations, crops: [{ cropId: randomUUID(), rect: { x: 0, y: 0, width: 100, height: 100 } }] } }))
+    .toMatchObject({ ok: false, error: { code: 'INVALID_ANNOTATIONS' } });
+});
+
+test('offline input is frozen and material decisions apply only after formal success without adopting newer content', async () => {
+  let blocked = true;
+  const { api, importImage } = await setup({ ...disk, async writeAtomic(path, bytes) {
+    if (blocked && path.includes('.staging')) throw new Error('injected full disk');
+    await disk.writeAtomic(path, bytes);
+  } });
+  const a = await importImage(); const b = await importImage(); const unselected = await importImage();
+  const questionId = randomUUID();
+  const content = { schemaVersion: 1 as const, items: [{ id: questionId, kind: 'question' as const, text: '原始问题原文' }], crops: [] };
+  value(await api.materials.updateAnnotations({ materialId: a.materialId, expectedEditSeq: 0, annotations: content, source: {} }));
+  const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [a.materialId, b.materialId], expectedEditSeqs: [1, 0], selectedAssetIds: [a.asset.assetId, b.asset.assetId] }));
+  value(await api.materials.updateAnnotations({ materialId: a.materialId, expectedEditSeq: 1,
+    annotations: { ...content, items: [{ ...content.items[0], text: '较新问题原文' }] }, source: {} }));
+  const draft = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId }));
+  expect(draft.bodyMarkdown).toContain('原始问题原文');
+  expect(draft.bodyMarkdown).not.toContain('较新问题原文');
+  const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: {
+    bodyMarkdown: draft.bodyMarkdown, attachmentAssetIds: draft.attachmentAssetIds, decisions: [
+      { materialId: a.materialId, decision: 'adopt', expectedEditSeq: 2, expectedStateSeq: 0 },
+      { materialId: b.materialId, decision: 'ignore', expectedEditSeq: 0, expectedStateSeq: 0 },
+    ],
+  } }));
+  const failed = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(failed.state).toBe('aborted');
+  expect(value(await api.materials.get({ materialId: b.materialId }))).toMatchObject({ status: 'pending', stateSeq: 0 });
+  blocked = false;
+  expect(value(await api.notes.recover({ operationId: failed.operationId, expectedAttempt: 0, action: 'retry' })).state).toBe('applied');
+  const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(saved.warnings).toContain('MATERIAL_CONTENT_CHANGED');
+  expect(value(await api.materials.get({ materialId: a.materialId }))).toMatchObject({ status: 'pending', stateSeq: 0 });
+  expect(value(await api.materials.get({ materialId: b.materialId }))).toMatchObject({ status: 'ignored', stateSeq: 1 });
+  expect(value(await api.materials.get({ materialId: unselected.materialId }))).toMatchObject({ status: 'pending', stateSeq: 0 });
+  expect(value(await api.drafts.get({ draftId: draft.id }))).toMatchObject({ decisions: [], inputMaterialSeqs: [] });
+});
+
+test('save recovery adopts unchanged material once and preserves a newer independent ignore decision', async () => {
+  let blockNotes = false;
+  const { api, importImage } = await setup({ ...disk, async writeAtomic(path, bytes) {
+    if (blockNotes && path.includes(`${join('notes', '')}`) && !path.includes('.staging')) throw new Error('injected file lock');
+    await disk.writeAtomic(path, bytes);
+  } });
+  const a = await importImage(); const b = await importImage();
+  const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [a.materialId, b.materialId], expectedEditSeqs: [0, 0], selectedAssetIds: [a.asset.assetId, b.asset.assetId] }));
+  const draft = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId }));
+  const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: {
+    bodyMarkdown: draft.bodyMarkdown, attachmentAssetIds: draft.attachmentAssetIds,
+    decisions: [a, b].map(item => ({ materialId: item.materialId, decision: 'adopt' as const, expectedEditSeq: 0, expectedStateSeq: 0 })),
+  } }));
+  blockNotes = true;
+  const pending = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(pending.state).toBe('pendingRecovery');
+  value(await api.materials.setStatus({ materialId: b.materialId, expectedEditSeq: 0, expectedStateSeq: 0, status: 'ignored' }));
+  blockNotes = false;
+  expect(value(await api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: 'retry' })).state).toBe('applied');
+  expect(value(await api.materials.get({ materialId: a.materialId }))).toMatchObject({ status: 'adopted', stateSeq: 1 });
+  expect(value(await api.materials.get({ materialId: b.materialId }))).toMatchObject({ status: 'ignored', stateSeq: 1 });
+  const replay = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(replay.warnings).toContain('MATERIAL_DECISION_CHANGED');
+  expect(value(await api.materials.get({ materialId: a.materialId })).stateSeq).toBe(1);
+});

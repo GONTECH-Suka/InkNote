@@ -103,3 +103,15 @@ files.inspectAsset({ assetId }): Promise<AssetAvailability>;
 | MOD-R06 | 候选写失败的持久/内存状态区分，重启 interrupted 不重新发网络 |
 
 所有事务与恢复测试使用真实临时 SQLite 和文件系统，文件 Adapter 只用于准确注入故障；安装包与实际磁盘语义必须单独验证。
+
+## 补充：schema 4 与删除收尾（2026-11-29）
+
+schema 3→4 增加 note_deletions(note_id PK/FK notes, relative_path)，在事务中迁移，不改变既有正文、图片或草稿。该表只记录进行中的删除意图，完成后清除，不提供恢复或版本历史。
+
+删除仅允许受控 notes 范围内的单个正文文件，不递归删除目录，也不清理 assets。先记录意图，再 unlink，最后提交索引和草稿清理；启动恢复扫描幂等收尾。删除失败与结果未知分开反馈，不能在正文文件尚未删除时显示成功。
+
+## 补充：schema 5 与素材清理（2026-11-30）
+
+schema 4→5 事务增加 materials.deleted_at 与 material_cleanup(asset_id PK/FK assets, relative_path)，不改变旧正文、素材与图片。删除素材前检查所有已保存笔记引用，有任何引用则整批禁止。事务先记录素材墓碑及原图/成品清理意图，再进行 assets 范围内的受控 unlink；无递归目录删除。
+
+当前打开文件的内存图片引用、active/retained 编辑记录及已保存笔记均受保护。受保护资源保留并出队，当前不承诺后续自动回收。其他文件清理失败返回待清理数量，记录仍在队列，启动恢复后重试。素材墓碑与资源元数据保留，列表/编辑/输出排除墓碑，旧 importId 不复活删除项。无素材回收站或新版本历史功能。
