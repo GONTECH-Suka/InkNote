@@ -1,6 +1,6 @@
-import Database from 'better-sqlite3';
+import { openLibraryDatabase } from './storage/database';
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteSummary, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, LibraryFiles, type FileSystem } from './storage/files';
 import { markdownImages, markdownTitle } from '../shared/markdown';
@@ -39,93 +39,8 @@ interface Operation {
 export async function openLibrary(options: { selectedRoot: string; fileSystem?: FileSystem; expectedExisting?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
   const root = await realpath(options.selectedRoot);
   const files = new LibraryFiles(root, options.fileSystem);
-  const databasePath = await files.path('library.sqlite');
-  let exists = true;
-  try { await stat(databasePath); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    exists = false;
-  }
-  if (!exists && options.expectedExisting) throw new Error('LIBRARY_DATABASE_MISSING');
-  // A directory failure must not leave a newly created, uninitialized database behind.
-  if (!exists) for (const name of ['notes', 'assets', 'cache', '.staging/save']) await files.ensureDirectory(name);
-  const db = new Database(databasePath);
+  const db = await openLibraryDatabase(files, options.expectedExisting);
   let closed = false;
-  const version = db.pragma('user_version', { simple: true }) as number;
-  const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 7) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
-  if (exists && (applicationId !== 0x494e4b4e || version < 1)) { db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
-  db.pragma('foreign_keys = ON');
-  db.pragma('journal_mode = WAL');
-  db.pragma('synchronous = FULL');
-  try {
-  if (exists) for (const name of ['notes', 'assets', 'cache', '.staging/save']) await files.ensureDirectory(name);
-  if (!version) db.transaction(() => {
-    db.exec(`
-      CREATE TABLE notes (id TEXT PRIMARY KEY, relative_path TEXT NOT NULL UNIQUE,
-        title_cache TEXT NOT NULL, body_search_cache TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      CREATE TABLE drafts (id TEXT PRIMARY KEY, intent TEXT NOT NULL CHECK(intent IN ('create','edit','append')),
-        target_note_id TEXT REFERENCES notes(id), lifecycle TEXT NOT NULL CHECK(lifecycle IN ('active','retained','closed','discarded')),
-        body_markdown TEXT NOT NULL, attachment_asset_ids TEXT NOT NULL,
-        edit_seq INTEGER NOT NULL CHECK(edit_seq >= 0), saved_seq INTEGER,
-        context_epoch INTEGER NOT NULL DEFAULT 0, active_operation_id TEXT, updated_at INTEGER NOT NULL);
-      CREATE UNIQUE INDEX one_target_draft ON drafts(target_note_id) WHERE lifecycle IN ('active','retained');
-      CREATE TABLE save_operations (operation_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL REFERENCES drafts(id),
-        submitted_seq INTEGER NOT NULL, attempt_no INTEGER NOT NULL DEFAULT 0,
-        intent TEXT NOT NULL, target_note_id TEXT, context_epoch INTEGER NOT NULL,
-        note_id TEXT NOT NULL, target_ref TEXT NOT NULL, phase TEXT NOT NULL,
-        base_hash TEXT, expected_hash TEXT, stage_ref TEXT, error_code TEXT, result_json TEXT, recovery_draft_id TEXT, warnings_json TEXT,
-        UNIQUE(draft_id,submitted_seq));
-      CREATE UNIQUE INDEX one_target_operation ON save_operations(note_id) WHERE phase IN ('preparing','prepared');
-      CREATE TABLE assets (id TEXT PRIMARY KEY, relative_path TEXT NOT NULL UNIQUE, width INTEGER NOT NULL,
-        height INTEGER NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'original',material_id TEXT REFERENCES materials(id));
-      CREATE TABLE materials (id TEXT PRIMARY KEY, original_asset_id TEXT NOT NULL REFERENCES assets(id),
-        status TEXT NOT NULL DEFAULT 'pending',edit_seq INTEGER NOT NULL DEFAULT 0,state_seq INTEGER NOT NULL DEFAULT 0,
-        in_basket INTEGER NOT NULL DEFAULT 1,basket_order INTEGER NOT NULL,created_at INTEGER NOT NULL);
-      CREATE TABLE note_assets (note_id TEXT NOT NULL REFERENCES notes(id),asset_id TEXT NOT NULL REFERENCES assets(id),PRIMARY KEY(note_id,asset_id));
-      PRAGMA user_version = 1;
-      PRAGMA application_id = 1229867854;
-    `);
-  })();
-  if (version < 2) db.transaction(() => {
-    db.exec(`CREATE TABLE library_meta (key TEXT PRIMARY KEY,value INTEGER NOT NULL);
-      INSERT INTO library_meta VALUES ('basket_revision',0);
-      ALTER TABLE materials ADD COLUMN annotations_json TEXT NOT NULL DEFAULT '{"schemaVersion":1,"items":[],"crops":[]}';
-      ALTER TABLE materials ADD COLUMN source_json TEXT NOT NULL DEFAULT '{}';
-      ALTER TABLE drafts ADD COLUMN input_material_seqs TEXT NOT NULL DEFAULT '[]';
-      ALTER TABLE drafts ADD COLUMN decisions_json TEXT NOT NULL DEFAULT '[]';
-      ALTER TABLE save_operations ADD COLUMN pending_effects_json TEXT;
-      PRAGMA user_version = 2;`);
-  })();
-  if (version < 3) db.transaction(() => {
-    db.exec(`ALTER TABLE assets ADD COLUMN generated_edit_seq INTEGER;
-      ALTER TABLE assets ADD COLUMN output_spec TEXT;
-      CREATE UNIQUE INDEX one_image_output ON assets(material_id,generated_edit_seq,output_spec) WHERE output_spec IS NOT NULL;
-      PRAGMA user_version = 3;`);
-  })();
-  if (version < 4) db.transaction(() => {
-    db.exec(`CREATE TABLE note_deletions (note_id TEXT PRIMARY KEY REFERENCES notes(id), relative_path TEXT NOT NULL);
-      PRAGMA user_version = 4;`);
-  })();
-  if (version < 5) db.transaction(() => {
-    db.exec(`ALTER TABLE materials ADD COLUMN deleted_at INTEGER;
-      CREATE TABLE material_cleanup (asset_id TEXT PRIMARY KEY REFERENCES assets(id),relative_path TEXT NOT NULL);
-      PRAGMA user_version=5;`);
-  })();
-  if (version < 6) db.transaction(() => {
-    db.exec(`CREATE TABLE generation_jobs (id TEXT PRIMARY KEY,preview_id TEXT NOT NULL UNIQUE,owner TEXT NOT NULL,
-      draft_id TEXT REFERENCES drafts(id) ON DELETE CASCADE,context_epoch INTEGER NOT NULL,source_draft_seq INTEGER NOT NULL,
-      state TEXT NOT NULL,candidate_id TEXT NOT NULL,candidate_ref TEXT,error_code TEXT,test_kind TEXT,test_result TEXT);
-      CREATE TABLE generation_preview_files (preview_id TEXT NOT NULL,relative_path TEXT PRIMARY KEY);
-      PRAGMA user_version=6;`);
-  })();
-  if (version < 7) db.transaction(() => {
-    db.exec(`ALTER TABLE generation_jobs ADD COLUMN applied_ids TEXT NOT NULL DEFAULT '[]';
-      ALTER TABLE generation_jobs ADD COLUMN asset_ids TEXT NOT NULL DEFAULT '[]';
-      ALTER TABLE generation_jobs ADD COLUMN candidate_quality TEXT NOT NULL DEFAULT 'valid';
-      CREATE TABLE generation_result_cleanup (relative_path TEXT PRIMARY KEY);
-      PRAGMA user_version=7;`);
-  })();
-  } catch (error) { db.close(); throw error; }
   const images = createImages(db, files);
   const materials = createMaterials(db);
   const outputs = createImageOutputs(db, images);
@@ -258,6 +173,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     }
   };
   const running = new Map<string, Promise<SaveView>>();
+  const recovering = new Map<string, Promise<RecoveryView>>();
   const run = (op: Operation, executeAttempt: () => Promise<SaveView> = () => execute(op)) => {
     const existing = running.get(op.operation_id);
     if (existing) return existing;
@@ -378,6 +294,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
           [K in keyof ReturnType<typeof generation.connect>]: (input: Parameters<ReturnType<typeof generation.connect>[K]>[0]) => Promise<Result<Awaited<ReturnType<ReturnType<typeof generation.connect>[K]>>>>
         },
         images: {
+          inspect: ({ assetId }: { assetId: string }) => result(() => images.inspect(assetId)),
           prepareOutput: (input: Parameters<typeof outputs.prepare>[1]) => result(() => outputs.prepare(owner, input)),
           completeOutput: (input: Parameters<typeof outputs.complete>[1]) => result(() => outputs.complete(owner, input)),
         },
@@ -550,62 +467,69 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
           }),
           getOperation: ({ operationId }: { operationId: string }) => result(() => operationView(getOperation(operationId))),
           recover: (input: { operationId: string; expectedAttempt: number; action: 'retry' | 'defer' | 'abortUnwritten' | 'saveAsNew' }) => result(async (): Promise<RecoveryView> => {
-            let op = getOperation(input.operationId);
-            own(op.draft_id);
-            if (op.attempt_no !== input.expectedAttempt) return { ...recoveryView(operationView(op)), warningCode: 'OPERATION_ATTEMPT_STALE' };
-            if (input.action === 'defer' || op.phase === 'applied') return recoveryView(operationView(op));
-            if (running.has(op.operation_id)) return recoveryView(await running.get(op.operation_id)!);
-            if (input.action === 'saveAsNew') {
-              if (op.recovery_draft_id) return { ...recoveryView(operationView(op)), draftId: op.recovery_draft_id };
-              const bytes = op.stage_ref ? await files.read(op.stage_ref) : null;
-              const body = bytes && hash(bytes) === op.expected_hash ? bytes.toString('utf8') : getDraft(op.draft_id).bodyMarkdown;
-              const draftId = db.transaction(() => {
-                const existing = getOperation(op.operation_id).recovery_draft_id;
-                if (existing) return existing;
-                const id = randomUUID();
-                db.prepare(`INSERT INTO drafts(id,intent,lifecycle,body_markdown,attachment_asset_ids,edit_seq,context_epoch,updated_at)
-                  VALUES (?,'create','active',?,'[]',0,0,?)`).run(id, body, Date.now());
-                db.prepare("UPDATE save_operations SET recovery_draft_id=?,pending_effects_json='[]' WHERE operation_id=?").run(id, op.operation_id);
-                db.prepare("UPDATE drafts SET decisions_json='[]' WHERE id=?").run(op.draft_id);
-                return id;
-              })();
-              return { ...recoveryView(operationView(op)), draftId,
-                warningCode: bytes ? 'ORIGINAL_MAY_HAVE_BEEN_WRITTEN' : 'RECOVERED_CONTENT_MAY_BE_PARTIAL' };
-            }
-            if (op.phase === 'prepared' && input.action === 'abortUnwritten') {
-              try {
-                const target = await files.read(op.target_ref);
-                const currentHash = target ? hash(target) : null;
-                if (target && currentHash === op.expected_hash) return recoveryView(finish(op, target.toString('utf8')));
-                if (currentHash !== op.base_hash) return { ...recoveryView(operationView(op)), state: 'unresolved' };
-                db.transaction(() => {
-                  db.prepare("UPDATE save_operations SET phase='aborted',error_code='USER_ABORTED_UNWRITTEN' WHERE operation_id=? AND attempt_no=?")
-                    .run(op.operation_id, op.attempt_no);
-                  db.prepare('UPDATE drafts SET active_operation_id=NULL WHERE id=? AND active_operation_id=?').run(op.draft_id, op.operation_id);
+            const current = getOperation(input.operationId); own(current.draft_id);
+            if (current.attempt_no !== input.expectedAttempt) return { ...recoveryView(operationView(current)), warningCode: 'OPERATION_ATTEMPT_STALE' };
+            const active = recovering.get(input.operationId); if (active) return active;
+            const task = Promise.resolve().then(async (): Promise<RecoveryView> => {
+              let op = getOperation(input.operationId);
+              own(op.draft_id);
+              if (op.attempt_no !== input.expectedAttempt) return { ...recoveryView(operationView(op)), warningCode: 'OPERATION_ATTEMPT_STALE' };
+              if (input.action === 'defer' || op.phase === 'applied') return recoveryView(operationView(op));
+              if (running.has(op.operation_id)) return recoveryView(await running.get(op.operation_id)!);
+              if (input.action === 'saveAsNew') {
+                if (op.recovery_draft_id) return { ...recoveryView(operationView(op)), draftId: op.recovery_draft_id };
+                const bytes = op.stage_ref ? await files.read(op.stage_ref) : null;
+                const body = bytes && hash(bytes) === op.expected_hash ? bytes.toString('utf8') : getDraft(op.draft_id).bodyMarkdown;
+                const draftId = db.transaction(() => {
+                  const existing = getOperation(op.operation_id).recovery_draft_id;
+                  if (existing) return existing;
+                  const id = randomUUID();
+                  db.prepare(`INSERT INTO drafts(id,intent,lifecycle,body_markdown,attachment_asset_ids,edit_seq,context_epoch,updated_at)
+                    VALUES (?,'create','active',?,'[]',0,0,?)`).run(id, body, Date.now());
+                  db.prepare("UPDATE save_operations SET recovery_draft_id=?,pending_effects_json='[]' WHERE operation_id=?").run(id, op.operation_id);
+                  db.prepare("UPDATE drafts SET decisions_json='[]' WHERE id=?").run(op.draft_id);
+                  return id;
                 })();
-                return recoveryView(operationView(getOperation(op.operation_id)));
-              } catch { return recoveryView(operationView(op)); }
-            }
-            if (op.phase === 'aborted' && input.action === 'retry') {
-              const draft = getDraft(op.draft_id);
-              if (draft.editSeq !== op.submitted_seq || draft.intent !== op.intent || draft.targetNoteId !== op.target_note_id ||
-                  draft.contextEpoch !== op.context_epoch || draft.activeOperationId) return fail('SAVE_RETRY_CONTEXT_CHANGED');
-              materials.validateDecisions(draft.inputMaterialSeqs, draft.decisions);
-              db.transaction(() => {
-                db.prepare(`UPDATE save_operations SET phase='preparing',attempt_no=attempt_no+1,error_code=NULL,stage_ref=NULL,
-                  base_hash=NULL,expected_hash=NULL WHERE operation_id=? AND attempt_no=? AND phase='aborted'`)
-                  .run(op.operation_id, op.attempt_no);
-                db.prepare('UPDATE drafts SET active_operation_id=? WHERE id=?').run(op.operation_id, op.draft_id);
-              })();
-              op = getOperation(op.operation_id);
-              return recoveryView(await run(op));
-            }
-            if (op.phase === 'prepared' && input.action === 'retry') {
-              const view = await run(op, () => continuePrepared(op));
-              return { ...recoveryView(view),
-                ...(['TARGET_CHANGED', 'STAGE_NOT_AVAILABLE'].includes(view.errorCode ?? '') ? { state: 'unresolved' as const } : {}) };
-            }
-            return recoveryView(operationView(op));
+                return { ...recoveryView(operationView(op)), draftId,
+                  warningCode: bytes ? 'ORIGINAL_MAY_HAVE_BEEN_WRITTEN' : 'RECOVERED_CONTENT_MAY_BE_PARTIAL' };
+              }
+              if (op.phase === 'prepared' && input.action === 'abortUnwritten') {
+                try {
+                  const target = await files.read(op.target_ref);
+                  const currentHash = target ? hash(target) : null;
+                  if (target && currentHash === op.expected_hash) return recoveryView(finish(op, target.toString('utf8')));
+                  if (currentHash !== op.base_hash) return { ...recoveryView(operationView(op)), state: 'unresolved' };
+                  db.transaction(() => {
+                    const changed = db.prepare("UPDATE save_operations SET phase='aborted',error_code='USER_ABORTED_UNWRITTEN' WHERE operation_id=? AND attempt_no=? AND phase='prepared'")
+                      .run(op.operation_id, op.attempt_no);
+                    if (changed.changes) db.prepare('UPDATE drafts SET active_operation_id=NULL WHERE id=? AND active_operation_id=?').run(op.draft_id, op.operation_id);
+                  })();
+                  return recoveryView(operationView(getOperation(op.operation_id)));
+                } catch { return recoveryView(operationView(op)); }
+              }
+              if (op.phase === 'aborted' && input.action === 'retry') {
+                const draft = getDraft(op.draft_id);
+                if (draft.editSeq !== op.submitted_seq || draft.intent !== op.intent || draft.targetNoteId !== op.target_note_id ||
+                    draft.contextEpoch !== op.context_epoch || draft.activeOperationId) return fail('SAVE_RETRY_CONTEXT_CHANGED');
+                materials.validateDecisions(draft.inputMaterialSeqs, draft.decisions);
+                db.transaction(() => {
+                  db.prepare(`UPDATE save_operations SET phase='preparing',attempt_no=attempt_no+1,error_code=NULL,stage_ref=NULL,
+                    base_hash=NULL,expected_hash=NULL WHERE operation_id=? AND attempt_no=? AND phase='aborted'`)
+                    .run(op.operation_id, op.attempt_no);
+                  db.prepare('UPDATE drafts SET active_operation_id=? WHERE id=?').run(op.operation_id, op.draft_id);
+                })();
+                op = getOperation(op.operation_id);
+                return recoveryView(await run(op));
+              }
+              if (op.phase === 'prepared' && input.action === 'retry') {
+                const view = await run(op, () => continuePrepared(op));
+                return { ...recoveryView(view),
+                  ...(['TARGET_CHANGED', 'STAGE_NOT_AVAILABLE'].includes(view.errorCode ?? '') ? { state: 'unresolved' as const } : {}) };
+              }
+              return recoveryView(operationView(op));
+            });
+            recovering.set(input.operationId, task);
+            try { return await task; } finally { recovering.delete(input.operationId); }
           }),
           save: ({ draftId, expectedEditSeq }: { draftId: string; expectedEditSeq: number }) => result(async (): Promise<SaveView> => {
             own(draftId);

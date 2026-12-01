@@ -4,10 +4,10 @@ import type { AssetView } from '../../shared/contracts';
 import { hash, type LibraryFiles } from '../storage/files';
 import { pixelCrop, type RectPx } from '../../shared/image-geometry';
 
-interface AssetRecord { id: string; relative_path: string; width: number; height: number; mime: string; kind: AssetView['kind'] }
+interface AssetRecord { id: string; relative_path: string; width: number; height: number; mime: string; kind: AssetView['kind']; original_asset_id?: string }
 sharp.concurrency(1);
 export function createImages(db: Database.Database, files: LibraryFiles) {
-  const find = (id: string) => db.prepare('SELECT * FROM assets WHERE id=?').get(id) as AssetRecord | undefined;
+  const find = (id: string) => db.prepare('SELECT assets.*, materials.original_asset_id FROM assets LEFT JOIN materials ON assets.material_id=materials.id WHERE assets.id=?').get(id) as AssetRecord | undefined;
   async function inspect(assetId: string): Promise<AssetView> {
     const row = find(assetId);
     if (!row) throw new Error('ASSET_NOT_FOUND');
@@ -17,7 +17,8 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
       if (!bytes) availability = 'missing';
       else await sharp(bytes, { limitInputPixels: 32_000_000 }).stats();
     } catch { availability = 'unreadable'; }
-    return { assetId, width: row.width, height: row.height, mime: row.mime, kind: row.kind, availability };
+    return { assetId, width: row.width, height: row.height, mime: row.mime, kind: row.kind, availability,
+      ...(row.original_asset_id && row.original_asset_id !== assetId ? { originalAssetId: row.original_asset_id } : {}) };
   }
   return {
     inspect,

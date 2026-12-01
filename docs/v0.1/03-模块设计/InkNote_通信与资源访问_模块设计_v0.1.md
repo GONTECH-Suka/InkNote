@@ -95,3 +95,5 @@ UI 测试可用 Playwright Electron，网络/协议、窗口授权和 Canvas 同
 模型配置为 main 的命名 getConfiguration/configure IPC；generation 命令经过既有 Zod、窗口和 epoch 校验。worker 的专用 modelRuntimeRequest/Reply 仅在当前 utilityProcess 通道及 epoch 下受理，支持读取公开配置、读取批准 revision 的短作用域 Token 和合并测试结果，普通 renderer 无此通道。
 
 发送副本通过 app://inknote/previews/{previewId}/{imageId}?cap 提供同源只读图；cap 绑定工作台窗口、库 epoch 与短期有效期，服务再次校验 owner、preview 与副本摘要。窗口/renderer 终止或服务重启撤销 capability。原生协议待正常 Electron 环境验收；Chrome 中使用受控测试资源桥接。
+
+2026-12-01 补充：图片查看通过 `images.inspect` 获取 AssetView 和可选 originalAssetId，再申请既有短期资源 URL；不新增任意文件打开通道。截图窗口的 inspect 仅限本次 assets 授权集合。服务不可用时，工作台保留打开文件的只读正文、标签切换与复制入口，不允许旧编辑连接继续写入。

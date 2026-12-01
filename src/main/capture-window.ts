@@ -47,9 +47,10 @@ export function createCaptureWindow(options: Options) {
     allowCommand(command: Command, payload: unknown) {
       const current = view(); if (!valid() || !current.ok || !current.value.material) return false;
       const materialId = current.value.material.materialId;
-      const data = payload as { materialId?: string; spec?: { materialId: string } };
+      const data = payload as { materialId?: string; assetId?: string; spec?: { materialId: string } };
       return ((command === 'materials.get' || command === 'materials.updateAnnotations') && data.materialId === materialId) ||
-        (command === 'images.prepareOutput' && data.spec?.materialId === materialId);
+        (command === 'images.prepareOutput' && data.spec?.materialId === materialId) ||
+        (command === 'images.inspect' && Boolean(data.assetId && assets.has(data.assetId)));
     },
     trackAsset(assetId: string) { assets.add(assetId); },
     async begin(trigger: 'workbench' | 'shortcut' | 'tray' = 'workbench'): Promise<Result<CaptureView>> {

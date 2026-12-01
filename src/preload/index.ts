@@ -25,6 +25,7 @@ const bridge: InkNoteBridge = {
   },
   preferences: { get: () => ipcRenderer.invoke('inknote:preferences:get'), setSaveMode: input => ipcRenderer.invoke('inknote:preferences:setSaveMode', input) },
   images: {
+    inspect: input => invoke('images.inspect', input),
     prepareOutput: input => invoke('images.prepareOutput', input),
     completeOutput: input => ipcRenderer.invoke('inknote:images:completeOutput', { epoch, ...input }),
   },

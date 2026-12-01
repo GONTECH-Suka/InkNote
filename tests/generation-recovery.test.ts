@@ -1,8 +1,26 @@
 import { expect, test } from 'vitest';
 import { generationFixture, value } from './support/generation-fixture';
 import { disk } from '../src/service/storage/files';
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+
+test('a failed preview preparation releases frozen image copies without sending a model request', async () => {
+  let fail = true;
+  const fixture = await generationFixture({ fileSystem: { ...disk, async writeAtomic(path, bytes) {
+    await disk.writeAtomic(path, bytes);
+    if (fail && /[\\/]generation[\\/]/.test(path)) { fail = false; throw Error('post-write fault'); }
+  } } });
+  try {
+    expect((await fixture.prepare()).ok).toBe(false);
+    const frozen = join(fixture.folder, '.staging', 'generation');
+    const files = await readdir(frozen, { recursive: true });
+    expect(files.some(file => file.endsWith('image_1'))).toBe(false);
+    const preview = value(await fixture.prepare());
+    value(await fixture.api.generation.discardPreview({ previewId: preview.previewId }));
+    expect((await fixture.library.readAsset({ assetId: fixture.image.asset.assetId })).ok).toBe(true);
+    expect(fixture.requests).toHaveLength(0);
+  } finally { await fixture.close(); }
+});
 
 test('retrying a result persistence failure writes locally without requesting the model or token again', async () => {
   let locked = true;

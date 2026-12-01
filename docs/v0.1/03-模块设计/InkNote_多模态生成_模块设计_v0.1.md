@@ -96,7 +96,7 @@ type ModelResult = {
 
 正常顺序：校验模型结果和生成上下文 → 将需保留图片发布成普通资源（已正式登记则复用）→ 一个短事务再次核对 M05 上下文并写唯一候选、标 completed → 发事件 → 清无引用发送副本。候选只改元数据，不替换人工正文。正式保存锁存在时仍不能采用；保存成功后保留候选，并可仅在本地继续完成等待锁释放的结果落盘。
 
-模型建议单列；用户原文由应用从冻结本地记录组装。invalid 结果可保留受限长度纯文本候选供手工核对，不存完整 SDK 响应、headers、推理过程或请求档案，不自动修复 JSON。结果容量按草稿上限校验，超限明确提示而非截断后称完整。
+人工正文在采用前保留在当前文件，候选由模型结构化输出和应用关联的图片引用组装；仅用户明确采用或确认整篇替换才写回正文，不将未批准发送的原文补入模型输入。invalid 结果可保留受限长度纯文本候选供手工核对，不存完整 SDK 响应、headers、推理过程或请求档案，不自动修复 JSON。结果容量按草稿上限校验，超限明确提示而非截断后称完整。
 
 **本地暂存失败：** 网络返回后若图片发布或候选事务失败，进入 persistencePending。服务只在内存保留一份有界 parsed/纯文本结果及冻结图引用，不解码保留整篮大图；preview 临时文件仍有引用，不被 TTL 清理。模型传输结束即释放槽位，不把任务永远当 running。JobView 返回 state、errorCode、resultAvailable 和 allowedActions（retryPersist/cancel）；普通日志/事件不附结果正文。
 
@@ -105,7 +105,7 @@ type ModelResult = {
 **generation.retryPersist(jobId)：**
 
 1. 仅接受存在内存结果的 persistencePending；检查调用方草稿操作权和库 epoch。completed 的重复调用返回原完成；正在本地落盘的重复调用共用同一结果，不能再写一份候选。
-2. 先检查 lifecycle/contextEpoch/intent/target；不符则 superseded 并清结果，不将它转成新目标的内容。保存锁存在可返回 DRAFT_LOCKED，保留 pending 等用户稍后再试。
+2. 核对当前编辑授权、库 epoch 与稿件/目标生命周期；普通编辑和正式保存导致的 contextEpoch 推进不使候选失效，sourceDraftSeq 继续标识发送快照。删除目标、丢弃文件或更换库后不把旧结果转成新目标的内容。保存锁存在可返回 DRAFT_LOCKED，保留 pending 等用户稍后再试。
 3. 只重试必要图片发布和候选事务，最终事务再次核对上下文；复用同 jobId、candidateId 和资源 ID，失败仍 pending。此路径绝不调用 Token 获取、模型 Adapter 或网络，也不消耗 preview 再 start。
 4. 成功 completed 后清内存/无引用临时图；cancel 可放弃 pending 结果，稿件/素材不删。进程重启后 resultAvailable=false，返回 RESULT_NOT_AVAILABLE，并说明重新生成是用户另行批准的新请求。
 
@@ -113,7 +113,7 @@ type ModelResult = {
 
 ## 7. 两类测试与失败分类
 
-[M08](InkNote_配置与凭据_模块设计_v0.1.md)触发 text/vision 测试，M04 用相同传输控制执行。text 发送内置短文本，vision 发送随包测试图和固定问题。vision 应核对可判定的颜色/图形答案，模糊/不匹配标失败或待核对；非空回答不算通过。测试图不进 assets/materials，不含用户资料。配置结果绑定 revision，失败不自动改用 OCR 或更换协议。
+[M08](InkNote_配置与凭据_模块设计_v0.1.md)触发 text/vision 测试，M04 用相同传输控制执行。text 发送内置短文本，vision 发送随包测试图和固定问题。vision 收到符合协议的非空回答即标为成功，不核对颜色/图形答案，不按回答语言或措辞产生待核对状态；空回答、无效响应、鉴权、网络或明确图像不支持等错误仍失败。此测试仅检查图片请求链路，不评估生成笔记质量。测试图不进 assets/materials，不含用户资料。配置结果绑定 revision，失败不自动改用 OCR 或更换协议。
 
 MODEL_AUTH_FAILED、MODEL_RATE_LIMITED、MODEL_ENDPOINT_INVALID、MODEL_TIMEOUT、MODEL_NETWORK_FAILED、MODEL_REDIRECT_BLOCKED、MODEL_RESPONSE_INVALID、MODEL_VISION_UNSUPPORTED、PREVIEW_EXPIRED 分别反馈。不能只因 HTTP400 就断定没有图像能力，也不能把任意网络失败说成 Token 错误；无法确定时使用可理解的一般错误，避免泄漏服务原始正文。
 
@@ -129,7 +129,7 @@ MODEL_AUTH_FAILED、MODEL_RATE_LIMITED、MODEL_ENDPOINT_INVALID、MODEL_TIMEOUT�
 | GEN-T06 | 缺报告、未知 ID、截断、无效 JSON、空内容，给出 partial/invalid，不自动全批采用 |
 | GEN-T07 | 人工稿保护、通过 retryPersist 只重试本地；草稿图仍可读、测试图不混篮 |
 | GEN-T08 | 一个真实多模态兼容服务与一个仅文字服务分别测试；记录具体 URL 口径、模型与限额 |
-| MOD-R03 | append 生成中先保存/换目标/丢弃，旧上下文结果 superseded，不覆盖完整笔记或复活弃稿 |
+| MOD-R03 | 生成中先保存仍保留发送快照并返回候选；更换库、删除目标或丢弃文件后的迟到结果不覆盖笔记、不复活弃稿 |
 | MOD-R06 | 候选写失败后 requestCount=1，恢复磁盘经 retryPersist 成功仍为 1；重试重放、取消和进程重启均安全 |
 
 GEN-T01～07 用受控测试传输和真实本地库，GEN-T08 为用户主动配置后的真实服务测试。PRD 内容质量固定样例另做人工核对，不以 Schema 通过代替内容验收。

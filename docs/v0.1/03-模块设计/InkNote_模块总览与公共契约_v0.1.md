@@ -69,7 +69,8 @@ type MaterialStatus = 'pending' | 'adopted' | 'ignored';
 type MaterialStamp = { materialId: string; editSeq: number; stateSeq: number };
 type RectPx = { x: number; y: number; width: number; height: number };
 type AssetView = { assetId: string; width: number; height: number;
-  kind: 'original' | 'rendered' | 'crop'; availability: 'ready' | 'missing' | 'unreadable' };
+  kind: 'original' | 'rendered' | 'crop'; availability: 'ready' | 'missing' | 'unreadable';
+  originalAssetId?: string };
 ```
 
 序号为非负安全整数；时间戳只用于显示/诊断，不承担排序锁或幂等。editSeq 是内容变化，stateSeq 是用户状态决定，savedSeq 是正式提交进度；不是版本历史。contextEpoch 区分草稿当前保存语义，正式保存、换目标/意图、丢弃时推进；attemptNo 区分同保存操作的显式重试，两者不保存旧正文。processing 只由有效 queued/running job 推导，superseded、persistencePending 等不继续显示模型处理中，不写入 materials.status。

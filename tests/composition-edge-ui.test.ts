@@ -3,6 +3,89 @@ import { expect, test } from 'vitest';
 import { act } from 'react';
 import { compositionPage } from './support/composition-page';
 import { value } from './support/generation-fixture';
+import type { CaptureCompleted } from '../src/shared/capture';
+
+test('model settings can be dismissed without closing the AI candidate or losing its selection and insertion destination', async () => {
+  const p = await compositionPage('# AI 标题\n\n## 章节\n\n继续采用的段落');
+  try {
+    await p.select('继续采用的段落');
+    const candidate = p.host.querySelector('[aria-label="AI 候选完整预览"]');
+    const source = p.editor.state.doc.toString();
+    for (const close of ['关闭设置', '完成', 'Escape']) {
+      await p.click('候选操作'); await p.click('模型设置');
+      await p.settle(() => Boolean(p.host.querySelector('dialog[aria-label="设置"]')));
+      if (close === 'Escape') await act(async () => p.host.querySelector('dialog[aria-label="设置"]')!.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true })));
+      else await p.click(close);
+      expect(p.host.querySelector('dialog[aria-label="设置"]')).toBeNull();
+      expect(p.host.querySelector('[aria-label="AI 候选完整预览"]')).toBe(candidate);
+      expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择内容：继续采用的段落"]')!.checked).toBe(true);
+    }
+    await p.click('选择插入位置'); await p.click('插入位置 2');
+    const preview = p.host.querySelector('[aria-label="插入预览"]');
+    await p.click('候选操作'); await p.click('模型设置');
+    expect(p.host.querySelector('[role=alertdialog]')).toBeNull();
+    await p.click('关闭设置');
+    expect(p.host.querySelector('[aria-label="插入预览"]')).toBe(preview);
+    expect(p.button('取消插入')).toBeDefined(); expect(p.editor.state.doc.toString()).toBe(source);
+    expect(p.f.requests).toHaveLength(1);
+  } finally { await p.close(); }
+});
+
+test('returning after a model configuration change preserves approved text and refreshes the sending preview explicitly', async () => {
+  const p = await compositionPage('# AI 标题\n\n正文');
+  try {
+    await p.click('再次整理'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    await act(async () => {
+      const input = p.host.querySelector<HTMLInputElement>('[aria-label="本次整理要求"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '保留这次要求'); input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      const input = p.host.querySelector<HTMLTextAreaElement>('[aria-label="待发送 Markdown"]')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '# 只发送批准文字'); input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await p.click('更新发送预览'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    await p.click('模型设置'); p.f.changeConfiguration(); await p.click('关闭设置');
+    expect(p.button('更新发送预览')).toBeDefined();
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="本次整理要求"]')!.value).toBe('保留这次要求');
+    expect(p.host.querySelector<HTMLTextAreaElement>('[aria-label="待发送 Markdown"]')!.value).toBe('# 只发送批准文字');
+    expect(p.f.requests).toHaveLength(1);
+    await p.click('更新发送预览'); await p.click('发送并生成');
+    await p.settle(() => Boolean(p.host.querySelector('[aria-label="AI 候选完整预览"]')));
+    expect(p.f.requests).toHaveLength(2); expect(p.f.requests[1]).toContain('只发送批准文字'); expect(p.f.requests[1]).toContain('保留这次要求');
+  } finally { await p.close(); }
+});
+
+test('a completed system screenshot cannot silently replace a pending image placement', async () => {
+  const previous = window.inknoteCapture; let completed: (event: CaptureCompleted) => void = () => {};
+  window.inknoteCapture = { onCompleted: callback => { completed = callback; return () => {}; } } as typeof window.inknoteCapture;
+  const p = await compositionPage('# AI 标题\n\n正文');
+  try {
+    await p.click('关闭'); await p.click('笔记预览');
+    await p.click('插入图片 1'); await p.click('插入位置 2');
+    await act(async () => completed({ materialId: p.f.image.materialId, action: 'retain' }));
+    await p.settle(() => Boolean(p.host.querySelector('[role=alertdialog]')) || Boolean(p.host.querySelector('[aria-label="素材篮"]')));
+    expect(p.host.querySelector('[role=alertdialog]')?.textContent).toContain('尚有内容未插入');
+    await p.click('继续原操作');
+    expect(p.host.querySelector('[aria-label="插入预览"]')).not.toBeNull();
+    expect(p.host.querySelector('[aria-label="素材篮"]')).toBeNull();
+  } finally { await p.close(); window.inknoteCapture = previous; }
+});
+
+test('leaving a pending insertion for a new file can be cancelled without losing the selection or destination', async () => {
+  const p = await compositionPage('# AI 标题\n\n## 小节\n\n待放置段落');
+  try {
+    await p.select('待放置段落'); await p.click('选择插入位置'); await p.click('插入位置 2');
+    await p.click('新建笔记');
+    expect(p.host.querySelector('[role=alertdialog]')?.textContent).toContain('尚有内容未插入');
+    await p.click('继续原操作');
+    expect(p.host.querySelector('[aria-label="插入预览"]')?.textContent).toContain('待放置段落');
+    expect(p.editor.state.doc.toString()).toContain('我的问题');
+    await p.click('新建笔记'); await p.click('放弃并切换');
+    await p.settle(() => !p.host.querySelector('.insertion-target'));
+    expect(p.host.querySelector('.cm-content')?.textContent).not.toContain('我的问题');
+    expect(p.host.querySelector('[role=alertdialog]')).toBeNull();
+  } finally { await p.close(); }
+});
 
 test('a single-item list can be selected and inserted once rather than producing empty content', async () => {
   const p = await compositionPage('# 标题\n\n## 章节\n\n- 唯一项目');
@@ -159,7 +242,7 @@ test('switching candidate selection while an image awaits insertion asks before 
     await p.select('准备插入的段落'); await p.click('放弃并切换');
     expect(p.host.querySelector('[aria-label="插入预览"]')).toBeNull();
     expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择内容：准备插入的段落"]')!.checked).toBe(true);
-    await p.click('选择插入位置'); await p.click('取消选择位置');
+    await p.click('选择插入位置'); await p.click('取消插入');
     expect(p.host.querySelector('[aria-label="插入位置 2"]')).toBeNull();
     await p.click('插入图片 1'); await p.click('关闭');
     expect(p.host.querySelector('[role="alertdialog"]')).not.toBeNull();

@@ -35,12 +35,12 @@ test('retrying an aborted save preserves newly typed text before the autosave de
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   const { App } = await import('../src/renderer/src/App');
-  const button = (text: string) => Array.from(host.querySelectorAll('button')).find(node => node.textContent === text)!;
+  const button = (text: string) => Array.from(host.querySelectorAll('button')).find(node => node.getAttribute('aria-label') === text || node.textContent === text)!;
   async function waitFor(check: () => boolean) {
     for (let attempt = 0; attempt < 200; attempt++) { await act(async () => { await delay(5); }); if (check()) return; }
     throw new Error(`UI did not settle: ${host.textContent}`);
   }
-  async function click(text: string) { await act(async () => button(text).click()); }
+  async function click(text: string) { await waitFor(() => Boolean(button(text)) && !button(text).disabled); await act(async () => button(text).click()); }
   function type(text: string) {
     const view = EditorView.findFromDOM(host.querySelector('.cm-editor')!)!;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });

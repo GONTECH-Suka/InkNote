@@ -9,13 +9,12 @@
 .composition-layout.is-resizing,.composition-layout.is-resizing *{cursor:col-resize!important;user-select:none!important}
 .composition-layout.with-candidate.is-stacked{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(160px,1fr) minmax(160px,1fr)}
 .composition-layout [hidden]{display:none!important}
-.document-grid.composing{display:flex;min-width:0;min-height:0;padding:0;gap:0}
+.document-grid.composing{--document-inset:24px;display:flex;min-width:0;min-height:0;padding:0;gap:0}
 .document-grid.composing>.pane{width:100%;min-width:0;flex:1}
+.document-grid.composing>.pane>.editor-host{padding-inline:var(--document-inset)}
 .document-grid.composing>.preview{border-left:0;padding-left:0}
 .composition-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 24px;border-bottom:1px solid #e2e3d9;background:#f2f2e9}
 .composition-toolbar button{font-size:13px;padding:6px 10px}
-.placement-summary{display:flex;align-items:center;gap:8px;font-size:12px;color:#7a8a6d}
-.placement-summary button{border:0;background:transparent;color:#607f4c;padding:3px 5px}
 .composition-view-switch{display:flex;gap:4px}
 .composition-view-switch button{border-color:transparent;background:transparent}
 .composition-view-switch button[aria-pressed=true]{background:#e0e8db;color:#355c46}
@@ -41,6 +40,7 @@
 .generation-wait strong{font-size:16px;font-weight:500;letter-spacing:.3px}
 .generation-panel .generation-wait p{font-size:13px;margin:0;color:#7a8d6e;line-height:1.8}
 .generation-wait small{font-size:12px;color:#9aa58f;line-height:1.7}
+.generation-panel .generation-wait>.generation-cancel{align-self:center;min-width:112px;padding:8px 18px;margin-top:6px;background:#fffefa;border-color:#d5decb;color:#60764f}
 @keyframes generation-turn{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.generation-spinner{animation:none}}
 .candidate-title{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;padding:10px 12px;background:#fffefa;border:1px solid #dce3d4;border-radius:8px;margin:10px 0}
@@ -70,13 +70,12 @@
 .candidate-selection-count{flex-basis:100%;font-size:12px;color:#7c8974}
 .candidate-outline img{max-width:100%;height:auto}
 .candidate-outline table{font-size:13px}
-.candidate-actions{display:flex;gap:8px;flex-wrap:wrap;padding:12px 22px;background:#f0f1e9}
 .candidate-actions .replace-note-button{color:#866452;border-color:#ddd4c5;background:#faf6ee}
 .candidate-actions .replace-note-button:hover{background:#f0e7d8}
 .candidate-footer-content>.repeat-warning{margin:10px 16px 0}
 .adopted-mark{font-size:12px;white-space:nowrap;background:#e4ecd9;color:#577443;border-radius:4px;padding:1px 5px}
 .repeat-warning{padding:12px;background:#f2ead6;border-radius:6px;margin:12px 0}.repeat-warning button{margin:8px 6px 0 0}
-.composition-preview{width:100%;margin:0;padding:0 24px 24px;overflow:auto;flex:1;min-height:0}
+.composition-preview{width:100%;margin:0;padding:0 var(--document-inset,24px) 24px;overflow:auto;flex:1;min-height:0}
 .composition-preview article{padding:12px 0 28px!important}
 .composition-images{border-top:1px solid #dce3d4;padding-top:20px;margin-top:20px;color:#748369;font-size:14px}
 .composition-images h3{font-size:14px;font-weight:500;margin:0 0 8px}
@@ -91,5 +90,5 @@
 .placement-preview>span{display:block;color:#6a865a;font-size:13px;margin-bottom:16px}
 .placement-hint{font-size:13px;line-height:1.7;color:#718165;padding:12px 0;border-bottom:1px solid #dce3d4}
 .placement-hint button{font-size:12px;padding:3px 6px;margin-left:8px;background:transparent;border:0}
-@media(max-width:1050px){.composition-preview{padding:0 16px 20px}.generation-panel .generation-heading{padding:12px 16px 8px}.generation-panel-scroll{padding:0 16px 16px}.candidate-actions{padding:10px 16px}.composition-toolbar{padding:8px 12px;flex-wrap:wrap}}
+@media(max-width:1050px){.document-grid.composing{--document-inset:16px}.composition-preview{padding-bottom:20px}.generation-panel .generation-heading{padding:12px 16px 8px}.generation-panel-scroll{padding:0 16px 16px}.candidate-actions{padding:10px 16px}.composition-toolbar{padding:8px 12px;flex-wrap:wrap}}
 .composition-layout.is-stacked>.generation-panel{border-top:1px solid #dde3d6}

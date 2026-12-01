@@ -52,6 +52,7 @@ test('a plain crop is published at original pixel dimensions, reusable, and sele
   const output = value(await api.images.prepareOutput(input));
   expect(output.kind).toBe('ready'); if (output.kind !== 'ready') throw new Error('render was unnecessary');
   expect(output.asset).toMatchObject({ width: 3, height: 2, kind: 'crop' });
+  expect(output.asset.originalAssetId).toBe(imported.asset.assetId);
   expect(value(await api.images.prepareOutput(input))).toEqual(output);
   const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [imported.materialId], expectedEditSeqs: [1], selectedAssetIds: [output.asset.assetId] }));
   expect(value(await api.drafts.open({ intent: 'create', seedId: seed.seedId })).attachmentAssetIds).toEqual([output.asset.assetId]);

@@ -35,7 +35,7 @@ export function createModelTransport(options: { timeoutMs?: number; allowBrowser
   return {
     generate: (config: RequestModelConfiguration, request: ApprovedModelRequest, signal: AbortSignal) => execute(config, modelPayload(config.model, request), signal),
     async test(config: RequestModelConfiguration, kind: 'text' | 'vision', signal: AbortSignal) {
-      const content: ChatCompletionContentPart[] = [{ type: 'text', text: kind === 'text' ? 'Reply exactly INKNOTE_OK.' : 'Describe the main color and shape in this test image using exactly two lowercase English words.' }];
+      const content: ChatCompletionContentPart[] = [{ type: 'text', text: kind === 'text' ? 'Reply exactly INKNOTE_OK.' : '请简要描述这张测试图片。' }];
       if (kind === 'vision') { const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#ff0000' } }).png().toBuffer(); content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${bytes.toString('base64')}` } }); }
       return execute(config, { model: config.model, stream: false, messages: [{ role: 'system', content: 'Follow the fixed connectivity test instruction. Do not use tools.' }, { role: 'user', content }] }, signal);
     },

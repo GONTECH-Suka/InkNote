@@ -1,4 +1,5 @@
 import ReactMarkdown from 'react-markdown';
+import { memo } from 'react';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
@@ -32,9 +33,9 @@ function stableImageParagraphs(renderers: Components) {
   };
 }
 
-export function MarkdownContent({ markdown }: { markdown: string }) {
+export const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
   const renderers = { ...components };
   return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[stableImageParagraphs(renderers)]} skipHtml urlTransform={url => localAssetPath(url) ? url : ''} components={renderers}>
-    {markdown || '*还没有正文。*'}
+    {markdown}
   </ReactMarkdown>;
-}
+});

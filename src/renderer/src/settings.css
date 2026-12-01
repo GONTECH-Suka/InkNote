@@ -66,14 +66,17 @@ dialog.settings-dialog {
 .model-credential-heading>.settings-encryption { color: #8b9a7c; font-size: 12px; }
 .settings-inline-warning { margin: 13px 0 0; padding: 8px 10px; color: #a58b55; background: #faf5e9; border-radius: 5px; font-size: 12px; line-height: 1.7; }
 .model-config-actions { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding-top: 19px; margin-top: 20px; border-top: 1px solid #eef0e7; }
-.model-config-actions>span { font-size: 12px; line-height: 1.7; color: #8d9a80; }
-.model-config-actions>.is-dirty { color: #a18c55; }
+.model-config-state { min-width: 0; flex: 1; font-size: 12px; line-height: 1.7; color: #6f7f65; }
+.model-config-state>.is-dirty { color: #a18c55; }
+.model-config-feedback { display: flex; align-items: start; gap: 6px; margin: 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; color: #527345; }
+.model-config-feedback>.ui-icon { flex-shrink: 0; width: 15px; height: 15px; margin-top: 3px; }
+.model-config-feedback.is-error { color: #a36e59; }
+.model-diagnostics>.settings-feedback { margin: 0 0 14px; padding: 9px 10px; }
 .model-config-actions>button { flex-shrink: 0; font-size: 14px; padding: 9px 12px; }
 .model-diagnostics { min-width: 0; padding-top: 3px; }
 .model-diagnostics-heading { display: flex; justify-content: space-between; align-items: start; gap: 6px; margin: 0 0 14px; }
 .model-diagnostics-heading h3 { font-size: 14px; }
 .model-diagnostics-heading p { font-size: 12px; }
-.model-diagnostics-heading button { flex-shrink: 0; font-size: 12px; padding: 0; }
 .model-test-grid { display: grid; gap: 12px; }
 .model-test-card { padding: 16px; border: 1px solid #e3e7dc; border-radius: 10px; background: #f3f5ed; }
 .model-test-card-top { display: flex; gap: 6px; justify-content: space-between; align-items: center; margin-bottom: 14px; }
@@ -136,3 +139,4 @@ dialog.settings-dialog {
   .settings-page-heading h2 { font-size: 23px; }
   .settings-config-badge { font-size: 12px; }
 }
+.settings-footer>span{min-width:0;flex-wrap:wrap}

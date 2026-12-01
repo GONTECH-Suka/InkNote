@@ -1,0 +1,16 @@
+.note-image[role=button]{cursor:zoom-in}
+.note-image[role=button]:focus-visible{outline:2px solid #76996a;outline-offset:3px}
+dialog.image-viewer{width:calc(100vw - 40px);height:calc(100vh - 40px);max-width:1600px;max-height:none;padding:0;border:1px solid #ccd6c4;border-radius:12px;background:#f7f5ef;color:#304538;overflow:hidden;box-shadow:0 16px 70px #18251e44}
+.image-viewer::backdrop{background:#18251eb3}
+.image-viewer[open]{display:flex;flex-direction:column}
+.image-viewer>header{display:flex;align-items:center;flex-shrink:0;flex-wrap:wrap;gap:10px;padding:10px 14px;border-bottom:1px solid #d9ded5;min-height:56px}
+.image-viewer>header>strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:25%}
+.image-viewer-dimensions{font-size:13px;color:#697563}
+.image-viewer-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
+.image-viewer-tools button{font-size:14px;padding:6px 10px}
+.image-viewer-tools output{min-width:44px;text-align:center;font-size:13px}
+.image-viewer-tools>[aria-label="关闭图片查看"]{margin-left:auto}
+.image-viewer-stage{flex:1;min-height:0;overflow:auto;padding:16px;display:grid;align-items:start;justify-items:center;background:#e9eae3}
+.image-viewer-stage img{max-width:none;max-height:none;display:block;object-fit:contain;align-self:center}
+.image-viewer-stage p{padding:24px}
+@media(max-width:700px){dialog.image-viewer{width:calc(100vw - 16px);height:calc(100vh - 16px)}.image-viewer>header>strong{max-width:50%}.image-viewer-tools{width:100%;margin-left:0}}

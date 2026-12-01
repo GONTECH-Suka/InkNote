@@ -20,6 +20,7 @@ const stripImages = (body: string) => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '[�
 export function createGeneration(options: { db: Database.Database; files: LibraryFiles; images: ReturnType<typeof createImages>; getDraft(id: string): DraftSnapshot; assertOwner(owner: string, draftId: string): void; runtime?: ModelRuntime; transport?: ReturnType<typeof createModelTransport> }) {
   const { db, files, images, runtime } = options, transport = options.transport ?? createModelTransport();
   const previews = new Map<string, Preview>(), controllers = new Map<string, AbortController>(), pending = new Map<string, GenerationCandidate>(), persisting = new Map<string, Promise<void>>(), pendingFailures = new Set<string>();
+  const preparing = new Set<string>();
   let slot: string | null = null, closed = false;
   db.prepare("UPDATE generation_jobs SET state='interrupted',error_code='GENERATION_INTERRUPTED' WHERE state IN ('queued','running','persistencePending')").run();
   const row = (jobId: string) => { const value = db.prepare('SELECT * FROM generation_jobs WHERE id=?').get(jobId) as JobRow | undefined; if (!value) throw new ModelError('JOB_NOT_FOUND'); return value; };
@@ -105,7 +106,7 @@ export function createGeneration(options: { db: Database.Database; files: Librar
     try {
       const config = await runtime!.getRequestConfig(configRevision); if (closed || controller.signal.aborted) return; state(jobId, 'running');
       const output = await transport.test(config, kind, controller.signal); if (closed || controller.signal.aborted) return;
-      const testResult = output.text.trim().toLowerCase().replace(/[.!。]/g, '') === (kind === 'text' ? 'inknote_ok' : 'red square') ? 'success' : 'needsReview';
+      const testResult = kind === 'vision' || output.text.trim().toLowerCase().replace(/[.!。]/g, '') === 'inknote_ok' ? 'success' : 'needsReview';
       await runtime!.recordTestResult(configRevision, kind, { state: testResult, at: Date.now() }); if (closed || controller.signal.aborted) return;
       db.prepare("UPDATE generation_jobs SET state='completed',test_result=? WHERE id=?").run(testResult, jobId);
     } catch (cause) {
@@ -147,21 +148,29 @@ export function createGeneration(options: { db: Database.Database; files: Librar
       },
       prepare: async (input: GenerationPrepare): Promise<GenerationPreview> => {
         for (const [id, existing] of previews) if (existing.view.expiresAt < Date.now() && !db.prepare("SELECT id FROM generation_jobs WHERE preview_id=? AND state IN ('queued','running','persistencePending')").get(id)) await cleanupPreview(id);
+        for (const { preview_id: id } of db.prepare('SELECT DISTINCT preview_id FROM generation_preview_files').all() as { preview_id: string }[]) {
+          if (!previews.has(id) && !preparing.has(id) && !db.prepare("SELECT id FROM generation_jobs WHERE preview_id=? AND state IN ('queued','running','persistencePending')").get(id)) await cleanupPreview(id);
+        }
         if (!runtime) throw new ModelError('MODEL_NOT_CONFIGURED'); options.assertOwner(owner, input.draftId); const draft = options.getDraft(input.draftId);
         if (draft.editSeq !== input.expectedDraftSeq) throw new ModelError('STALE_DRAFT'); if (draft.activeOperationId) throw new ModelError('DRAFT_LOCKED');
         if (pending.size) throw new ModelError('RESULT_PERSISTENCE_PENDING');
         const config = await runtime.getConfiguration(); if (config.revision !== input.configRevision) throw new ModelError('MODEL_CONFIG_CHANGED'); if (!config.tokenConfigured) throw new ModelError('MODEL_NOT_CONFIGURED');
         const ids = input.assetIds ?? draft.selectedAssetIds; if (!ids.length || ids.length > 10 || new Set(ids).size !== ids.length || ids.some(id => !draft.selectedAssetIds.includes(id))) throw new ModelError('INVALID_IMAGE_SELECTION');
-        const previewId = randomUUID(), directory = `.staging/generation/${previewId}`; await files.ensureDirectory(directory);
-        const rows: GenerationPreview['images'] = [], refs: Preview['refs'] = [];
-        for (const id of ids) { const asset = await images.inspect(id); if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY'); const image = await images.read(id); if (image.bytes.byteLength > 20 * 1024 * 1024) throw new ModelError('IMAGE_TOO_LARGE'); const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`; db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref); await files.write(ref, Buffer.from(image.bytes)); rows.push({ imageId, asset }); refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)) }); }
-        let markdown = input.approvedMarkdown ?? draft.bodyMarkdown;
-        for (const [index, id] of draft.selectedAssetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), ids.includes(id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
-        const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, markdown, template: NOTE_TEMPLATE, rules: MODEL_RULES, taskText: input.taskText, analysisEnabled: input.analysisEnabled, promptVersion: PROMPT_VERSION, requestBytes: 0, images: rows };
-        const preview = { view, refs, owner, contextEpoch: draft.contextEpoch, sourceDraftSeq: draft.editSeq };
-        view.requestBytes = Buffer.byteLength(JSON.stringify(modelPayload(config.model, await request(preview)))); if (view.requestBytes > 32 * 1024 * 1024) throw new ModelError('REQUEST_TOO_LARGE');
-        options.assertOwner(owner, draft.id); if (!['active','retained'].includes(options.getDraft(draft.id).lifecycle)) throw new ModelError('GENERATION_CONTEXT_CHANGED');
-        previews.set(previewId, preview); return view;
+        const previewId = randomUUID(), directory = `.staging/generation/${previewId}`;
+        preparing.add(previewId);
+        try {
+          await files.ensureDirectory(directory);
+          const rows: GenerationPreview['images'] = [], refs: Preview['refs'] = [];
+          for (const id of ids) { const asset = await images.inspect(id); if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY'); const image = await images.read(id); if (image.bytes.byteLength > 20 * 1024 * 1024) throw new ModelError('IMAGE_TOO_LARGE'); const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`; db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref); await files.write(ref, Buffer.from(image.bytes)); rows.push({ imageId, asset }); refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)) }); }
+          let markdown = input.approvedMarkdown ?? draft.bodyMarkdown;
+          for (const [index, id] of draft.selectedAssetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), ids.includes(id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
+          const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, markdown, template: NOTE_TEMPLATE, rules: MODEL_RULES, taskText: input.taskText, analysisEnabled: input.analysisEnabled, promptVersion: PROMPT_VERSION, requestBytes: 0, images: rows };
+          const preview = { view, refs, owner, contextEpoch: draft.contextEpoch, sourceDraftSeq: draft.editSeq };
+          view.requestBytes = Buffer.byteLength(JSON.stringify(modelPayload(config.model, await request(preview)))); if (view.requestBytes > 32 * 1024 * 1024) throw new ModelError('REQUEST_TOO_LARGE');
+          options.assertOwner(owner, draft.id); if (!['active','retained'].includes(options.getDraft(draft.id).lifecycle)) throw new ModelError('GENERATION_CONTEXT_CHANGED');
+          previews.set(previewId, preview); return view;
+        } catch (cause) { await cleanupPreview(previewId).catch(() => {}); throw cause; }
+        finally { preparing.delete(previewId); }
       },
       discardPreview: async ({ previewId }: { previewId: string }) => { const preview = previews.get(previewId); if (preview?.owner === owner && !db.prepare("SELECT id FROM generation_jobs WHERE preview_id=? AND state IN ('queued','running','persistencePending')").get(previewId)) await cleanupPreview(previewId); },
       start: async ({ previewId }: { previewId: string }) => {

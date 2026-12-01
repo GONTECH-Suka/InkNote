@@ -1,45 +1,59 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { GenerationCandidate } from '../../shared/generation';
-import { candidateBlocks, flattenBlocks, selectedMarkdown, replaceTitle, type ContentBlock } from '../../shared/composition';
+import { candidateDocument, flattenBlocks, replaceTitle, type ContentBlock } from '../../shared/composition';
 import { MarkdownContent } from './MarkdownContent';
 import { markdownTitle } from '../../shared/markdown';
 import { ActionMenu } from './ActionMenu';
 import { IconButton } from './Icon';
 
 export interface CandidateInsertion { markdown: string; blockIds: string[]; jobId: string }
-export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, onInsert, onAppend, onReplace, onTitle, onBeforeSelectionChange, actionsTarget }: {
+// A one-item list and its item can have the same range; UI choices still need distinct identities.
+const selectionKey = (block: ContentBlock) => `${block.kind}:${block.id}`;
+export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, onInsert, onAppend, onReplace, onTitle, onBeforeSelectionChange, actionsTarget, placing, onCancelPlacement }: {
   candidate: GenerationCandidate; jobId: string; disabled: boolean; currentMarkdown: string;
   onInsert(input: CandidateInsertion): void; onAppend(input: CandidateInsertion): void; onTitle(title: string, jobId: string): void;
   onReplace(input: CandidateInsertion): void;
   onBeforeSelectionChange(action: () => void): void;
   actionsTarget: HTMLElement | null;
+  placing: boolean; onCancelPlacement(): void;
 }) {
   const [selected, setSelected] = useState<string[]>([]), [title, setTitle] = useState(candidate.suggestedTitle ?? '');
   const [repeat, setRepeat] = useState<(() => void) | null>(null);
   useEffect(() => { setSelected([]); setTitle(candidate.suggestedTitle ?? ''); setRepeat(null); }, [candidate.candidateId]);
-  const blocks = useMemo(() => candidateBlocks(candidate.bodyMarkdown), [candidate.bodyMarkdown]);
-  const all = useMemo(() => flattenBlocks(blocks), [blocks]);
+  const document = useMemo(() => candidateDocument(candidate.bodyMarkdown), [candidate.bodyMarkdown]);
+  const { blocks, all } = document;
+  const selectedIds = [...new Set(all.filter(block => selected.includes(selectionKey(block))).map(block => block.id))];
+  const previews = useMemo(() => new Map(all.map(block => [block.id, document.select([block.id])])), [document]);
   const hasDefinitions = /^\s{0,3}\[[^\]]+\]:/m.test(candidate.bodyMarkdown);
-  const applied = (candidate.appliedBlockIds ?? []).filter(id => { const block = all.find(block => block.id === id); return block && (currentMarkdown.includes(candidate.bodyMarkdown.slice(block.from, block.to).trim()) || (hasDefinitions && currentMarkdown.includes(selectedMarkdown(candidate.bodyMarkdown, [id])))); });
+  const applied = (candidate.appliedBlockIds ?? []).filter(id => { const block = all.find(block => block.id === id); return block && (currentMarkdown.includes(candidate.bodyMarkdown.slice(block.from, block.to).trim()) || (hasDefinitions && currentMarkdown.includes(previews.get(id)!))); });
   function insertion(ids: string[], action: (input: CandidateInsertion) => void) {
     const included = all.filter(block => ids.some(id => { const parent = all.find(b => b.id === id); return parent && parent.from <= block.from && parent.to >= block.to; })).map(block => block.id);
-    const perform = () => action({ markdown: selectedMarkdown(candidate.bodyMarkdown, ids), blockIds: included, jobId });
+    const perform = () => action({ markdown: document.select(ids), blockIds: included, jobId });
     if (included.some(id => applied.includes(id))) setRepeat(() => perform); else perform();
   }
-  function tree(items: ContentBlock[]) { return items.map(block => <section className={`candidate-preview-block candidate-kind-${block.kind}${selected.includes(block.id) ? ' is-selected' : ''}`} key={block.id}>
-    <div className="candidate-block-tools"><input type="checkbox" title={`选择${block.kind === 'heading' ? '整章' : '内容'}：${block.label}`} aria-label={`选择内容：${block.label}`} disabled={disabled} checked={selected.includes(block.id)} onChange={event => { const checked = event.target.checked; onBeforeSelectionChange(() => { setRepeat(null); setSelected(old => checked ? [...old, block.id] : old.filter(id => id !== block.id)); }); }} /></div>
+  function tree(items: ContentBlock[], ancestorSelected = false) { return items.map(block => {
+    const key = selectionKey(block), chosen = selected.includes(key), included = ancestorSelected || chosen;
+    return <section className={`candidate-preview-block candidate-kind-${block.kind}${chosen ? ' is-selected' : ''}`} key={key}>
+    <div className="candidate-block-tools"><input type="checkbox" title={ancestorSelected ? '已随上级内容选中，取消上级选择后可单独选择' : `选择${block.kind === 'heading' ? '整章' : '内容'}：${block.label}`} aria-label={`选择内容：${block.label}`} disabled={disabled || ancestorSelected} checked={included} onChange={event => {
+      if (disabled || ancestorSelected) return;
+      const checked = event.target.checked;
+      onBeforeSelectionChange(() => {
+        const descendants = new Set(flattenBlocks(block.children).map(selectionKey));
+        setRepeat(null); setSelected(old => checked ? [...old.filter(id => id !== key && !descendants.has(id)), key] : old.filter(id => id !== key));
+      });
+    }} /></div>
     {applied.includes(block.id) && <small className="adopted-mark">已插入</small>}
     {block.children.length ? <>
       {block.kind === 'heading' ? <MarkdownContent markdown={candidate.bodyMarkdown.slice(block.from, block.children[0].from).trim()} /> : <span className="candidate-group-label">整组列表</span>}
-      <div className="candidate-section-children">{tree(block.children)}</div>
-    </> : <MarkdownContent markdown={selectedMarkdown(candidate.bodyMarkdown, [block.id])} />}
-  </section>); }
+      <div className="candidate-section-children">{tree(block.children, included)}</div>
+    </> : <MarkdownContent markdown={previews.get(block.id)!} />}
+  </section>; }); }
   const replace = () => onReplace({ markdown: title.trim() ? replaceTitle(candidate.bodyMarkdown, title) : candidate.bodyMarkdown, blockIds: ['title', ...all.map(block => block.id)], jobId });
   const actions = <div className="candidate-footer-content">
     {repeat && <div className="repeat-warning" role="alert"><p>所选内容已插入过，是否再次插入？</p><button disabled={disabled} onClick={() => { const action = repeat; setRepeat(null); action(); }}>仍然插入</button><button onClick={() => setRepeat(null)}>取消重复插入</button></div>}
     <div className="candidate-actions"><span className="candidate-selection-count">{selected.length ? `已选 ${selected.length} 块` : '核对后采用'}</span>
-      <button className="primary" aria-label={selected.length ? '选择插入位置' : '替换整篇笔记'} disabled={disabled || (!selected.length && candidate.quality === 'invalid')} onClick={() => selected.length ? insertion(selected, onInsert) : replace()}>{selected.length ? `插入所选 · ${selected.length} 块` : '替换整篇笔记'}</button>
+      <button className="primary" aria-label={placing ? '取消插入' : selected.length ? '选择插入位置' : '替换整篇笔记'} disabled={disabled || (!selected.length && candidate.quality === 'invalid')} onClick={() => placing ? onCancelPlacement() : selected.length ? insertion(selectedIds, onInsert) : replace()}>{placing ? '取消插入' : selected.length ? `插入所选 · ${selected.length} 块` : '替换整篇笔记'}</button>
       <ActionMenu label="更多采用方式" disabled={disabled} upwards items={[
         { label: '追加到笔记', disabled: disabled || !blocks.length, onClick: () => insertion(blocks.map(block => block.id), onAppend) },
         ...(selected.length ? [{ label: '替换整篇笔记', disabled: disabled || candidate.quality === 'invalid', onClick: replace }] : []),

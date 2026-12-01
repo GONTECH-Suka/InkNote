@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ImageViewer } from './ImageViewer';
 import { localAssetPath } from '../../shared/markdown';
 
 export function SafeImage({ source, alt, loading }: { source: string; alt: string; loading?: 'lazy' | 'eager' }) {
@@ -6,6 +7,7 @@ export function SafeImage({ source, alt, loading }: { source: string; alt: strin
   const [url, setUrl] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [missing, setMissing] = useState(false);
+  const [open, setOpen] = useState(false), image = useRef<HTMLImageElement>(null);
   useEffect(() => {
     let active = true;
     setUrl(null); setMissing(false);
@@ -18,5 +20,7 @@ export function SafeImage({ source, alt, loading }: { source: string; alt: strin
   if (!asset) return <span className="disabled-resource">外部或未知图片已禁用 · {alt || '图片'}</span>;
   if (!url || missing) return <span className="disabled-resource">{missing ? '图片缺失或不可读，原引用仍保留' : '正在读取本地图片…'} · {alt}
     {missing && <button onClick={() => setRetry(retry + 1)}>重新读取</button>}</span>;
-  return <img className="note-image" src={url} alt={alt} loading={loading} onError={() => setMissing(true)} />;
+  return <><img ref={image} className="note-image" src={url} alt={alt} loading={loading} role="button" tabIndex={0} aria-label={`查看图片：${alt || '图片'}`} title="点击查看大图" onClick={() => setOpen(true)} onKeyDown={event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setOpen(true); }
+  }} onError={() => setMissing(true)} />{open && <ImageViewer assetId={asset.assetId} alt={alt} onClose={() => { setOpen(false); image.current?.focus(); }} />}</>;
 }

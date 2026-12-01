@@ -13,8 +13,7 @@ function label(node: RootContent): string {
   const text = (n: unknown): string => { const v = n as { value?: string; alt?: string; children?: unknown[] }; return v.value ?? v.alt ?? v.children?.map(text).join('') ?? ''; };
   return ({ table: '表格', code: '代码块', list: '列表' } as Record<string, string>)[node.type] ?? (text(node).slice(0, 70) || '内容');
 }
-export function candidateBlocks(markdown: string): ContentBlock[] {
-  const nodes = (parser.parse(markdown) as Root).children;
+function blocksIn(nodes: RootContent[]): ContentBlock[] {
   function blocks(nodes: RootContent[]): ContentBlock[] {
     const result: ContentBlock[] = [];
     for (let i = 0; i < nodes.length; i++) {
@@ -30,14 +29,11 @@ export function candidateBlocks(markdown: string): ContentBlock[] {
   }
   return blocks(nodes);
 }
+export function candidateBlocks(markdown: string): ContentBlock[] { return blocksIn((parser.parse(markdown) as Root).children); }
 export function flattenBlocks(blocks: ContentBlock[]): ContentBlock[] { return blocks.flatMap(block => [block, ...flattenBlocks(block.children)]); }
-export function selectedMarkdown(markdown: string, ids: string[]): string {
-  const chosen = flattenBlocks(candidateBlocks(markdown)).filter(block => ids.includes(block.id));
-  // A one-item list and its sole item have identical source ranges. Keep the
-  // first (outer) occurrence instead of having both exclude one another.
-  const roots = chosen.filter((block, index) => !chosen.some((parent, parentIndex) => parentIndex !== index && parent.from <= block.from && parent.to >= block.to &&
-    (parent.from < block.from || parent.to > block.to || parentIndex < index)));
+export function candidateDocument(markdown: string) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, Definition>();
+  const blocks = blocksIn(tree.children), all = flattenBlocks(blocks);
   visit(tree, 'definition', node => { if (!definitions.has(node.identifier.toLowerCase())) definitions.set(node.identifier.toLowerCase(), node); });
   const references: { from: number; to: number; value: string }[] = [];
   visit(tree, node => {
@@ -47,12 +43,20 @@ export function selectedMarkdown(markdown: string, ids: string[]): string {
     const title = definition.title ? ` "${definition.title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : '';
     references.push({ from: start(node), to: end(node), value: `${node.type === 'imageReference' ? '!' : ''}[${label}](<${definition.url.replace(/>/g, '%3E')}>${title})` });
   });
-  return roots.map(block => {
-    let text = markdown.slice(block.from, block.to);
-    for (const ref of references.filter(ref => ref.from >= block.from && ref.to <= block.to).sort((a,b) => b.from - a.from)) text = text.slice(0, ref.from - block.from) + ref.value + text.slice(ref.to - block.from);
-    return text;
-  }).join('\n\n').trim();
+  function select(ids: string[]): string {
+    const chosen = all.filter(block => ids.includes(block.id));
+    // Equal ranges in a single-item list must keep the outer occurrence.
+    const roots = chosen.filter((block, index) => !chosen.some((parent, parentIndex) => parentIndex !== index && parent.from <= block.from && parent.to >= block.to &&
+      (parent.from < block.from || parent.to > block.to || parentIndex < index)));
+    return roots.map(block => {
+      let text = markdown.slice(block.from, block.to);
+      for (const ref of references.filter(ref => ref.from >= block.from && ref.to <= block.to).sort((a,b) => b.from - a.from)) text = text.slice(0, ref.from - block.from) + ref.value + text.slice(ref.to - block.from);
+      return text;
+    }).join('\n\n').trim();
+  }
+  return { blocks, all, select };
 }
+export function selectedMarkdown(markdown: string, ids: string[]): string { return candidateDocument(markdown).select(ids); }
 export function documentBlocks(markdown: string) {
   const tree = parser.parse(markdown) as Root;
   const definitions = tree.children.filter(node => node.type === 'definition').map(node => markdown.slice(start(node), end(node))).join('\n\n');

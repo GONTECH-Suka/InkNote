@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { EditorState, Compartment, Transaction, StateEffect, StateField } from '@codemirror/state';
-import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { EditorView, keymap, placeholder, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, invertedEffects, undo, redo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 
@@ -18,10 +18,11 @@ const attachments = StateField.define<readonly string[]>({ create: () => [], upd
   for (const effect of transaction.effects) if (effect.is(setAttachments)) value = [...effect.value]; return value;
 } });
 export interface EditorHandle { replace(text: string, attachmentIds?: string[]): void; undo(): void; redo(): void }
-export const Editor = forwardRef<EditorHandle, { value: string; attachmentIds?: string[]; readOnly: boolean; onChange: (text: string, attachmentIds?: string[]) => void }>(function Editor({ value, attachmentIds = [], readOnly, onChange }, ref) {
+export interface EditorSession { state?: EditorState; editable: Compartment; listener: Compartment; scrollTop: number }
+export const createEditorSession = (): EditorSession => ({ editable: new Compartment(), listener: new Compartment(), scrollTop: 0 });
+export const Editor = forwardRef<EditorHandle, { session: EditorSession; value: string; attachmentIds?: string[]; readOnly: boolean; onChange: (text: string, attachmentIds?: string[]) => void }>(function Editor({ session, value, attachmentIds = [], readOnly, onChange }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const editable = useRef(new Compartment());
   const changed = useRef(onChange); changed.current = onChange;
   const syncing = useRef(false);
   useImperativeHandle(ref, () => ({
@@ -30,20 +31,27 @@ export const Editor = forwardRef<EditorHandle, { value: string; attachmentIds?: 
     redo() { if (view.current && !view.current.state.readOnly) redo(view.current); },
   }));
   useEffect(() => {
-    const editor = new EditorView({ parent: host.current!, state: EditorState.create({ doc: value, extensions: [
-      markdown(), history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping,
+    const listener = EditorView.updateListener.of(update => {
+      const attachmentsChanged = update.startState.field(attachments) !== update.state.field(attachments);
+      if ((update.docChanged || attachmentsChanged) && !syncing.current) changed.current(update.state.doc.toString(), attachmentsChanged ? [...update.state.field(attachments)] : undefined);
+    });
+    const editor = new EditorView({ parent: host.current!, state: session.state ?? EditorState.create({ doc: value, extensions: [
+      markdown(), history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, drawSelection(),
       attachments.init(() => [...attachmentIds]),
       invertedEffects.of(transaction => transaction.effects.some(effect => effect.is(setAttachments)) ? [setAttachments.of(transaction.startState.field(attachments))] : []),
-      editable.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+      session.editable.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
       EditorView.contentAttributes.of({ 'aria-label': 'Markdown 编辑器' }),
       placeholder('# 笔记标题\n\n写下你的观察、问题和想法……'),
-      EditorView.updateListener.of(update => {
-        const attachmentsChanged = update.startState.field(attachments) !== update.state.field(attachments);
-        if ((update.docChanged || attachmentsChanged) && !syncing.current) changed.current(update.state.doc.toString(), attachmentsChanged ? [...update.state.field(attachments)] : undefined);
-      }),
+      session.listener.of(listener),
     ] }) });
     view.current = editor;
-    return () => { editor.destroy(); view.current = null; };
+    editor.dispatch({ effects: session.listener.reconfigure(listener) });
+    editor.scrollDOM.scrollTop = session.scrollTop;
+    return () => {
+      session.state = editor.state.update({ effects: session.listener.reconfigure([]) }).state;
+      session.scrollTop = editor.scrollDOM.scrollTop;
+      editor.destroy(); view.current = null;
+    };
   }, []);
   useEffect(() => {
     const editor = view.current;
@@ -54,7 +62,7 @@ export const Editor = forwardRef<EditorHandle, { value: string; attachmentIds?: 
     editor.dispatch({ changes: sameText ? undefined : documentChange(editor.state.doc.toString(), value), effects: sameAttachments ? [] : setAttachments.of(attachmentIds), annotations: Transaction.addToHistory.of(false) });
     syncing.current = false;
   }, [value, attachmentIds]);
-  useEffect(() => { view.current?.dispatch({ effects: editable.current.reconfigure([
+  useEffect(() => { view.current?.dispatch({ effects: session.editable.reconfigure([
     EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
   ]) }); }, [readOnly]);
   return <div className="editor-host" ref={host} />;

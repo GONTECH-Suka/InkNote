@@ -98,3 +98,9 @@ ticket 绑定窗口、libraryEpoch、materialId、原图资源、冻结 editSeq/
 | IMG-T07 | 生产私有协议可显示、绘制、输出、重开；路径逃逸和远程资源不能成为图像输入 |
 
 错误包括 IMAGE_MISSING、IMAGE_UNREADABLE、IMAGE_TOO_LARGE、OUTPUT_FAILED、STALE_MATERIAL、OUTPUT_TICKET_INVALID、STORAGE_UNWRITABLE；都保留仍有效的原图与文字。几何使用单元测试，文件使用真实临时库，Canvas 和同源路径用生产包验证。
+
+## 补充：本地图片查看（2026-12-01）
+
+`images.inspect({ assetId }) -> Result<AssetView>` 提供资源状态与可选 originalAssetId；后者从既有素材关联推导，不新增路径或图片版本记录。笔记图片可点击或通过 Enter/空格打开查看层，支持缩放、适应窗口、实际尺寸、原图切换、Esc 关闭和焦点返回；图片不可用时保留引用并说明失败。
+
+查看使用既有受控资源 URL，不读取 Markdown 中任意磁盘路径或外部地址。命令经过固定表、窗口与库 epoch 校验；截图窗口只允许 inspect 当前会话已授权的图片。详见[代码评审修复记录](../06-实施/InkNote_代码评审修复与优化_2026-12-01.md)。

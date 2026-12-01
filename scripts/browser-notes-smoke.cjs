@@ -49,7 +49,7 @@ const assert=require('node:assert/strict');
     });
     await page.addInitScript(()=>{
       const rpc=(name,payload)=>window.previewCall(name,payload), noop=()=>()=>{};
-      const modules={drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['get','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput']};
+      const modules={drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['get','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),onStateChanged:noop,onCloseRequested:noop,copyText:async()=>{},confirmClose:async()=>{}}};
       window.inknoteCapture={onCompleted:noop,begin:async()=>({ok:true,value:{}})};
       for(const [module,methods]of Object.entries(modules))window.inknote[module]=Object.fromEntries(methods.map(name=>[name,payload=>rpc(`${module}.${name}`,payload)]));
@@ -57,6 +57,51 @@ const assert=require('node:assert/strict');
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.locator('.list-item').first().waitFor();
+    await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content').waitFor();
+    assert.equal(await page.locator('.writing-toolbar').getByRole('heading').count(),0,'the editor toolbar should not repeat the file tab title');
+    assert.equal(await page.getByRole('tab',{name:'未命名笔记',exact:true}).count(),1,'the note name remains available in its file tab');
+    for(const width of [1920,1280,940,700]){
+      await page.setViewportSize({width,height:860});
+      const bar=await page.locator('.writing-toolbar').boundingBox(),views=await page.getByLabel('笔记视图',{exact:true}).boundingBox(),save=await page.getByRole('button',{name:'保存',exact:true}).boundingBox(),more=await page.locator('.writing-toolbar').getByRole('button',{name:'更多',exact:true}).boundingBox();
+      assert.ok(views.x-bar.x<=24,'view switching starts at the left edge of the toolbar');
+      const rightGap=bar.x+bar.width-more.x-more.width;
+      assert.ok(rightGap>=0&&rightGap<=24,'file actions reach the right edge of the toolbar');
+      assert.ok(Math.abs(views.y+views.height/2-(save.y+save.height/2))<=2&&Math.abs(save.y+save.height/2-(more.y+more.height/2))<=2,'view switching and file actions stay aligned on one row');
+      assert.ok(await page.locator('.writing-toolbar').evaluate(node=>node.scrollWidth<=node.clientWidth),'the toolbar fits the window without horizontal overflow');
+      await page.screenshot({path:`.cache/writing-toolbar-${width}.png`});
+    }
+    await page.setViewportSize({width:1280,height:860});
+    assert.equal((await page.locator('.preview article').textContent()).trim(),'','a new note has an empty preview without placeholder prose');
+    await page.getByRole('button',{name:'笔记预览',exact:true}).click();
+    assert.equal((await page.getByRole('article',{name:'笔记编排预览',exact:true}).textContent()).trim(),'','empty single-pane preview should not add instructions to the note');
+    await page.getByRole('button',{name:'分屏显示',exact:true}).click();
+    await page.locator('.cm-content').focus();
+    for(const text of ['', 'hello 光标', '\n第二行输入', '\n'+('折行 abc '.repeat(20))]){
+      if(text)await page.keyboard.insertText(text);
+      await page.waitForFunction(()=>{
+        const cursor=document.querySelector('.cm-cursor-primary'),content=document.querySelector('.cm-content');
+        const height=cursor?.getBoundingClientRect().height||0,fontSize=parseFloat(getComputedStyle(content).fontSize);
+        return height>0&&height<=fontSize*1.5;
+      },undefined,{timeout:5000});
+    }
+    await page.screenshot({path:'.cache/editor-caret-size.png',caret:'initial'});
+    for(const width of [1280,940,700]){
+      await page.setViewportSize({width,height:860});
+      for(const mode of ['编辑源码','笔记预览','分屏显示']){
+        await page.getByRole('button',{name:mode,exact:true}).click();
+        const edges=await page.evaluate(()=>Array.from(document.querySelectorAll('.document-grid>.pane')).filter(pane=>pane.getBoundingClientRect().width>0).map(pane=>{
+          const label=pane.querySelector('.pane-label'),body=pane.querySelector('.cm-line')||pane.querySelector('article p');
+          const labelText=document.createRange(),bodyText=document.createRange();labelText.selectNodeContents(label);bodyText.selectNodeContents(body);
+          return {label:labelText.getBoundingClientRect().x,body:bodyText.getBoundingClientRect().x};
+        }));
+        assert.ok(edges.length>0&&edges.every(edge=>Math.abs(edge.label-edge.body)<=1),`${mode} at ${width}px should align each pane label with its body: ${JSON.stringify(edges)}`);
+        await page.screenshot({path:`.cache/note-pane-alignment-${width}-${mode}.png`});
+      }
+    }
+    await page.setViewportSize({width:1280,height:860});await page.locator('.cm-content').focus();
+    await page.keyboard.press('ControlOrMeta+A');await page.keyboard.press('Backspace');
+    await page.waitForFunction(()=>document.querySelector('.preview article').textContent.trim()==='');
+    await page.getByRole('button',{name:'关闭未命名笔记',exact:true}).click();await page.locator('.cm-content').waitFor({state:'hidden'});
     assert.equal(await page.getByRole('textbox',{name:'搜索笔记',exact:true}).count(),0);
     const brandBounds=await page.locator('.workspace-header .app-brand').boundingBox(),switchBounds=await page.getByRole('button',{name:'更换工作区',exact:true}).boundingBox();assert.ok(brandBounds.x<=16&&brandBounds.y<20&&switchBounds.x<220,'brand and workspace action belong at the top left');
     assert.ok(await page.locator('.sidebar-note-copy strong').first().evaluate(node=>parseFloat(getComputedStyle(node).fontSize)>=14),'note names should be readable at the default UI size');
@@ -209,6 +254,17 @@ const assert=require('node:assert/strict');
       const frames=await page.evaluate(()=>{window.monitorImage=false;return {sampled:window.imageFrames,blank:window.imageBlankFrames}});
       assert.ok(frames.sampled>=2);assert.equal(frames.blank,0);assert.equal(assetUrlRequests,requests);assert.equal(imageLoads,loads);
       await page.screenshot({path:'.cache/preview-image-stable.png'});console.log('IMAGE_PREVIEW_PASS',JSON.stringify({assetUrlRequests,imageLoads,frames}));
+      await page.locator('.preview img').focus();await page.keyboard.press('Enter');
+      const viewer=page.getByRole('dialog',{name:'图片查看',exact:true});await viewer.locator('img').waitFor();
+      await page.getByRole('button',{name:'放大图片',exact:true}).click();assert.equal(await page.getByLabel('缩放比例',{exact:true}).textContent(),'125%');
+      await page.getByRole('button',{name:'适应窗口',exact:true}).click();
+      await page.screenshot({path:'.cache/review-image-viewer-wide.png'});
+      await page.setViewportSize({width:700,height:600});
+      const viewerBounds=await viewer.boundingBox(),stageBounds=await viewer.locator('.image-viewer-stage').boundingBox();
+      assert.ok(stageBounds.y+stageBounds.height<=viewerBounds.y+viewerBounds.height+1,'image stage remains inside the narrow dialog');
+      await page.screenshot({path:'.cache/review-image-viewer-narrow.png'});
+      await page.keyboard.press('Escape');await viewer.waitFor({state:'hidden'});await page.setViewportSize({width:1280,height:860});
+      console.log('IMAGE_VIEWER_PASS: keyboard opening, zoom, narrow layout and Escape');
     }
     await page.locator('.cm-content').click();
     await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText('# 学习笔记\n\n这是尚未保存的新内容。');

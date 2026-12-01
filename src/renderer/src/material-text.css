@@ -12,3 +12,7 @@
 .capture-details .material-text-heading{min-height:28px;margin-bottom:4px}
 .capture-details .material-text-heading>.icon-button.text-delete{width:26px;height:26px;flex-basis:26px;padding:5px}
 .capture-details .material-text-validation{padding:6px 8px;font-size:12px;margin-bottom:5px}
+.capture-floating-toolbar .annotation-text-header{flex-wrap:wrap}
+.capture-floating-toolbar{padding:7px 10px}
+.capture-floating-toolbar .annotation-instructions{margin-top:4px}
+.capture-floating-toolbar .capture-finish{padding-top:4px}

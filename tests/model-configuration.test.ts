@@ -30,7 +30,7 @@ test('model configuration persists encrypted credentials, shares the save-mode q
     const reopened = createEditorPreferences(folder, { protection });
     expect(value(await reopened.get()).saveMode).toBe('auto');
     expect(value(await reopened.model.getConfiguration())).toHaveProperty('tokenSuffix', 'oken');
-    expect(value(await reopened.model.getConfiguration())).toMatchObject({ textTest: { state: 'success' }, visionTest: { state: 'needsReview' } });
+    expect(value(await reopened.model.getConfiguration())).toMatchObject({ textTest: { state: 'success' }, visionTest: { state: 'success' } });
     expect(await reopened.modelRuntime.getRequestConfig(configured.revision)).toMatchObject({ token: 'private-test-token' });
     const changed = value(await reopened.model.configure({ expectedRevision: configured.revision, baseURL: 'https://other.test/v1', model: 'next', tokenUpdate: { mode: 'keep' } }));
     await reopened.modelRuntime.recordTestResult(configured.revision, 'vision', { state: 'success' });

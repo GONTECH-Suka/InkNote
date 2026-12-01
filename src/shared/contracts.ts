@@ -32,6 +32,7 @@ export interface NoteSummary { id: string; title: string; updatedAt: number }
 export interface AssetView {
   assetId: string; width: number; height: number; mime: string;
   kind: 'original' | 'rendered' | 'crop'; availability: 'ready' | 'missing' | 'unreadable';
+  originalAssetId?: string;
 }
 export type MaterialStatus = 'pending' | 'adopted' | 'ignored';
 export interface MaterialSnapshot { id: string; originalAssetId: string; editSeq: number; stateSeq: number; used: boolean;

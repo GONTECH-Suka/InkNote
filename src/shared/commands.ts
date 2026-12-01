@@ -20,6 +20,7 @@ export const commandSchemas = {
   'generation.markApplied': z.object({ jobId: id, blockIds: z.array(z.string().max(100)).max(10000) }).strict(),
   'generation.resolveCandidate': z.object({ jobId: id, action: z.enum(['accept','discard']) }).strict(),
   'images.prepareOutput': z.object({ spec: outputSpecSchema }).strict(),
+  'images.inspect': z.object({ assetId: id }).strict(),
   'drafts.open': z.object({ intent: z.enum(['create', 'edit', 'append']), noteId: id.optional(), seedId: id.optional() }).strict(),
   'materials.prepareDraft': z.object({ orderedMaterialIds: z.array(id).min(1).max(200), expectedEditSeqs: z.array(seq).max(200), selectedAssetIds: z.array(id).max(100), trackUsageOnly: z.boolean().optional() }).strict(),
   'materials.remove': z.object({ materialIds: z.array(id).min(1).max(200), expectedBasketRevision: seq, retainedAssetIds: z.array(id).max(10000).optional() }).strict(),

@@ -10,7 +10,8 @@ const assert = require('node:assert/strict');
 (async () => {
   await mkdir('.cache', { recursive: true });
   const root = await mkdtemp(join(tmpdir(), 'inknote-browser-model-')), epoch = randomUUID(), token = 'inknote-local-test-secret';
-  const requests = [], pending = new Map(); let browser, server, page, configuration, tokenReads = 0, releaseGeneration;
+  const requests = [], pending = new Map(); let browser, server, page, configuration, tokenReads = 0, releaseGeneration, releaseTest, testStarted;
+  const waitForTestRequest=()=>releaseTest?Promise.resolve():new Promise(resolve=>{testStarted=resolve});
   const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve('out/main/service.js'), root, epoch, '0'], { windowsHide: true, serialization: 'advanced', stdio: ['ignore','ignore','pipe','ipc'] });
   let readyResolve, readyReject; const ready = new Promise((resolve,reject) => { readyResolve = resolve; readyReject = reject; });
   const result = value => ({ ok: true, value });
@@ -42,9 +43,9 @@ const assert = require('node:assert/strict');
         if (req.url === '/provider/v1/chat/completions') {
           let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); requests.push(body); assert.equal(req.headers.authorization, `Bearer ${token}`);
           const generation = JSON.stringify(body.messages).includes('待整理 Markdown');
-          const text = generation ? JSON.stringify({ title:'模型整理',sourceMarkdown:'# 模型整理\n\n## 原理说明\n\n从截图提取的结构要点。\n\n## 参数对照\n\n| 参数 | 说明 |\n| --- | --- |\n| 输入 | 截图与问题 |\n\n### 示例\n\n```ts\nconst note = await organize(images);\n```',suggestedQuestions:[],analysisMarkdown:'',imageReports:[{imageId:'image_1',state:'readable',warning:''}] }) : JSON.stringify(body).includes('image_url') ? 'red square' : 'INKNOTE_OK';
+          const text = generation ? JSON.stringify({ title:'模型整理',sourceMarkdown:'# 模型整理\n\n## 原理说明\n\n从截图提取的结构要点。\n\n## 参数对照\n\n| 参数 | 说明 |\n| --- | --- |\n| 输入 | 截图与问题 |\n\n### 示例\n\n```ts\nconst note = await organize(images);\n```',suggestedQuestions:[],analysisMarkdown:'',imageReports:[{imageId:'image_1',state:'readable',warning:''}] }) : JSON.stringify(body).includes('image_url') ? '这是一张红色方形测试图片。' : 'INKNOTE_OK';
           const reply=()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ choices:[{finish_reason:'stop',message:{content:text}}] }));};
-          if(generation)releaseGeneration=reply;else reply();return;
+          if(generation)releaseGeneration=reply;else{releaseTest=reply;testStarted?.();testStarted=undefined;}return;
         }
         if (req.url.startsWith('/fixture-image/')) { const image = unwrap(await call('readAsset',{assetId:req.url.slice('/fixture-image/'.length)})); res.setHeader('Content-Type',image.mime); res.end(Buffer.from(image.bytes)); return; }
         if (req.url.startsWith('/fixture-preview/')) { const [previewId,imageId] = req.url.slice('/fixture-preview/'.length).split('/'); const image = unwrap(await call('readPreviewImage',{previewId,imageId})); res.setHeader('Content-Type',image.mime); res.end(Buffer.from(image.bytes)); return; }
@@ -83,11 +84,29 @@ const assert = require('node:assert/strict');
     await page.getByRole('button',{name:'模型服务',exact:true}).click();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),token);
     await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
     await page.getByText('模型配置已保存，尚未发送资料。',{exact:true}).waitFor();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),'');assert.equal(requests.length,0);
+    const savedFeedback=page.getByText('模型配置已保存，尚未发送资料。',{exact:true});
+    const feedbackBounds=await savedFeedback.boundingBox(),saveBounds=await page.getByRole('button',{name:'保存模型配置',exact:true}).boundingBox();
+    assert.ok(Math.abs(feedbackBounds.y+feedbackBounds.height/2-saveBounds.y-saveBounds.height/2)<45,'save feedback belongs beside the save action, not below the settings page');
     assert.equal(await page.getByLabel('模型 Token',{exact:true}).getAttribute('placeholder'),`••••••••${token.slice(-4)}`);
+    const savedModelName=await page.getByLabel('模型名称',{exact:true}).inputValue();
+    await page.getByLabel('模型名称',{exact:true}).fill(savedModelName+'-edited');assert.equal(await savedFeedback.count(),0);
+    await page.getByLabel('模型名称',{exact:true}).fill(savedModelName);
     await page.getByRole('button',{name:'保存模型配置',exact:true}).click();await page.getByRole('button',{name:'测试连接',exact:true}).waitFor({state:'visible'});
     assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),'');
-    await page.getByRole('button',{name:'测试连接',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('连接：通过'));
-    await page.getByRole('button',{name:'测试图片',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('图像能力：通过'));
+    await page.locator('.settings-footer>span').evaluate(node=>{
+      window.modelFooterText=node.textContent;window.modelFooterChanges=[node.textContent];
+      window.modelFooterObserver=new MutationObserver(()=>window.modelFooterChanges.push(node.textContent));window.modelFooterObserver.observe(node,{subtree:true,childList:true,characterData:true});
+    });
+    await page.getByRole('button',{name:'测试连接',exact:true}).click();await page.locator('.model-test-state.state-running').waitFor();
+    await waitForTestRequest();
+    assert.equal(await page.evaluate(()=>window.modelFooterChanges.every(text=>text===window.modelFooterText)),true,'testing must not flash the configuration-saving footer');
+    assert.equal(await page.getByRole('button',{name:'取消测试',exact:true}).count(),0);
+    {const reply=releaseTest;releaseTest=undefined;reply();}
+    await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('连接：通过'));
+    await page.locator('.model-diagnostics').getByText('本次测试通过。',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'测试图片',exact:true}).click();await waitForTestRequest();{const reply=releaseTest;releaseTest=undefined;reply();}await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('图像能力：通过'));
+    const footerStable=await page.evaluate(()=>{window.modelFooterObserver.disconnect();return window.modelFooterChanges.every(text=>text===window.modelFooterText)});assert.equal(footerStable,true);
+    assert.doesNotMatch(await page.locator('[aria-label="模型设置"]').innerText(),/需核对回答|未标为通过/);
     assert.equal(requests.length,2);
     const panel=await page.getByRole('dialog',{name:'设置',exact:true}).boundingBox();assert.ok(panel.width>=1000);
     const form=await page.locator('.model-connection-card').boundingBox(),diagnostics=await page.locator('.model-diagnostics').boundingBox();assert.ok(diagnostics.x>=form.x+form.width);
@@ -111,22 +130,48 @@ const assert = require('node:assert/strict');
     await page.locator('.generation-send-details>summary').click();
     await page.getByRole('button',{name:'修改发送内容',exact:true}).click();await page.getByLabel('待发送 Markdown',{exact:true}).fill('# 批准发送的问题\n\n仅根据图片解释结构。');await page.getByRole('button',{name:'更新发送预览',exact:true}).click();
     await page.getByRole('button',{name:'发送并生成',exact:true}).waitFor();await page.waitForFunction(()=>{const image=document.querySelector('img[alt="发送图片 image_1"]');return image?.complete&&image.naturalWidth>0});
+    await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog',{name:'设置',exact:true}).waitFor();
+    await page.getByLabel('模型名称',{exact:true}).fill('vision-test-updated');await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
+    await page.getByText('模型配置已保存，尚未发送资料。',{exact:true}).waitFor();await page.getByRole('button',{name:'关闭设置',exact:true}).click();
+    await page.getByRole('button',{name:'更新发送预览',exact:true}).waitFor();assert.equal(await page.getByLabel('本次整理要求',{exact:true}).inputValue(),'重点解释圈画和箭头的关系');
+    assert.equal(await page.getByLabel('待发送 Markdown',{exact:true}).inputValue(),'# 批准发送的问题\n\n仅根据图片解释结构。');assert.equal(requests.length,2);
+    await page.getByRole('button',{name:'更新发送预览',exact:true}).click();await page.getByRole('button',{name:'发送并生成',exact:true}).waitFor();
     const sendBounds=await page.getByRole('button',{name:'发送并生成',exact:true}).boundingBox(),sendPane=await page.locator('.generation-panel').boundingBox();assert.ok(sendBounds.y+sendBounds.height<=sendPane.y+sendPane.height,'sending must stay visible while reviewing Markdown and images');
     await page.screenshot({path:'.cache/generation-send-preview.png'});await page.getByRole('button',{name:'发送并生成',exact:true}).click();
     await page.getByRole('status',{name:'模型正在整理',exact:true}).waitFor();
+    {
+      const waitBounds=await page.getByRole('status',{name:'模型正在整理',exact:true}).boundingBox(),cancelBounds=await page.getByRole('button',{name:'取消生成',exact:true}).boundingBox();
+      assert.ok(Math.abs(cancelBounds.x+cancelBounds.width/2-waitBounds.x-waitBounds.width/2)<2,'cancel belongs in the center of the waiting state');
+      assert.ok(await page.getByText('取消后，服务商仍可能继续处理并计费。',{exact:true}).isVisible());
+    }
     const spinner=page.locator('.generation-spinner');const firstTransform=await spinner.evaluate(node=>getComputedStyle(node).transform);await page.waitForTimeout(100);assert.notEqual(await spinner.evaluate(node=>getComputedStyle(node).transform),firstTransform);
     await page.screenshot({path:'.cache/generation-working.png'});await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await spinner.evaluate(node=>getComputedStyle(node).animationName),'none');await page.emulateMedia({reducedMotion:'no-preference'});
     await page.setViewportSize({width:940,height:640});
     for(let i=0;i<200&&!releaseGeneration;i++)await new Promise(resolve=>setTimeout(resolve,5));assert.equal(typeof releaseGeneration,'function');releaseGeneration();await page.getByLabel('候选内容大纲',{exact:true}).waitFor();assert.equal(await spinner.count(),0);
     if(process.env.INKNOTE_RESIZE_PROBE==='1'){
+      const assertAdoptionLayout=async()=>{
+        const panel=await page.locator('.generation-panel').boundingBox(),button=await page.getByRole('button',{name:'替换整篇笔记',exact:true}).boundingBox(),menu=await page.getByRole('button',{name:'更多采用方式',exact:true}).boundingBox();
+        const zoom=await page.evaluate(()=>Number.parseFloat(getComputedStyle(document.documentElement).zoom)||1);
+        const actions=await page.locator('.candidate-actions').boundingBox();
+        assert.ok(Math.abs(button.y+button.height/2-menu.y-menu.height/2)<2,'replacement and more actions stay aligned in one row');
+        assert.ok(menu.x+menu.width>=panel.x+panel.width-28*zoom,'candidate actions follow the right edge of their resized pane');
+        assert.ok(button.y>=panel.y&&button.y+button.height<=panel.y+panel.height+1,'replacement stays within its own pane after resizing');
+        assert.ok(Math.abs(actions.y+actions.height-panel.y-panel.height)<2,'candidate actions stay at the bottom of their own pane');
+      };
       const metrics=()=>page.evaluate(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};const pane=document.querySelector('.generation-panel');return {viewport:[innerWidth,innerHeight],pane:rect('.generation-panel'),actions:rect('.candidate-actions'),document:rect('.candidate-document'),title:rect('.candidate-document-title'),scrollTop:pane.scrollTop,scrollHeight:pane.scrollHeight,clientHeight:pane.clientHeight}});
       console.log('SMALL_RESULT',JSON.stringify(await metrics()));await page.screenshot({path:'.cache/resize-small-result.png'});
       for(const size of [{width:1920,height:1080},{width:940,height:640},{width:1280,height:860},{width:1920,height:1080}]){
         await page.setViewportSize(size);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
         const m=await metrics();console.log('RESIZE_RESULT',JSON.stringify(m));await page.screenshot({path:`.cache/resize-result-${size.width}.png`});
         assert.ok(m.actions.y>=m.pane.y&&m.actions.y+m.actions.height<=m.pane.y+m.pane.height+1,'candidate actions must stay inside the pane after resize without clicking');
+        await assertAdoptionLayout();
         const reading=await page.getByLabel('AI 候选完整预览',{exact:true}).evaluate(node=>{let p=node.parentElement;while(p&&!['auto','scroll'].includes(getComputedStyle(p).overflowY))p=p.parentElement;const r=p.getBoundingClientRect();return {bottom:r.bottom};});assert.ok(reading.bottom<=m.actions.y+1,'reading viewport and controls must not overlap after resize');
         await page.locator('.generation-panel-scroll').evaluate(node=>{node.scrollTop=node.scrollHeight});
+        await assertAdoptionLayout();
+      }
+      for(const zoom of [.8,1.25,1.5,1]){
+        await page.evaluate(value=>{document.documentElement.style.zoom=String(value)},zoom);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        await assertAdoptionLayout();
       }
       const splitter=page.getByRole('separator',{name:'调整笔记与 AI 侧栏宽度',exact:true});assert.equal(await splitter.count(),1,'the two panes need a draggable divider');
       const paneBefore=await page.locator('.document-grid.composing').boundingBox(),aiBefore=await page.locator('.generation-panel').boundingBox(),handle=await splitter.boundingBox();
@@ -134,6 +179,7 @@ const assert = require('node:assert/strict');
       const unchanged=await page.locator('.cm-content').innerText();
       await page.mouse.move(handle.x+handle.width/2,handle.y+40);await page.mouse.down();await page.mouse.move(handle.x+handle.width/2+160,handle.y+40,{steps:8});await page.mouse.up();
       const paneAfter=await page.locator('.document-grid.composing').boundingBox(),aiAfter=await page.locator('.generation-panel').boundingBox();assert.ok(paneAfter.width>paneBefore.width+120&&aiAfter.width<aiBefore.width-120,'dragging must resize both panes');
+      await assertAdoptionLayout();
       assert.equal(await page.locator('.cm-content').innerText(),unchanged);
       await page.getByRole('button',{name:'编辑源码',exact:true}).click();
       const sourceBounds=await page.locator('.cm-scroller').boundingBox(),dividerBounds=await splitter.boundingBox();assert.ok(Math.abs(sourceBounds.x+sourceBounds.width-dividerBounds.x)<=2,'the Markdown scrollbar should sit next to the divider');
@@ -165,10 +211,28 @@ const assert = require('node:assert/strict');
     assert.ok(candidatePanel.x>composition.x&&candidatePanel.x+candidatePanel.width<=1280);
     assert.ok(await page.locator('.generation-panel').evaluate(node=>node.scrollWidth<=node.clientWidth));
     const originalSource=await page.locator('.cm-content').innerText();
+    const chapterChoice=page.getByRole('checkbox',{name:'选择内容：原理说明',exact:true}),paragraphChoice=page.getByRole('checkbox',{name:'选择内容：从截图提取的结构要点。',exact:true});
+    await chapterChoice.check();assert.equal(await paragraphChoice.isChecked(),true);assert.equal(await paragraphChoice.isDisabled(),true);
+    assert.match(await page.getByRole('button',{name:'选择插入位置',exact:true}).textContent(),/1 块/);
+    await chapterChoice.uncheck();assert.equal(await paragraphChoice.isChecked(),false);assert.equal(await paragraphChoice.isEnabled(),true);
+    await paragraphChoice.check();await chapterChoice.check();assert.match(await page.getByRole('button',{name:'选择插入位置',exact:true}).textContent(),/1 块/);
+    await chapterChoice.uncheck();assert.equal(await paragraphChoice.isChecked(),false);
     await page.getByRole('button',{name:'移动图片 1',exact:true}).click();await page.getByRole('button',{name:'插入位置 2',exact:true}).click();
     await page.getByRole('checkbox',{name:'选择内容：从截图提取的结构要点。',exact:true}).click();await page.getByRole('alertdialog',{name:'尚有内容未插入',exact:true}).waitFor();await page.screenshot({path:'.cache/composition-switch-confirm.png'});await page.getByRole('button',{name:'继续原操作',exact:true}).click();
     assert.equal(await page.getByLabel('插入预览',{exact:true}).count(),1);assert.equal(await page.getByRole('checkbox',{name:'选择内容：从截图提取的结构要点。',exact:true}).isChecked(),false);
     await page.getByRole('checkbox',{name:'选择内容：从截图提取的结构要点。',exact:true}).click();await page.getByRole('button',{name:'放弃并切换',exact:true}).click();assert.equal(await page.getByLabel('插入预览',{exact:true}).count(),0);assert.equal(await page.locator('.cm-content').innerText(),originalSource);
+    await page.getByRole('button',{name:'选择插入位置',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'选择插入位置',exact:true}).count(),0);
+    assert.equal(await page.getByText('有内容待放置',{exact:true}).count(),0);
+    await page.getByRole('button',{name:'插入位置 2',exact:true}).click();
+    await page.getByLabel('AI 候选完整预览',{exact:true}).evaluate(node=>{window.candidateBeforeSettings=node});
+    await page.getByRole('button',{name:'候选操作',exact:true}).click();await page.getByRole('menuitem',{name:'模型设置',exact:true}).click();
+    await page.getByRole('dialog',{name:'设置',exact:true}).waitFor();await page.keyboard.press('Escape');
+    assert.equal(await page.getByLabel('AI 候选完整预览',{exact:true}).evaluate(node=>node===window.candidateBeforeSettings),true);
+    assert.equal(await paragraphChoice.isChecked(),true);assert.equal(await page.getByLabel('插入预览',{exact:true}).count(),1);assert.equal(requests.length,3);
+    await page.getByRole('button',{name:'取消插入',exact:true}).click();
+    assert.equal(await page.getByLabel('插入预览',{exact:true}).count(),0);assert.equal(await paragraphChoice.isChecked(),true);
+    assert.equal(await page.locator('.cm-content').innerText(),originalSource);
     await page.getByRole('button',{name:'选择插入位置',exact:true}).click();await page.getByRole('button',{name:'插入位置 2',exact:true}).click();
     await page.getByRole('button',{name:'确认插入',exact:true}).click();await page.getByText('已插入',{exact:true}).first().waitFor();
     let composed=await page.locator('.cm-content').innerText();assert.ok(composed.indexOf('从截图提取的结构要点')<composed.indexOf('保留我的原始问题'));

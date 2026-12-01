@@ -1,0 +1,48 @@
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { EditorView } from '@codemirror/view';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { vi } from 'vitest';
+import { openLibrary } from '../../src/service/library';
+import { createEditorPreferences } from '../../src/main/preferences';
+import type { Result } from '../../src/shared/contracts';
+import type { RuntimeState } from '../../src/shared/bridge';
+const value = <T,>(result: Result<T>): T => { if (!result.ok) throw Error(result.error.code); return result.value; };
+
+export async function workbenchPage() {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-workbench-'));
+  const library = await openLibrary({ selectedRoot: folder }), api = library.connect('window');
+  for (const title of ['First', 'Second']) {
+    const file = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: file.id }));
+    value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# ${title}`, attachmentAssetIds: [] } }));
+    value(await api.notes.save({ draftId: file.id, expectedEditSeq: 1 })); value(await api.drafts.close({ draftId: file.id, leaseId: editor.leaseId, action: 'retain' }));
+  }
+  let listener: (state: RuntimeState) => void = () => {};
+  const copied: string[] = [];
+  window.inknote = { ...api, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
+    getState: async () => ({ state: 'ready', libraryEpoch: 'one' }), onStateChanged: callback => { listener = callback; return () => {}; },
+    onCloseRequested: () => () => {}, confirmClose: async () => {}, copyText: async text => { copied.push(text); },
+    chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async () => { throw Error('unused'); },
+  } };
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); Range.prototype.getClientRects = () => [] as unknown as DOMRectList; Range.prototype.getBoundingClientRect = () => new DOMRect();
+  vi.resetModules(); const { App } = await import('../../src/renderer/src/App');
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  const wait = async (check: () => boolean) => { for (let n = 0; n < 300; n++) { await act(async () => { await delay(10); }); if (check()) return; } throw Error(`UI did not settle: ${host.textContent}`); };
+  const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === name || b.textContent === name)!;
+  const click = async (name: string) => { await wait(() => Boolean(button(name)) && !button(name).disabled); await act(async () => button(name).click()); };
+  const editor = () => EditorView.findFromDOM(host.querySelector('.cm-content')!)!;
+  await act(async () => root.render(createElement(App)));
+  await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => !b.disabled));
+  return { host, api, copied, button, click, wait, editor,
+    async open(title: string) {
+      await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => b.title === title && !b.disabled));
+      await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].find(b => b.title === title)!.click());
+      await wait(() => host.querySelector('.cm-content')?.textContent?.includes(title) === true && !button('新建笔记').disabled);
+    },
+    async state(next: RuntimeState) { await act(async () => listener(next)); },
+    async close() { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); },
+  };
+}

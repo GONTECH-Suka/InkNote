@@ -52,7 +52,10 @@ test('confirming a screen selection keeps the overlay on the same display and ab
     const started = await manager.begin(); if (!started.ok) throw new Error(started.error.code); id = started.value.captureSessionId;
     const overlay = desktop.windows[0] as EventEmitter & { webContents: { mainFrame: object }; getBounds(): object; isAlwaysOnTop(): boolean };
     event = { sender: overlay.webContents, senderFrame: overlay.webContents.mainFrame } as IpcMainInvokeEvent;
-    expect((await manager.confirm(event, { captureSessionId: id, selection: { x: 1, y: 1, width: 3, height: 2 } })).ok).toBe(true);
+    const captured = await manager.confirm(event, { captureSessionId: id, selection: { x: 1, y: 1, width: 3, height: 2 } });
+    expect(captured.ok).toBe(true); if (!captured.ok) throw Error(captured.error.code);
+    expect(manager.allowCommand('images.inspect', { assetId: captured.value.asset.assetId })).toBe(true);
+    expect(manager.allowCommand('images.inspect', { assetId: '00000000-0000-4000-8000-000000000000' })).toBe(false);
     expect(overlay.getBounds()).toEqual({ x: -1280, y: 40, width: 1280, height: 720 });
     expect(overlay.isAlwaysOnTop()).toBe(true);
   } finally {

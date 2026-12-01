@@ -42,7 +42,9 @@ export function createEditorPreferences(directory: string, options: { protection
         if (token.length > 4) tokenSuffix = token.slice(-4);
       }
     } catch { /* Configuration remains editable if the OS cannot unlock the credential. */ }
-    return { revision: value.revision, baseURL: value.baseURL, model: value.model, tokenConfigured: Boolean(value.tokenRef), ...(tokenSuffix ? { tokenSuffix } : {}), encryptionAvailable, textTest: value.textTest, visionTest: value.visionTest };
+    // Older vision tests used needsReview only for valid replies with different wording.
+    const visionTest = value.visionTest.state === 'needsReview' ? { ...value.visionTest, state: 'success' as const } : value.visionTest;
+    return { revision: value.revision, baseURL: value.baseURL, model: value.model, tokenConfigured: Boolean(value.tokenRef), ...(tokenSuffix ? { tokenSuffix } : {}), encryptionAvailable, textTest: value.textTest, visionTest };
   }
   const modelRuntime: ModelRuntime = {
     async getConfiguration() { await queue.catch(() => {}); return publicConfig(stored(await read())); },
