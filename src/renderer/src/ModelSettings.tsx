@@ -33,14 +33,13 @@ export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void })
   if (!api) return <p className="settings-feedback is-error">模型设置暂不可用，请重启应用后再试。</p>;
   const running = Boolean(job && ['queued','running'].includes(job.state));
   return <section className="model-settings" aria-label="模型设置">
-    <header className="settings-page-heading"><span className="settings-eyebrow">AI 工作流</span><div className="settings-title-row"><h2>连接你的模型</h2><span className={`settings-config-badge ${config?.tokenConfigured ? 'is-configured' : ''}`}><span />{config?.tokenConfigured ? '已配置' : '等待配置'}</span></div><p>把截图与思考交给你选择的多模态服务。</p></header>
+    <header className="settings-page-heading"><h2>模型服务</h2></header>
     <section className="settings-card model-connection-card">
-      <div className="settings-card-heading"><span className="settings-section-icon"><Icon name="link" /></span><div><h3>服务连接</h3><p>填写服务提供的地址、模型名称和访问凭据。</p></div><span className="settings-protocol">Chat Completions</span></div>
       <div className="model-connection-fields">
         <label className="settings-field">服务基础地址<input aria-label="模型服务基础地址" type="url" placeholder="https://host/v1" maxLength={2048} value={url} disabled={busy} onChange={event => editConnection(() => setUrl(event.target.value))} /><small>填写基础路径，不包含 /chat/completions。</small></label>
         <label className="settings-field">模型名称<input aria-label="模型名称" placeholder="多模态模型名称" maxLength={256} value={model} disabled={busy} onChange={event => editConnection(() => setModel(event.target.value))} /><small>使用服务提供的完整模型标识。</small></label>
       </div>
-      <div className="model-credential-heading"><span><Icon name="key" />访问凭据</span>{config && <span className="settings-encryption"><Icon name="shield" />{config.encryptionAvailable ? '系统加密保护' : '系统加密不可用'}</span>}</div>
+      <div className="model-credential-heading">{config && <span className="settings-encryption"><Icon name="shield" />{config.encryptionAvailable ? '系统加密保护' : '系统加密不可用'}</span>}</div>
       <div className="model-credential-fields"><label className="settings-field">Token<input aria-label="模型 Token" autoComplete="off" spellCheck={false} type="password" maxLength={16384} value={token} disabled={busy} placeholder={config?.tokenConfigured ? `••••••••${config.tokenSuffix ?? ''}` : '粘贴服务提供的 Token'} onChange={event => editConnection(() => setToken(event.target.value))} /><small>{token ? `待保存：••••••••${token.trim().length > 4 ? token.trim().slice(-4) : ''}` : config?.tokenConfigured ? '留空保留已保存的 Token，填写新值后点击保存即可替换。' : 'Token 只用于你主动发起的模型请求。'}</small></label>
       </div>
       {url.startsWith('http:') && <p className="settings-inline-warning">此地址使用 HTTP，发送内容和 Token 不经 TLS 加密。</p>}

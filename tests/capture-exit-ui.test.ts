@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import sharp from 'sharp';
+import { expect, test, vi } from 'vitest';
+import { openLibrary } from '../src/service/library';
+import { createCapture } from '../src/main/capture-session';
+import type { Result } from '../src/shared/contracts';
+import { installBrowserCanvas } from './support/browser-canvas';
+import { createEditorPreferences } from '../src/main/preferences';
+import { CaptureApp } from '../src/renderer/src/CaptureApp';
+
+function value<T>(result: Result<T>): T { if (!result.ok) throw Error(result.error.code); return result.value; }
+
+test.each(['discard', 'retry'])('a failed annotation save allows continuing edits and %s before closing the capture', async action => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-capture-exit-'));
+  const library = await openLibrary({ selectedRoot: folder }), api = library.connect('capture-window');
+  const bytes = await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const capture = createCapture({ freeze: async () => ({ bytes, width: 8, height: 6, source: {}, display: {
+    id: '42', bounds: { x: 0, y: 0, width: 800, height: 600 }, scaleFactor: 1, rotation: 0,
+  } }), restore: async () => {}, isDisplayCurrent: () => true, publish: input => library.importCaptured({ ...input, bytes: Buffer.from(input.bytes) }) });
+  const session = value(await capture.begin({ trigger: 'workbench' }));
+  const cancel = vi.fn(input => capture.cancel(input));
+  window.inknoteCapture = { begin: async () => ({ ok: true, value: session }),
+    getSession: async () => ({ ok: true, value: { view: value(capture.get({ captureSessionId: session.captureSessionId })), frameUrl: 'app://inknote/capture/test' } }),
+    confirm: input => capture.confirm(input), cancel, finish: async () => { throw Error('unused'); }, onCompleted: () => () => {},
+  };
+  window.inknote = { ...api, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
+    getState: async () => ({ state: 'ready', libraryEpoch: 'test' }), chooseLibrary: async () => { throw Error('unused'); },
+    onStateChanged: () => () => {}, onCloseRequested: () => () => {}, copyText: async () => {}, confirmClose: async () => {},
+    importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async assetId => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId })).bytes).toString('base64')}` } }),
+  } };
+  const failedSave = vi.spyOn(window.inknote.materials, 'updateAnnotations').mockResolvedValue({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', messageKey: 'SERVICE_UNAVAILABLE', actions: [] } });
+  const restoreCanvas = installBrowserCanvas(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === name || node.getAttribute('aria-label') === name)!;
+  const wait = async (check: () => boolean) => { for (let index = 0; index < 200; index++) { await act(async () => { await delay(5); }); if (check()) return; } throw Error(`Capture UI did not settle: ${host.textContent}`); };
+  try {
+    await act(async () => root.render(createElement(CaptureApp)));
+    await wait(() => Boolean(host.querySelector('img[alt="冻结屏幕"]')));
+    const image = host.querySelector('img[alt="冻结屏幕"]')!; image.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+    await act(async () => image.dispatchEvent(new Event('load')));
+    const selection = host.querySelector('[aria-label="截图选区"]')!;
+    await act(async () => selection.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 50, clientY: 50 })));
+    await act(async () => selection.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 200, clientY: 150 })));
+    await wait(() => Boolean(button('文字说明')));
+    await act(async () => button('文字说明').click()); await act(async () => button('添加整图问题').click());
+    const question = host.querySelector<HTMLTextAreaElement>('[aria-label="问题（整张图片）"]')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(question, '这条尚未保存'); question.dispatchEvent(new Event('input', { bubbles: true })); });
+    const materialId = value(capture.get({ captureSessionId: session.captureSessionId })).material!.materialId;
+    await act(async () => button('关闭截图').click()); await wait(() => Boolean(host.querySelector('[role=alertdialog]')));
+    expect(cancel).not.toHaveBeenCalled();
+    expect(host.querySelector('[role=alertdialog]')?.textContent).toContain('标注尚未保存');
+    await act(async () => button('继续编辑').click());
+    expect(question.value).toBe('这条尚未保存'); expect(capture.get({ captureSessionId: session.captureSessionId }).ok).toBe(true);
+    await act(async () => button('关闭截图').click()); await wait(() => Boolean(host.querySelector('[role=alertdialog]')) && !button('重试并关闭').disabled);
+    if (action === 'discard') {
+      await act(async () => button('重试并关闭').click()); await wait(() => !button('重试并关闭').disabled);
+      expect(cancel).not.toHaveBeenCalled();
+      await act(async () => button('放弃修改并关闭').click());
+    } else {
+      failedSave.mockRestore(); await act(async () => button('重试并关闭').click());
+    }
+    await wait(() => cancel.mock.calls.length === 1);
+    expect(capture.get({ captureSessionId: session.captureSessionId }).ok).toBe(false);
+    const saved = value(await api.materials.get({ materialId }));
+    expect(saved.annotations.items).toEqual(action === 'discard' ? [] : [expect.objectContaining({ text: '这条尚未保存' })]);
+    expect(value(await library.readAsset({ assetId: saved.originalAssetId })).bytes.byteLength).toBeGreaterThan(0);
+  } finally {
+    await act(async () => root.unmount()); host.remove(); delete window.inknoteCapture; failedSave.mockRestore(); restoreCanvas(); vi.unstubAllGlobals(); library.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});

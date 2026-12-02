@@ -36,12 +36,13 @@ vi.mock('electron', async () => {
 vi.mock('get-windows', () => ({ activeWindow: async () => undefined }));
 import { createCaptureWindow } from '../src/main/capture-window';
 
-test('confirming a screen selection keeps the overlay on the same display and above other windows', async () => {
+test.each(['ready', 'unavailable'])('confirming keeps the overlay in place and cancellation releases it when the service is %s', async stateAfterCapture => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-overlay-')); const library = await openLibrary({ selectedRoot: folder });
   desktop.bytes = await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer();
   desktop.windows = [];
+  let runtimeState = 'ready';
   const manager = createCaptureWindow({ session: {} as Session, preload: 'test-preload', uiUrl: 'app://inknote/ui/index.html',
-    runtime: () => ({ state: 'ready', libraryEpoch: 'test' }), request: async (command, payload) => {
+    runtime: () => ({ state: runtimeState, libraryEpoch: runtimeState === 'ready' ? 'test' : null }), request: async (command, payload) => {
       if (command !== 'importCaptured') throw new Error(`unexpected ${command}`);
       const input = payload as Parameters<typeof library.importCaptured>[0];
       return library.importCaptured({ ...input, bytes: Buffer.from(input.bytes) });
@@ -58,6 +59,11 @@ test('confirming a screen selection keeps the overlay on the same display and ab
     expect(manager.allowCommand('images.inspect', { assetId: '00000000-0000-4000-8000-000000000000' })).toBe(false);
     expect(overlay.getBounds()).toEqual({ x: -1280, y: 40, width: 1280, height: 720 });
     expect(overlay.isAlwaysOnTop()).toBe(true);
+    runtimeState = stateAfterCapture;
+    expect((await manager.cancel(event, { captureSessionId: id })).ok).toBe(true);
+    expect(manager.isActive()).toBe(false);
+    expect((await library.readAsset({ assetId: captured.value.asset.assetId })).ok).toBe(true);
+    id = undefined;
   } finally {
     if (id && event) await manager.cancel(event, { captureSessionId: id });
     library.close(); await rm(folder, { recursive: true, force: true });

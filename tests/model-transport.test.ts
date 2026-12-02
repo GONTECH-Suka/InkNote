@@ -13,7 +13,7 @@ test('the real SDK sends Markdown, the output template and inline images once, p
   try {
     const port = (server.address() as { port: number }).port;
     const output = await createModelTransport().generate({ revision: 'r', baseURL: `http://127.0.0.1:${port}/custom/v1`, model: 'vision', token: 'local-token' }, {
-      markdown: '# 截图问题\n为什么这样设计？', template: '# 标题\n## 来源摘要', taskText: '重点解释架构', analysisEnabled: false,
+      markdown: '# 截图问题\n为什么这样设计？', template: '# 标题\n## 来源摘要', rules: '只处理批准的截图资料。', taskText: '重点解释架构',
       images: [{ imageId: 'image_1', dataURL: 'data:image/png;base64,aGVsbG8=', width: 2, height: 3 }],
     }, new AbortController().signal);
     expect(output.text).toBe('{"title":"整理结果"}'); expect(requests).toHaveLength(1);

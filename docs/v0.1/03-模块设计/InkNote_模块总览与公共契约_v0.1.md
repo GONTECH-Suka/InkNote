@@ -1,6 +1,6 @@
 # InkNote 模块总览与公共契约 v0.1
 
-依据：[系统设计](../02-系统设计/InkNote_系统设计与技术选型_v0.1.md)第 4～13、15 节及 [PRD](../01-需求/InkNote_PRD_v0.1.md)。状态：2026-11-29 已同步 MR-01～06 文档修订，待实现与运行验证；Interface 为实现约束，示例类型不是已经存在的代码。模块索引见 [README](README.md)。
+依据：[系统设计](../02-系统设计/InkNote_系统设计与技术选型_v0.1.md)第 4～13、15 节及 [PRD](../01-需求/InkNote_PRD_v0.1.md)。状态：已同步 MR-01～06 修订并进入首版实施与验收阶段，最新证据见[实施记录](../06-实施/README.md)；Interface 为设计约束，示例类型不代替实际代码契约。模块索引见 [README](README.md)。
 
 ## 1. 拆分与权威数据
 
@@ -158,4 +158,8 @@ type AssetView = { assetId: string; width: number; height: number;
 
 SaveView 分 saved/saving/pendingRecovery/aborted；只有 saved 或恢复 applied 表示正式成功。notes.recover 带 expectedAttempt，状态查询用 notes.getOperation；旧代次返回 OPERATION_ATTEMPT_STALE 而不再触发写入。候选上下文不符返回 CANDIDATE_CONTEXT_CHANGED；旧保存重试上下文变更返回 SAVE_RETRY_CONTEXT_CHANGED；内存结果已丢返回 RESULT_NOT_AVAILABLE；closed/discarded 不可恢复返回 DRAFT_NOT_RESUMABLE。正常错误保留已暂存内容，不把 Result.ok 误认为正式保存成功。
 
-preload 仅暴露这些命名业务动作，不暴露通用重试、网络或数据库写入口。M05 的 finalize/invalidateGenerationContext 是服务内部纯事务钩子，可在 M06 联合事务中更新草稿及 job/candidate 绑定；事务后事件驱动 M04 abort/清理，避免服务依赖环与事务中网络调用。对应六组用例已写入主责模块，均待实现后执行。
+preload 仅暴露这些命名业务动作，不暴露通用重试、网络或数据库写入口。M05 的 finalize/invalidateGenerationContext 是服务内部纯事务钩子，可在 M06 联合事务中更新草稿及 job/candidate 绑定；事务后事件驱动 M04 abort/清理，避免服务依赖环与事务中网络调用。对应六组用例已写入主责模块，运行证据与验收边界见实施记录。
+
+## 选块发送契约（2026-12-02）
+
+M04/M05/M09 按[选块发送模块设计](InkNote_选块发送_模块设计_v0.1.md)使用服务校验的源块 ID，选择默认空、原文只读、不补隐含上下文。发送范围随候选持久化并决定全文/标题能力；来源选择不复用候选引用改写。PRD AC-30/31/32 分别由 M04/M05/M04 主责，M09 校验命令边界。

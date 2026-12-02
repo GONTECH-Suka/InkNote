@@ -11,6 +11,7 @@ import type { Result } from '../../src/shared/contracts';
 import type { ModelRuntime } from '../../src/shared/model';
 import type { FileSystem } from '../../src/service/storage/files';
 import type { createModelTransport } from '../../src/service/model/transport';
+import { sourceDocument } from '../../src/shared/composition';
 export function value<T>(result: Result<T>): T { if (!result.ok) throw Error(result.error.code); return result.value; }
 export async function generationFixture(options: { fileSystem?: FileSystem; modelTransport?: ReturnType<typeof createModelTransport>; imageSize?: { width: number; height: number }; handle?: (body: string, req: IncomingMessage, res: ServerResponse) => void } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-gen-case-')), requests: string[] = [];
@@ -32,12 +33,13 @@ export async function generationFixture(options: { fileSystem?: FileSystem; mode
     folder, requests, image, file, editor, tests, modelRuntime,
     get api() { return api; }, get library() { return library; }, get revision() { return revision; }, get tokenReads() { return tokenReads; },
     changeConfiguration() { revision = randomUUID(); },
-    prepare: async () => api.generation.prepare({ draftId: file.id, expectedDraftSeq: value(await api.drafts.get({ draftId: file.id })).editSeq, configRevision: revision, taskText: '', analysisEnabled: false }),
+    prepare: async () => { const draft = value(await api.drafts.get({ draftId: file.id })); return api.generation.prepare({ draftId: file.id, expectedDraftSeq: draft.editSeq, configRevision: revision,
+      selectedBlockIds: sourceDocument(draft.bodyMarkdown).blocks.map(block => block.id), assetIds: draft.selectedAssetIds, taskText: '' }); },
     async wait(jobId: string) { for (let i = 0; i < 300; i++) { const job = value(await api.generation.get({ jobId })); if (!['queued','running'].includes(job.state)) return job; await delay(5); } throw Error('generation did not finish'); },
     async reopen(acquire = true) { library.close(); library = await openLibrary({ selectedRoot: folder, modelRuntime }); api = library.connect('window'); if (acquire) value(await api.drafts.acquireEditor({ draftId: file.id })); },
     async close() { library.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); },
   };
 }
-export function respond(res: ServerResponse, text = JSON.stringify({ title: '生成笔记', sourceMarkdown: '# 生成笔记\n\n图片要点', analysisMarkdown: '', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })) {
+export function respond(res: ServerResponse, text = JSON.stringify({ title: '生成笔记', sourceMarkdown: '# 生成笔记\n\n图片要点', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })) {
   res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: text } }] }));
 }

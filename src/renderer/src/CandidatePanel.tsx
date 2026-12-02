@@ -10,7 +10,8 @@ import { IconButton } from './Icon';
 export interface CandidateInsertion { markdown: string; blockIds: string[]; jobId: string }
 // A one-item list and its item can have the same range; UI choices still need distinct identities.
 const selectionKey = (block: ContentBlock) => `${block.kind}:${block.id}`;
-export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, onInsert, onAppend, onReplace, onTitle, onBeforeSelectionChange, actionsTarget, placing, onCancelPlacement }: {
+export function CandidatePanel({ candidate, selectionResetVersion, jobId, disabled, currentMarkdown, onInsert, onAppend, onReplace, onTitle, onBeforeSelectionChange, actionsTarget, placing, onCancelPlacement }: {
+  selectionResetVersion?: number;
   candidate: GenerationCandidate; jobId: string; disabled: boolean; currentMarkdown: string;
   onInsert(input: CandidateInsertion): void; onAppend(input: CandidateInsertion): void; onTitle(title: string, jobId: string): void;
   onReplace(input: CandidateInsertion): void;
@@ -21,11 +22,13 @@ export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, on
   const [selected, setSelected] = useState<string[]>([]), [title, setTitle] = useState(candidate.suggestedTitle ?? '');
   const [repeat, setRepeat] = useState<(() => void) | null>(null);
   useEffect(() => { setSelected([]); setTitle(candidate.suggestedTitle ?? ''); setRepeat(null); }, [candidate.candidateId]);
+  useEffect(() => { if (selectionResetVersion !== undefined) { setSelected([]); setRepeat(null); } }, [selectionResetVersion]);
   const document = useMemo(() => candidateDocument(candidate.bodyMarkdown), [candidate.bodyMarkdown]);
   const { blocks, all } = document;
   const selectedIds = [...new Set(all.filter(block => selected.includes(selectionKey(block))).map(block => block.id))];
   const previews = useMemo(() => new Map(all.map(block => [block.id, document.select([block.id])])), [document]);
   const hasDefinitions = /^\s{0,3}\[[^\]]+\]:/m.test(candidate.bodyMarkdown);
+  const canReplace = candidate.scope === 'full' || candidate.scope === 'empty';
   const applied = (candidate.appliedBlockIds ?? []).filter(id => { const block = all.find(block => block.id === id); return block && (currentMarkdown.includes(candidate.bodyMarkdown.slice(block.from, block.to).trim()) || (hasDefinitions && currentMarkdown.includes(previews.get(id)!))); });
   function insertion(ids: string[], action: (input: CandidateInsertion) => void) {
     const included = all.filter(block => ids.some(id => { const parent = all.find(b => b.id === id); return parent && parent.from <= block.from && parent.to >= block.to; })).map(block => block.id);
@@ -35,14 +38,14 @@ export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, on
   function tree(items: ContentBlock[], ancestorSelected = false) { return items.map(block => {
     const key = selectionKey(block), chosen = selected.includes(key), included = ancestorSelected || chosen;
     return <section className={`candidate-preview-block candidate-kind-${block.kind}${chosen ? ' is-selected' : ''}`} key={key}>
-    <div className="candidate-block-tools"><input type="checkbox" title={ancestorSelected ? '已随上级内容选中，取消上级选择后可单独选择' : `选择${block.kind === 'heading' ? '整章' : '内容'}：${block.label}`} aria-label={`选择内容：${block.label}`} disabled={disabled || ancestorSelected} checked={included} onChange={event => {
+    <label className="candidate-block-tools"><input type="checkbox" title={ancestorSelected ? '已随上级内容选中，取消上级选择后可单独选择' : `选择${block.kind === 'heading' ? '整章' : '内容'}：${block.label}`} aria-label={`选择内容：${block.label}`} disabled={disabled || ancestorSelected} checked={included} onChange={event => {
       if (disabled || ancestorSelected) return;
       const checked = event.target.checked;
       onBeforeSelectionChange(() => {
         const descendants = new Set(flattenBlocks(block.children).map(selectionKey));
         setRepeat(null); setSelected(old => checked ? [...old.filter(id => id !== key && !descendants.has(id)), key] : old.filter(id => id !== key));
       });
-    }} /></div>
+    }} /></label>
     {applied.includes(block.id) && <small className="adopted-mark">已插入</small>}
     {block.children.length ? <>
       {block.kind === 'heading' ? <MarkdownContent markdown={candidate.bodyMarkdown.slice(block.from, block.children[0].from).trim()} /> : <span className="candidate-group-label">整组列表</span>}
@@ -53,15 +56,14 @@ export function CandidatePanel({ candidate, jobId, disabled, currentMarkdown, on
   const actions = <div className="candidate-footer-content">
     {repeat && <div className="repeat-warning" role="alert"><p>所选内容已插入过，是否再次插入？</p><button disabled={disabled} onClick={() => { const action = repeat; setRepeat(null); action(); }}>仍然插入</button><button onClick={() => setRepeat(null)}>取消重复插入</button></div>}
     <div className="candidate-actions"><span className="candidate-selection-count">{selected.length ? `已选 ${selected.length} 块` : '核对后采用'}</span>
-      <button className="primary" aria-label={placing ? '取消插入' : selected.length ? '选择插入位置' : '替换整篇笔记'} disabled={disabled || (!selected.length && candidate.quality === 'invalid')} onClick={() => placing ? onCancelPlacement() : selected.length ? insertion(selectedIds, onInsert) : replace()}>{placing ? '取消插入' : selected.length ? `插入所选 · ${selected.length} 块` : '替换整篇笔记'}</button>
+      <button className="primary" aria-label={placing ? '取消插入' : selected.length ? '选择插入位置' : canReplace ? '替换整篇笔记' : '插入全部'} disabled={disabled || (!selected.length && candidate.quality === 'invalid')} onClick={() => placing ? onCancelPlacement() : selected.length ? insertion(selectedIds, onInsert) : canReplace ? replace() : insertion(blocks.map(block => block.id), onInsert)}>{placing ? '取消插入' : selected.length ? `插入所选 · ${selected.length} 块` : canReplace ? '替换整篇笔记' : '插入全部'}</button>
       <ActionMenu label="更多采用方式" disabled={disabled} upwards items={[
-        { label: '追加到笔记', disabled: disabled || !blocks.length, onClick: () => insertion(blocks.map(block => block.id), onAppend) },
-        ...(selected.length ? [{ label: '替换整篇笔记', disabled: disabled || candidate.quality === 'invalid', onClick: replace }] : []),
+        { label: selected.length ? '追加所选到文末' : '追加到笔记', disabled: disabled || !blocks.length, onClick: () => insertion(selected.length ? selectedIds : blocks.map(block => block.id), onAppend) },
+        ...(selected.length && canReplace ? [{ label: '替换整篇笔记', disabled: disabled || candidate.quality === 'invalid', onClick: replace }] : []),
       ]} /></div>
   </div>;
   return <div className="candidate-composer">
     <article className="candidate-document" aria-label="AI 候选完整预览">{candidate.suggestedTitle ? <div className="candidate-document-title"><input aria-label="建议标题" title="编辑建议标题" maxLength={300} value={title} disabled={disabled} onChange={event => setTitle(event.target.value)} /><IconButton icon="check" label="采用标题" title="仅采用这个标题" disabled={disabled || !title.trim()} onClick={() => onTitle(title, jobId)} /></div> : <h1>{markdownTitle(candidate.bodyMarkdown)}</h1>}<div className="candidate-outline" aria-label="候选内容大纲">{tree(blocks)}</div></article>
-    <details className="candidate-notes"><summary>选择与标题说明</summary><p className="composition-snapshot">基于生成时的内容；请结合当前笔记核对，部分采用后标题不会自动更新。标题旁可选择整章，表格和代码整块选取。</p></details>
     {actionsTarget ? createPortal(actions, actionsTarget) : actions}
   </div>;
 }

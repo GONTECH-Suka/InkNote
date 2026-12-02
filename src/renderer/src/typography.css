@@ -1,14 +1,65 @@
-/* Body copy is 16px, controls 14px, supporting labels 12–13px. */
-.candidate-document{font-size:16px}
-.candidate-outline table{font-size:14px}
-.generation-panel textarea{font-size:14px}
+/* Shared visual values: warm paper, sage accents, readable supporting text. */
+:root{
+  --ink-text:#2c4034;
+  --ink-text-muted:#58694f;
+  --ink-accent:#355c46;
+  --ink-paper:#fffefa;
+  --ink-border:#dce2d4;
+  --ink-warning:#80622d;
+  --ink-danger:#914e3e;
+  --ink-radius:8px;
+  --ink-font-body:16px;
+  --ink-font-ui:14px;
+  --ink-font-caption:13px;
+  --ink-scroll-thumb:#7d8e72;
+  --ink-scroll-thumb-hover:#627957;
+  color:var(--ink-text);
+}
+button,input,select{font-size:var(--ink-font-ui)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ink-accent);outline-offset:2px}
+.candidate-document{font-size:var(--ink-font-body)}
+.candidate-outline table,.generation-panel textarea{font-size:var(--ink-font-ui)}
 .document-footer .document-meta,.document-footer>.quiet,.pane>.pane-label,
 .document-grid.composing>.pane>.pane-label,.candidate-selection-count,
-.candidate-ready,.generation-panel .model-destination,.generation-panel .generation-consent,
-.generation-send-details>summary>span,.generation-panel .candidate-notes summary,
-.generation-panel .generation-context summary,.composition-snapshot{color:#68785f}
+.candidate-ready,.generation-panel .generation-consent,.generation-panel label,
+.generation-send-details>summary>span,.generation-purpose-description,
+.generation-purposes>legend,.generation-selection-summary,
+.source-selection-actions button:last-child,.candidate-group-label,
+.candidate-document blockquote,.generation-required,.generation-input-hint,
 .sidebar-empty>span,.sidebar-note-copy small,.sidebar-footer .sidebar-save-mode,
-.basket-footer>span,.select-page,.material-card>p,.material-detail-empty p{color:#6d7d63}
-.settings-field small,.settings-page-heading p,.settings-card-heading p,
-.settings-dialog .settings-field small,.settings-footer>span,.settings-local-note p,
-.model-config-state,.settings-inline-warning,.settings-rail-note{color:#6f7f65}
+.sidebar-section-title>.sidebar-note-count,.basket-footer>span,.select-page,
+.sidebar-section-title>h2,.empty-workspace p,
+.material-card>p,.material-detail-empty p,.annotation-instructions,
+.annotation-editor>.muted,.annotation-text-header>span,
+.annotation-text-header>label,.material-text-heading>label>span,
+.material-detail .annotation-output label,.material-detail .annotation-output>button{
+  color:var(--ink-text-muted);
+}
+.sidebar-section-title>.sidebar-note-count,.sidebar-note-copy small,
+.sidebar-section-title>h2,
+.document-footer .document-meta,.pane>.pane-label,.candidate-selection-count,
+.candidate-ready,.generation-consent,.generation-purposes>legend,.generation-required,
+.candidate-group-label,.adopted-mark,.basket-footer>span,.select-page,.material-card>p,
+.annotation-text-header>span,.material-text-heading>label>span,
+.material-detail .annotation-output label,.material-detail .annotation-output select,
+.material-detail .annotation-output>button,.annotation-editor>.muted,.annotation-instructions{
+  font-size:var(--ink-font-caption);
+}
+.material-detail .annotation-text-composer>.actions button{font-size:var(--ink-font-ui)}
+.adopted-mark{color:#456333}
+.settings-dialog .settings-field small,.settings-page-heading p,.settings-card-heading p,
+.settings-footer>span,.model-config-state,
+.settings-mode-detail p,.settings-brand small,
+.settings-breadcrumb,.settings-rail nav button,.model-diagnostics-heading p,
+.model-test-card p,.model-test-state,.model-credential-heading>.settings-encryption{
+  color:var(--ink-text-muted);
+  font-size:var(--ink-font-caption);
+}
+.settings-dialog .settings-field,.settings-rail nav button,.settings-save-row select,
+.settings-footer>button,.model-test-card button{font-size:var(--ink-font-ui)}
+.model-test-card button,.model-test-card button span,.model-test-state.state-success,
+.model-test-state.state-running,.shortcut-ready{color:var(--ink-accent)}
+.settings-feedback.is-success{color:var(--ink-accent)}
+.model-config-state>.is-dirty,.settings-inline-warning,.settings-test-hint,
+.model-test-state.state-needsReview{color:var(--ink-warning);font-size:var(--ink-font-caption)}
+.model-test-state.state-failed,.model-config-feedback.is-error,.settings-feedback.is-error{color:var(--ink-danger)}

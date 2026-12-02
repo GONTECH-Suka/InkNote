@@ -2,13 +2,12 @@ import OpenAI from 'openai';
 import sharp from 'sharp';
 import type { ChatCompletionCreateParamsNonStreaming, ChatCompletionContentPart } from 'openai/resources/chat/completions';
 import { ModelError, type RequestModelConfiguration } from '../../shared/model';
-import { MODEL_RULES } from './prompts';
 
-export interface ApprovedModelRequest { markdown: string; template: string; taskText: string; analysisEnabled: boolean; images: { imageId: string; dataURL: string; width: number; height: number }[] }
+export interface ApprovedModelRequest { markdown: string; template: string; rules: string; taskText: string; images: { imageId: string; dataURL: string; width: number; height: number }[] }
 export function modelPayload(model: string, request: ApprovedModelRequest): ChatCompletionCreateParamsNonStreaming {
-  const content: ChatCompletionContentPart[] = [{ type: 'text', text: `任务要求：${request.taskText || '按模板整理'}\n允许延伸分析：${request.analysisEnabled ? '是，单独放入 analysisMarkdown' : '否'}\n\n输出 Markdown 模板：\n${request.template}\n\n待整理 Markdown：\n${request.markdown}` }];
+  const content: ChatCompletionContentPart[] = [{ type: 'text', text: `任务要求：${request.taskText || '按模板整理'}\n\n输出 Markdown 模板：\n${request.template}\n\n待整理 Markdown：\n${request.markdown}` }];
   for (const image of request.images) content.push({ type: 'text', text: `图片 ${image.imageId}，实际尺寸 ${image.width}×${image.height}。` }, { type: 'image_url', image_url: { url: image.dataURL } });
-  return { model, stream: false, messages: [{ role: 'system', content: MODEL_RULES }, { role: 'user', content }] };
+  return { model, stream: false, messages: [{ role: 'system', content: request.rules }, { role: 'user', content }] };
 }
 export function createModelTransport(options: { timeoutMs?: number; allowBrowser?: boolean } = {}) {
   async function execute(config: RequestModelConfiguration, payload: ChatCompletionCreateParamsNonStreaming, signal: AbortSignal): Promise<{ text: string; finishReason: string | null }> {

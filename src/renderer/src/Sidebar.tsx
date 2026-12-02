@@ -4,10 +4,10 @@ import type { SaveMode } from '../../shared/preferences';
 import { Icon } from './Icon';
 
 export function Sidebar({ notes, activeNoteId, unsavedNoteIds, query, onQuery, mode, busy, captureDisabled, basketOpen,
-  onNew, onCapture, onNotes, onBasket, onOpen, onSettings, onMore, loadingMore }: {
+  onNew, onCapture, onNotes, onBasket, onOpen, onDelete, onSettings, onMore, loadingMore }: {
   notes: NoteSummary[]; activeNoteId?: string | null; unsavedNoteIds: string[]; query: string; onQuery(query: string): void;
   mode: SaveMode; busy: boolean; captureDisabled: boolean; basketOpen: boolean;
-  onNew(): void; onCapture(): void; onNotes(): void; onBasket(): void; onOpen(id: string): void; onSettings(): void;
+  onNew(): void; onCapture(): void; onNotes(): void; onBasket(): void; onOpen(id: string): void; onDelete(id: string): void; onSettings(): void;
   onMore?: () => void; loadingMore?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(false), [panel, setPanel] = useState<'notes' | 'search'>('notes'); const search = useRef<HTMLInputElement>(null), focusSearch = useRef(false);
@@ -32,10 +32,10 @@ export function Sidebar({ notes, activeNoteId, unsavedNoteIds, query, onQuery, m
     <div className="sidebar-section-title" hidden={collapsed}><h2>{query ? '搜索结果' : '笔记'}</h2><span className="sidebar-note-count">{notes.length}{onMore ? '+' : ''}</span></div>
     <div className="sidebar-scroll sidebar-note-list" hidden={collapsed} aria-label="笔记列表">
       {!notes.length && <div className="sidebar-empty"><Icon name={query ? 'search' : 'notes'} /><p>{query ? '没有找到匹配的笔记' : '还没有已保存的笔记'}</p><span>{query ? '试试其他标题或正文关键词。' : '新建笔记，或截图后写入笔记。'}</span></div>}
-      {notes.map(note => <button key={note.id} className={`list-item sidebar-note ${activeNoteId === note.id && !basketOpen ? 'selected' : ''}`} disabled={busy} onClick={() => onOpen(note.id)} title={note.title}>
+      {notes.map(note => <div className="sidebar-note-row" key={note.id}><button className={`list-item sidebar-note ${activeNoteId === note.id && !basketOpen ? 'selected' : ''}`} disabled={busy} onClick={() => onOpen(note.id)} title={note.title}>
         <span className="sidebar-note-icon"><Icon name="notes" /></span><span className="sidebar-note-copy"><strong>{note.title}</strong><small>{new Date(note.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</small></span>
         {unsavedNoteIds.includes(note.id) && <span className="sidebar-note-dirty" aria-label="未保存" title="未保存">●</span>}
-      </button>)}
+      </button><button className="sidebar-note-delete" aria-label={`删除笔记：${note.title}`} title="删除笔记" disabled={busy} onClick={() => onDelete(note.id)}><Icon name="trash" /></button></div>)}
       {onMore && <button className="quiet sidebar-load-more" disabled={busy || loadingMore} onClick={onMore}>{loadingMore ? '正在加载…' : '加载更多笔记'}</button>}
     </div>
     <footer className="sidebar-footer"><button className={`sidebar-save-mode ${mode}`} aria-label={`保存方式：${mode === 'auto' ? '自动保存' : '手动保存'}`} title={mode === 'auto' ? '自动保存已开启，点击更改' : '手动保存 · Ctrl+S，点击更改'} disabled={busy} onClick={onSettings}><span className="save-mode-dot" /><span>{mode === 'auto' ? '自动保存' : '手动保存'}</span></button>

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, protocol, safeStorage, session, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, safeStorage, session, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
@@ -14,6 +14,8 @@ import { serviceStartupCode } from '../shared/service-startup';
 import { createEditorPreferences } from './preferences';
 import { saveModeSchema } from '../shared/preferences';
 import { ModelError, modelConfigurationSchema } from '../shared/model';
+import { createDesktopShell } from './desktop-shell';
+import trayIcon from '../../resources/inknote-tray.png?asset';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const testMode = process.env.INKNOTE_TEST_MODE === '1';
@@ -30,10 +32,11 @@ let choosingLibrary = false;
 let serviceAttempt = 0;
 let modelSettings: ReturnType<typeof createEditorPreferences> | null = null;
 let captureWindows: ReturnType<typeof createCaptureWindow> | null = null;
+let desktopShell: ReturnType<typeof createDesktopShell> | null = null;
 const requests = new Map<string, { resolve: (result: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
 const capabilities = new Map<string, { epoch: string; windowId: number; assetId: string; expires: number }>();
 const previewCapabilities = new Map<string, { epoch: string; windowId: number; previewId: string; imageId: string; expires: number }>();
-const error = (code: string) => ({ ok: false, error: { code, messageKey: code, actions: [] } });
+const error = (code: string): Result<never> => ({ ok: false, error: { code, messageKey: code, actions: [] } });
 const notify = () => { window?.webContents.send('inknote:runtime:stateChanged', state); };
 async function startService(selectedRoot: string, expectedExisting = false, beforeActivate?: () => Promise<void>) {
   const attempt = ++serviceAttempt;
@@ -84,7 +87,7 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
       state = { state: 'unavailable', libraryEpoch: null, errorCode: state.errorCode ?? 'SERVICE_EXITED' };
       for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('SERVICE_UNAVAILABLE')); }
       requests.clear(); notify();
-      if (wasReady && restarts++ === 0 && root && !permitClose && !choosingLibrary) void startService(root, true).catch(cause => {
+      if (wasReady && restarts++ === 0 && root && !permitClose && !desktopShell?.isQuitting() && !choosingLibrary) void startService(root, true).catch(cause => {
         if (worker) return;
         state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) }; notify();
       });
@@ -163,6 +166,9 @@ await partition.protocol.handle('app', async request => {
   } catch { return new Response('', { status: 404 }); }
 });
 ipcMain.handle('inknote:runtime:getState', event => { authorize(event, true); return state; });
+ipcMain.handle('inknote:desktop:getState', event => { authorize(event); return desktopShell!.getState(); });
+ipcMain.handle('inknote:desktop:showWindow', event => { authorize(event); desktopShell?.showWindow(); });
+ipcMain.handle('inknote:desktop:retryScreenshotShortcut', event => { authorize(event); return desktopShell!.retryScreenshotShortcut(); });
 ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   authorize(event);
   if (choosingLibrary || captureWindows?.isActive()) return error('CAPTURE_BUSY');
@@ -220,7 +226,7 @@ ipcMain.handle('inknote:runtime:getGenerationImageUrl', async (event, input) => 
   const cap = randomUUID(); previewCapabilities.set(cap, { epoch: state.libraryEpoch!, windowId: event.sender.id, previewId: input.previewId, imageId: input.imageId, expires: Date.now() + 300000 });
   return { ok: true, value: { url: `app://inknote/previews/${input.previewId}/${input.imageId}?cap=${cap}` } };
 });
-ipcMain.handle('inknote:runtime:confirmClose', event => { authorize(event); permitClose = true; window?.close(); });
+ipcMain.handle('inknote:runtime:confirmClose', event => { authorize(event); return desktopShell?.confirmQuit() ?? false; });
 ipcMain.handle('inknote:command', async (event, message) => {
   authorize(event, true);
   if (!message || message.epoch !== state.libraryEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
@@ -294,13 +300,15 @@ window.webContents.on('render-process-gone', () => {
   previewCapabilities.clear();
   worker?.postMessage({ command: 'ownerDisconnected', owner: String(window!.webContents.id) });
 });
-window.on('close', event => { if (!permitClose) { event.preventDefault(); window?.webContents.send('inknote:runtime:closeRequested'); } });
 window.on('closed', () => { permitClose = true; capabilities.clear(); previewCapabilities.clear(); worker?.kill(); window = null; });
-app.on('second-instance', () => { window?.show(); window?.focus(); });
+desktopShell = createDesktopShell({ window, icon: nativeImage.createFromPath(trayIcon), enabled: !testMode,
+  captureActive: () => Boolean(captureWindows?.isActive()),
+  capture: async trigger => choosingLibrary ? error('CAPTURE_BUSY') : captureWindows!.begin(trigger),
+});
+app.on('second-instance', () => desktopShell?.showWindow());
+app.on('activate', () => desktopShell?.showWindow());
 app.on('window-all-closed', () => app.quit());
 await window.loadURL(uiUrl);
-if (!testMode) globalShortcut.register('Control+Alt+I', () => { if (!choosingLibrary) void captureWindows?.begin('shortcut'); });
-app.on('will-quit', () => globalShortcut.unregisterAll());
 }
 void boot().catch(async cause => {
   if (testMode) await writeFile(join(process.cwd(), '.cache/main-startup-error.txt'), String(cause?.stack ?? cause));

@@ -10,6 +10,12 @@ export interface FileBuffer {
 }
 export const changed = (file: FileBuffer) => file.record.targetNoteId ? file.revision !== file.savedRevision : Boolean(file.text.trim() || file.record.attachmentAssetIds.length);
 export const nameOf = (file: FileBuffer) => file.metadata.title;
+// Server metadata belongs to the submitted snapshot; later local edits retain
+// their attachment and decision state along with the current editor document.
+export function mergeDraftResponse(current: FileBuffer, response: DraftSnapshot, submittedRevision: number): DraftSnapshot {
+  return current.revision === submittedRevision ? response : { ...response,
+    attachmentAssetIds: current.record.attachmentAssetIds, decisions: current.record.decisions };
+}
 
 // One owner updates the synchronous command view and React snapshot together.
 // Editor history and derived Markdown data live for the lifetime of an open file.

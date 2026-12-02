@@ -7,11 +7,12 @@ const scenarios = [
   ['notes', {}], ['notes', { INKNOTE_IMAGE_PREVIEW: '1' }],
   ['notes', { INKNOTE_MATERIAL_CATALOG: '1' }], ['notes', { INKNOTE_SIDEBAR_LAYOUT: '1' }],
   ['notes', { INKNOTE_CROSS_FEATURE: '1' }], ['capture', {}], ['capture', { INKNOTE_CAPTURE_QUESTIONS: '1' }], ['generation', {}], ['generation', { INKNOTE_RESIZE_PROBE: '1' }],
+  ['generation', { INKNOTE_TEXT_ASSISTANT: '1' }],
 ];
 (async () => {
   for (const [name, flags] of scenarios) {
     const env = { ...process.env };
-    for (const key of ['INKNOTE_IMAGE_PREVIEW', 'INKNOTE_MATERIAL_CATALOG', 'INKNOTE_SIDEBAR_LAYOUT', 'INKNOTE_SIDEBAR_BASELINE', 'INKNOTE_CROSS_FEATURE', 'INKNOTE_CAPTURE_QUESTIONS', 'INKNOTE_RESIZE_PROBE']) delete env[key];
+    for (const key of ['INKNOTE_IMAGE_PREVIEW', 'INKNOTE_MATERIAL_CATALOG', 'INKNOTE_SIDEBAR_LAYOUT', 'INKNOTE_SIDEBAR_BASELINE', 'INKNOTE_CROSS_FEATURE', 'INKNOTE_CAPTURE_QUESTIONS', 'INKNOTE_RESIZE_PROBE', 'INKNOTE_TEXT_ASSISTANT']) delete env[key];
     const { stdout, stderr } = await run(process.execPath, [resolve(`scripts/browser-${name}-smoke.cjs`)], {
       env: { ...env, ...flags }, windowsHide: true, timeout: 60000,
     });

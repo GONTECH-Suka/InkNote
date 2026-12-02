@@ -6,26 +6,31 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { vi } from 'vitest';
+import sharp from 'sharp';
 import { openLibrary } from '../../src/service/library';
 import { createEditorPreferences } from '../../src/main/preferences';
 import type { Result } from '../../src/shared/contracts';
 import type { RuntimeState } from '../../src/shared/bridge';
+import type { DesktopBridge } from '../../src/shared/desktop';
 const value = <T,>(result: Result<T>): T => { if (!result.ok) throw Error(result.error.code); return result.value; };
 
-export async function workbenchPage() {
+export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workbench-'));
   const library = await openLibrary({ selectedRoot: folder }), api = library.connect('window');
   for (const title of ['First', 'Second']) {
+    const image = options.images ? value(await library.importCaptured({ importId: crypto.randomUUID(), bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: title === 'First' ? '#ff0000' : '#0000ff' } }).png().toBuffer() })) : undefined;
     const file = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: file.id }));
-    value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# ${title}`, attachmentAssetIds: [] } }));
+    value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# ${title}${image ? `\n\n![${title}](../assets/${image.asset.assetId}.png)` : ''}`, attachmentAssetIds: [] } }));
     value(await api.notes.save({ draftId: file.id, expectedEditSeq: 1 })); value(await api.drafts.close({ draftId: file.id, leaseId: editor.leaseId, action: 'retain' }));
   }
   let listener: (state: RuntimeState) => void = () => {};
   const copied: string[] = [];
-  window.inknote = { ...api, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
+  let quitRequest = () => {};
+  window.inknote = { ...api, desktop: options.desktop, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
     getState: async () => ({ state: 'ready', libraryEpoch: 'one' }), onStateChanged: callback => { listener = callback; return () => {}; },
-    onCloseRequested: () => () => {}, confirmClose: async () => {}, copyText: async text => { copied.push(text); },
-    chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); }, getAssetUrl: async () => { throw Error('unused'); },
+    onCloseRequested: callback => { quitRequest = callback; return () => {}; }, confirmClose: options.confirmClose ?? (async () => {}), copyText: async text => { copied.push(text); },
+    chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); },
+    getAssetUrl: async assetId => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId })).bytes).toString('base64')}` } }),
   } };
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); Range.prototype.getClientRects = () => [] as unknown as DOMRectList; Range.prototype.getBoundingClientRect = () => new DOMRect();
   vi.resetModules(); const { App } = await import('../../src/renderer/src/App');
@@ -37,6 +42,7 @@ export async function workbenchPage() {
   await act(async () => root.render(createElement(App)));
   await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => !b.disabled));
   return { host, api, copied, button, click, wait, editor,
+    async requestQuit() { await act(async () => quitRequest()); },
     async open(title: string) {
       await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => b.title === title && !b.disabled));
       await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].find(b => b.title === title)!.click());

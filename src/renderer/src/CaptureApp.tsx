@@ -3,6 +3,7 @@ import type { CaptureView } from '../../shared/capture';
 import type { MaterialSnapshot, Result } from '../../shared/contracts';
 import { imagePoint, pixelCrop, type Point, type RectPx } from '../../shared/image-geometry';
 import { MaterialEditor, type MaterialEditorHandle } from './MaterialEditor';
+import { ConfirmDialog } from './ConfirmDialog';
 
 function read<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(({ DISPLAY_CHANGED: '显示器已变化，请取消并重新截图。', EMPTY_SELECTION: '请框选一个非空区域。',
@@ -17,6 +18,7 @@ export function CaptureApp() {
   const [view, setView] = useState<CaptureView | null>(null); const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [material, setMaterial] = useState<MaterialSnapshot | null>(null); const [selection, setSelection] = useState<RectPx | null>(null);
   const [loaded, setLoaded] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const [closeConfirmation, setCloseConfirmation] = useState(false);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
   const [toolHeight, setToolHeight] = useState(140);
@@ -37,10 +39,16 @@ export function CaptureApp() {
     window.addEventListener('resize', resize);
     return () => { active = false; window.removeEventListener('resize', resize); };
   }, []);
-  async function cancel() {
+  async function cancel(discard = false) {
     if (busy || !view || !capture) return;
     setBusy(true); setError('');
-    try { await editor.current?.flush(); read(await capture.cancel({ captureSessionId: view.captureSessionId })); }
+    try {
+      if (!discard) {
+        try { await editor.current?.flush(); }
+        catch (cause) { setCloseConfirmation(true); throw cause; }
+      }
+      read(await capture.cancel({ captureSessionId: view.captureSessionId }));
+    }
     catch (cause) { setError((cause as Error).message); setBusy(false); }
   }
   const cancelRef = useRef(cancel); cancelRef.current = cancel;
@@ -107,6 +115,10 @@ export function CaptureApp() {
   const toolTop = below >= cropBottom + 4 ? below : crop && crop.top - toolHeight - 10 >= 8 ? crop.top - toolHeight - 10 :
     Math.max(8, viewport.height - toolHeight - 8);
   return <main className="capture-selection-root" data-phase={editing ? 'editing' : 'selecting'}>
+    {closeConfirmation && <ConfirmDialog title="标注尚未保存" confirmLabel="重试并关闭" alternativeLabel="放弃修改并关闭" cancelLabel="继续编辑" tone="primary" busy={busy} error={error}
+      onCancel={() => setCloseConfirmation(false)} onConfirm={() => void cancel()} onAlternative={() => void cancel(true)}>
+      <p><strong>放弃修改</strong>仅丢弃未保存的标注，已保存的截图和标注会保留。</p>
+    </ConfirmDialog>}
     <div className="capture-selection" aria-label="截图选区" onMouseDown={event => {
       if (editing || !loaded || busy || lockedSelection.current || event.button !== 0) return;
       startPoint.current = point(event); setSelection(null);

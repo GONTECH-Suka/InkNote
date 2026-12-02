@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { InkNoteBridge, RuntimeState } from '../shared/bridge';
 import type { Command } from '../shared/commands';
 import type { CaptureBridge, CaptureCompleted } from '../shared/capture';
+import type { DesktopState } from '../shared/desktop';
 
 let epoch: string | null = null;
 async function invoke(command: Command, payload: unknown) {
@@ -12,6 +13,16 @@ async function invoke(command: Command, payload: unknown) {
   return ipcRenderer.invoke('inknote:command', { epoch, command, payload });
 }
 const bridge: InkNoteBridge = {
+  desktop: {
+    showWindow: () => ipcRenderer.invoke('inknote:desktop:showWindow'),
+    getState: () => ipcRenderer.invoke('inknote:desktop:getState'),
+    retryScreenshotShortcut: () => ipcRenderer.invoke('inknote:desktop:retryScreenshotShortcut'),
+    onStateChanged(callback) {
+      const listener = (_event: unknown, state: DesktopState) => callback(state);
+      ipcRenderer.on('inknote:desktop:stateChanged', listener);
+      return () => ipcRenderer.removeListener('inknote:desktop:stateChanged', listener);
+    },
+  },
   model: {
     getConfiguration: () => ipcRenderer.invoke('inknote:model:getConfiguration'), configure: input => ipcRenderer.invoke('inknote:model:configure', input),
     test: input => invoke('generation.test', input), getTest: input => invoke('generation.get', input), cancelTest: input => invoke('generation.cancel', input),

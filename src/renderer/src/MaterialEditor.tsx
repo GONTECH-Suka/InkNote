@@ -89,6 +89,7 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
   const textItems = textEntries.map(entry => entry.item);
   const activeText = textItems.find(item => item.id === activeTextId) ?? textItems.at(-1);
   const details = <div className="annotation-text-composer">
+    {!captureLayout && !textItems.length && <h3 className="material-text-title">问题与批注</h3>}
     {textItems.length > 0 && <div className="annotation-text-header"><label>问题与批注<select aria-label="切换问题或批注" disabled={locked} value={activeText?.id ?? ''} onChange={event => { setActiveTextId(event.target.value); setTextHint(''); }}>
       {textEntries.map(({ item, label, scope }) => <option key={item.id} value={item.id}>{label} · {item.kind === 'question' ? '问题' : '批注'} · {scope}</option>)}
     </select></label><span>共 {textItems.length} 条</span></div>}
@@ -103,13 +104,14 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
       <button disabled={locked} onClick={() => addText('comment')}>添加整图批注</button></div>
   </div>;
   const feedback = error && <p className="form-error" role="alert">{error}<button disabled={readOnly} onClick={() => void flush().catch(cause => setError(cause.message))}>重试保存标注</button></p>;
+  const canvas = <AnnotationCanvas material={material} annotations={annotations} readOnly={locked} onChange={change} undo={undo} redo={redo} canUndo={history.canUndo()} canRedo={history.canRedo()} captureLayout={captureLayout} onToolChange={captureLayout ? () => setDetailsOpen(false) : undefined} />;
   return <section className={`material-editor${captureLayout ? ' capture-material-editor' : ''}`}>
     {!captureLayout && <div className="pane-label">图片与标注 · {status}</div>}
-    <AnnotationCanvas material={material} annotations={annotations} readOnly={locked} onChange={change} undo={undo} redo={redo} canUndo={history.canUndo()} canRedo={history.canRedo()} captureLayout={captureLayout} onToolChange={captureLayout ? () => setDetailsOpen(false) : undefined} />
+    {captureLayout ? canvas : <div className="material-detail-grid"><div className="material-visual">{canvas}{output}</div>{details}</div>}
     {captureLayout ? captureLayout.toolbar && createPortal(<>
       <div className="capture-detail-toggle"><span role="status">{status}</span><button aria-expanded={detailsOpen} disabled={locked} onClick={() => setDetailsOpen(!detailsOpen)}>文字说明{annotations.items.some(item => 'text' in item) ? `（${annotations.items.filter(item => 'text' in item).length}）` : ''}</button></div>
       {(annotations.crops.length > 0 || range !== 'full') && output}
       {detailsOpen && <div className="capture-details">{details}</div>}{feedback}
-    </>, captureLayout.toolbar) : <>{output}{details}{feedback}</>}
+    </>, captureLayout.toolbar) : feedback}
   </section>;
 });

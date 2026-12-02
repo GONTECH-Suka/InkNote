@@ -13,13 +13,13 @@ function label(node: RootContent): string {
   const text = (n: unknown): string => { const v = n as { value?: string; alt?: string; children?: unknown[] }; return v.value ?? v.alt ?? v.children?.map(text).join('') ?? ''; };
   return ({ table: '表格', code: '代码块', list: '列表' } as Record<string, string>)[node.type] ?? (text(node).slice(0, 70) || '内容');
 }
-function blocksIn(nodes: RootContent[]): ContentBlock[] {
+function blocksIn(nodes: RootContent[], source = false): ContentBlock[] {
   function blocks(nodes: RootContent[]): ContentBlock[] {
     const result: ContentBlock[] = [];
     for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i]; if (node.type === 'definition' || (node.type === 'heading' && node.depth === 1)) continue;
+      const node = nodes[i]; if (!source && (node.type === 'definition' || (node.type === 'heading' && node.depth === 1))) continue;
       let to = end(node), children: ContentBlock[] = [];
-      if (node.type === 'heading') {
+      if (node.type === 'heading' && node.depth !== 1) {
         let next = i + 1; while (next < nodes.length && !(nodes[next].type === 'heading' && (nodes[next] as { depth: number }).depth <= node.depth)) next++;
         children = blocks(nodes.slice(i + 1, next)); to = next > i + 1 ? end(nodes[next - 1]) : to; i = next - 1;
       } else if (node.type === 'list') children = node.children.map(item => ({ id: `${start(item)}:${end(item)}`, kind: 'listItem', label: label(item as RootContent), from: start(item), to: end(item), children: [] }));
@@ -30,6 +30,33 @@ function blocksIn(nodes: RootContent[]): ContentBlock[] {
   return blocks(nodes);
 }
 export function candidateBlocks(markdown: string): ContentBlock[] { return blocksIn((parser.parse(markdown) as Root).children); }
+/** Source selection keeps literal slices: no added headings, reference definitions or rewritten links. */
+export function sourceDocument(markdown: string) {
+  const blocks = blocksIn((parser.parse(markdown) as Root).children, true), all = flattenBlocks(blocks);
+  const images = imageOccurrences(markdown);
+  function selection(ids: string[]) {
+    const selected = new Set(ids), roots: ContentBlock[] = [];
+    // AST preorder visits parents before children and keeps disjoint ranges in source order.
+    for (const block of all) if (selected.has(block.id) && (!roots.length || block.to > roots.at(-1)!.to)) roots.push(block);
+    function covered(from: number, to: number) {
+      let low = 0, high = roots.length;
+      while (low < high) { const mid = (low + high) >>> 1; if (roots[mid].from <= from) low = mid + 1; else high = mid; }
+      return low > 0 && roots[low - 1].to >= to;
+    }
+    const complete = blocks.every(block => covered(block.from, block.to));
+    function requestSlice(from: number, to: number) {
+      let text = markdown.slice(from, to);
+      for (const image of images.filter(image => image.reference && image.from >= from && image.to <= to).reverse()) {
+        text = text.slice(0, image.from - from) + image.markdown + text.slice(image.to - from);
+      }
+      return text;
+    }
+    return { markdown: complete && blocks.length ? markdown : roots.map(block => markdown.slice(block.from, block.to)).join('\n\n'), complete,
+      requestMarkdown: complete && blocks.length ? requestSlice(0, markdown.length) : roots.map(block => requestSlice(block.from, block.to)).join('\n\n'),
+      assetIds: [...new Set(images.filter(image => covered(image.from, image.to)).map(image => image.assetId))] };
+  }
+  return { blocks, all, selection };
+}
 export function flattenBlocks(blocks: ContentBlock[]): ContentBlock[] { return blocks.flatMap(block => [block, ...flattenBlocks(block.children)]); }
 export function candidateDocument(markdown: string) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, Definition>();
@@ -74,11 +101,11 @@ export function replaceTitle(markdown: string, title: string): string {
 export function imageOccurrences(markdown: string) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, string>();
   visit(tree, 'definition', (node: Definition) => { definitions.set(node.identifier.toLowerCase(), node.url); });
-  const images: { from: number; to: number; markdown: string; assetId: string }[] = [];
+  const images: { from: number; to: number; markdown: string; assetId: string; reference: boolean }[] = [];
   visit(tree, node => {
     if (node.type !== 'image' && node.type !== 'imageReference') return;
     const url = node.type === 'image' ? node.url : definitions.get(node.identifier.toLowerCase()); const asset = url && localAssetPath(url);
-    if (asset) images.push({ from: start(node), to: end(node), markdown: `![${(node.alt || '图片').replace(/[[\]\\]/g, '')}](${url})`, assetId: asset.assetId });
+    if (asset) images.push({ from: start(node), to: end(node), markdown: `![${(node.alt || '图片').replace(/[[\]\\]/g, '')}](${url})`, assetId: asset.assetId, reference: node.type === 'imageReference' });
   });
   return images;
 }

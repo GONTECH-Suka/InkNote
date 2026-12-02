@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createModelTransport } from '../src/service/model/transport';
 
 test('structured adoption keeps tables whole, places content between paragraphs, independently adopts titles and moves images with undo', async () => {
-  const f = await generationFixture({ modelTransport: createModelTransport({ allowBrowser: true }), handle(_body, _req, res) { respond(res, JSON.stringify({ title: '完整笔记的建议标题', sourceMarkdown: '# AI 标题\n\n## 第一节\n\n解释段落。\n\n| 项目 | 数值 |\n| --- | --- |\n| 温度 | 25 |\n\n- 列表甲\n- 列表乙\n\n```ts\n# 代码中的井号\n```\n\n## 第二节\n\n另一段解释。', suggestedQuestions: [], analysisMarkdown: '', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })); } });
+  const f = await generationFixture({ modelTransport: createModelTransport({ allowBrowser: true }), handle(_body, _req, res) { respond(res, JSON.stringify({ title: '完整笔记的建议标题', sourceMarkdown: '# AI 标题\n\n## 第一节\n\n解释段落。\n\n| 项目 | 数值 |\n| --- | --- |\n| 温度 | 25 |\n\n- 列表甲\n- 列表乙\n\n```ts\n# 代码中的井号\n```\n\n## 第二节\n\n另一段解释。', suggestedQuestions: [], imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })); } });
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
   try {
     const p = value(await f.prepare()), j = value(await f.api.generation.start({ previewId: p.previewId })); await f.wait(j.jobId);
@@ -34,7 +34,7 @@ test('structured adoption keeps tables whole, places content between paragraphs,
     async function settle(check: () => boolean) { for (let i = 0; i < 250; i++) { await act(async () => { await delay(10); }); if (check()) return; } throw Error(`UI did not settle: ${host.textContent}`); }
     await act(async () => root.render(createElement(App))); await settle(() => Boolean(host.querySelector('.cm-content')));
     const editor = EditorView.findFromDOM(host.querySelector('.cm-content')!)!;
-    await click('AI 整理'); await settle(() => Boolean(host.querySelector('[aria-label="候选内容大纲"]')));
+    await click('AI 助手'); await settle(() => Boolean(host.querySelector('[aria-label="候选内容大纲"]')));
     expect(host.querySelector('[aria-label="选择内容：第一节"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="选择内容：表格"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="选择内容：代码块"]')).not.toBeNull();
@@ -46,6 +46,7 @@ test('structured adoption keeps tables whole, places content between paragraphs,
     expect(editor.state.doc.toString()).toBe('# 原始记录\n\n| 项目 | 数值 |\n| --- | --- |\n| 温度 | 25 |\n\n我的问题');
     await click('撤销编排'); expect(host.querySelector('.adopted-mark')).toBeNull();
     await click('重做编排'); expect(host.querySelector('.adopted-mark')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLInputElement>('[aria-label="选择内容：表格"]')!.click());
     await click('选择插入位置'); expect(host.textContent).toContain('是否再次插入'); await click('取消重复插入');
     await click('采用标题'); await settle(() => editor.state.doc.toString().startsWith('# 完整笔记的建议标题'));
     await click('撤销编排'); expect(editor.state.doc.toString()).toMatch(/^# 原始记录/);
@@ -59,12 +60,13 @@ test('structured adoption keeps tables whole, places content between paragraphs,
     await click('编辑源码'); await act(async () => editor.dispatch({ changes: { from: editor.state.doc.length, insert: '\n\n手工补充' } }));
     await click('笔记预览'); expect(host.querySelector('[aria-label="插入预览"]')).toBeNull();
     expect(host.textContent).toContain('正文已变化，请重新选择插入位置');
+    expect(host.querySelector<HTMLInputElement>('[aria-label="选择内容：表格"]')!.checked).toBe(true);
     await click('设置');
     await settle(() => Boolean(host.querySelector('[aria-label="保存方式"]')));
     await act(async () => { const select = host.querySelector<HTMLSelectElement>('[aria-label="保存方式"]')!; select.value = 'auto'; select.dispatchEvent(new Event('change', { bubbles: true })); });
     await settle(() => host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
     await click('完成');
-    expect(host.querySelector('[aria-label="AI 整理"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="AI 助手"]')).not.toBeNull();
     expect(value(await f.api.generation.getCandidate({ jobId: j.jobId })).appliedBlockIds).toContain('title');
     expect(f.requests).toHaveLength(1);
   } finally { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); await f.close(); }

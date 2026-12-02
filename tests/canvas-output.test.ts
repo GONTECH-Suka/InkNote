@@ -1,6 +1,7 @@
 import { createCanvas, Image, loadImage } from '@napi-rs/canvas';
 import Konva from 'konva';
 import sharp from 'sharp';
+import { sourceDocument } from '../src/shared/composition';
 import { expect, test } from 'vitest';
 import { renderOutputCanvas } from '../src/renderer/src/images/scene';
 import type { OutputTicket } from '../src/shared/images';
@@ -98,7 +99,7 @@ test('multimodal generation sends the marked image with numbered questions and r
     const asset = value(await fixture.api.images.completeOutput({ ticketId: output.ticket.ticketId, bytes: Buffer.from(canvas.toDataURL('image/png').split(',')[1], 'base64') }));
     const seed = value(await fixture.api.materials.prepareDraft({ orderedMaterialIds: [fixture.image.materialId], expectedEditSeqs: [1], selectedAssetIds: [asset.assetId], trackUsageOnly: true }));
     const note = value(await fixture.api.drafts.open({ intent: 'create', seedId: seed.seedId })); value(await fixture.api.drafts.acquireEditor({ draftId: note.id }));
-    const preview = value(await fixture.api.generation.prepare({ draftId: note.id, expectedDraftSeq: 0, configRevision: fixture.revision, taskText: '', analysisEnabled: false }));
+    const preview = value(await fixture.api.generation.prepare({ draftId: note.id, expectedDraftSeq: 0, configRevision: fixture.revision, selectedBlockIds: sourceDocument(note.bodyMarkdown).blocks.map(block => block.id), assetIds: [asset.assetId], taskText: '' }));
     const job = value(await fixture.api.generation.start({ previewId: preview.previewId })); expect((await fixture.wait(job.jobId)).state).toBe('completed');
     const request = JSON.parse(fixture.requests[0]), rules = request.messages[0].content as string;
     for (const mark of ['圈画','高亮','箭头','勾号','叉号','Q1','C1']) expect(rules).toContain(mark);

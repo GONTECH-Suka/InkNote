@@ -1,15 +1,45 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { documentBlocks, imageOccurrences } from '../../shared/composition';
 import { markdownImages } from '../../shared/markdown';
 import { MarkdownContent } from './MarkdownContent';
 import { SafeImage } from './SafeImage';
 import { Icon, IconButton } from './Icon';
 export interface Placement { markdown: string; snapshot: string; jobId?: string; blockIds?: string[]; move?: { from: number; to: number }; moves?: { from: number; to: number }[] }
-export function CompositionPreview({ markdown, attachmentIds, placement, offset, disabled, onPick, onPlace, onConfirm, onCancel }: {
-  markdown: string; attachmentIds: string[]; placement: Placement | null; offset: number | null; disabled: boolean;
+function selectedImage(placement: Placement | null, input: Placement) { return Boolean(placement && !placement.jobId && placement.snapshot === input.snapshot && placement.markdown === input.markdown && placement.move?.from === input.move?.from && placement.move?.to === input.move?.to); }
+export function ImagePlacementMenu({ markdown, attachmentIds, placement, disabled, onPlace, onCancel }: {
+  markdown: string; attachmentIds: string[]; placement: Placement | null; disabled: boolean;
+  onPlace(input: Placement): void; onCancel(): void;
+}) {
+  const picker = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  const { occurrences, attachments } = useMemo(() => {
+    const used = new Set(markdownImages(markdown).map(image => image.assetId));
+    return { occurrences: imageOccurrences(markdown), attachments: [...new Set(attachmentIds)].filter(id => !used.has(id)) };
+  }, [markdown, attachmentIds]);
+  useEffect(() => {
+    const dismiss = (event: MouseEvent) => { if (picker.current && !picker.current.contains(event.target as Node)) picker.current.open = false; };
+    document.addEventListener('mousedown', dismiss);
+    return () => document.removeEventListener('mousedown', dismiss);
+  }, []);
+  function place(input: Placement) { if (selectedImage(placement, input)) onCancel(); else onPlace(input); }
+  return (occurrences.length > 0 || attachments.length > 0) && <details ref={picker} className="composition-images" aria-label="图片位置" onToggle={event => setOpen(event.currentTarget.open)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false; }} onKeyDown={event => {
+    if (event.key === 'Escape' && picker.current?.open) { event.preventDefault(); event.stopPropagation(); picker.current.open = false; picker.current.querySelector('summary')?.focus(); }
+  }}><summary><Icon name="image" />图片</summary><div className="composition-image-list">
+    {occurrences.map((image, index) => {
+      const input = { markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } }, active = selectedImage(placement, input);
+      return <div key={`${image.assetId}:${image.from}`}>{open && <SafeImage source={`../assets/${image.assetId}.png`} alt={`正文图片 ${index + 1}`} />}<button aria-pressed={active} aria-label={`${active ? '取消移动' : '从列表移动'}图片 ${index + 1}`} disabled={disabled} onClick={() => place(input)}>{active ? '取消移动' : '移动图片'} {index + 1}</button></div>;
+    })}
+    {attachments.map((id, index) => {
+      const input = { markdown: `![图片](../assets/${id}.png)`, snapshot: markdown }, active = selectedImage(placement, input);
+      return <div key={id}>{open && <SafeImage source={`../assets/${id}.png`} alt={`待放置图片 ${index + 1}`} />}<button aria-pressed={active} disabled={disabled} onClick={() => place(input)}>{active ? '取消插入' : '插入'}图片 {index + 1}</button></div>;
+    })}
+  </div></details>;
+}
+export function CompositionPreview({ markdown, placement, offset, disabled, onPick, onPlace, onConfirm, onCancel }: {
+  markdown: string; placement: Placement | null; offset: number | null; disabled: boolean;
   onPick(offset: number): void; onPlace(input: Placement): void; onConfirm(): void; onCancel(): void;
 }) {
-  const { blocks, occurrences, used } = useMemo(() => {
+  const { blocks, occurrences } = useMemo(() => {
     const occurrences = imageOccurrences(markdown), keys = new Map<string, number>();
     const blocks = documentBlocks(markdown).map((block, index) => {
       const images = occurrences.filter(image => image.from >= block.from && image.to <= block.to);
@@ -17,21 +47,19 @@ export function CompositionPreview({ markdown, attachmentIds, placement, offset,
       const count = keys.get(key) ?? 0; keys.set(key, count + 1);
       return { ...block, images, key: `${key}:${count}` };
     });
-    return { blocks, occurrences, used: new Set(markdownImages(markdown).map(image => image.assetId)) };
+    return { blocks, occurrences };
   }, [markdown]);
-  const attachments = attachmentIds.filter(id => !used.has(id));
+  function place(input: Placement) { if (selectedImage(placement, input)) onCancel(); else onPlace(input); }
   function gap(position: number, index: number) { return placement && <div className={`insertion-gap${offset === position ? ' chosen' : ''}`}>
     {offset === position ? <section className="placement-preview" aria-label="插入预览"><span>将放在这里</span><MarkdownContent markdown={placement.markdown} /><div className="actions"><button className="primary" disabled={disabled} onClick={onConfirm}>确认插入</button>{!placement.jobId && <button onClick={onCancel}>取消插入</button>}</div></section> :
       <button className="insertion-target" disabled={disabled} aria-label={`插入位置 ${index + 1}`} onClick={() => onPick(position)}>＋ 插入到这里</button>}
   </div>; }
   return <div className="composition-preview">
-    {placement && !placement.jobId && <div className="placement-hint" role="status">在段落之间选择位置，预览后确认。<button onClick={onCancel}>取消选择位置</button></div>}
-    <article aria-label="笔记编排预览">{blocks.map((block, index) => <Fragment key={block.key}>
-      {gap(block.from, index)}<section className="composition-block"><MarkdownContent markdown={block.markdown} />{block.images.map((image, imageIndex) => <IconButton key={image.from} icon="move" className="image-move-handle" style={{ right: 8 + imageIndex * 36 }} label={`移动图片 ${occurrences.indexOf(image) + 1}`} disabled={disabled} onClick={() => onPlace({ markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } })} />)}</section>
-    </Fragment>)}{gap(markdown.length, blocks.length)}</article>
-    {(occurrences.length > 0 || attachments.length > 0) && <details className="composition-images" aria-label="图片位置"><summary><Icon name="image" />图片<span>{occurrences.length + attachments.length}</span></summary><div className="composition-image-list">
-      {occurrences.map((image, index) => <div key={`${image.assetId}:${image.from}`}><SafeImage source={`../assets/${image.assetId}.png`} alt={`正文图片 ${index + 1}`} /><button disabled={disabled} onClick={() => onPlace({ markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } })}>从列表移动图片 {index + 1}</button></div>)}
-      {attachments.map((id, index) => <div key={id}><SafeImage source={`../assets/${id}.png`} alt={`待放置图片 ${index + 1}`} /><button disabled={disabled} onClick={() => onPlace({ markdown: `![图片](../assets/${id}.png)`, snapshot: markdown })}>插入图片 {index + 1}</button></div>)}
-    </div></details>}
-  </div>;
+      <article aria-label="笔记编排预览">{blocks.map((block, index) => <Fragment key={block.key}>
+        {gap(block.from, index)}<section className="composition-block"><MarkdownContent markdown={block.markdown} />{block.images.map((image, imageIndex) => {
+          const input = { markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } }, active = selectedImage(placement, input);
+          return <IconButton key={image.from} icon={active ? 'close' : 'move'} aria-pressed={active} className="image-move-handle" style={{ right: 8 + imageIndex * 36 }} label={`${active ? '取消移动' : '移动'}图片 ${occurrences.indexOf(image) + 1}`} disabled={disabled} onClick={() => place(input)} />;
+        })}</section>
+      </Fragment>)}{gap(markdown.length, blocks.length)}</article>
+    </div>;
 }

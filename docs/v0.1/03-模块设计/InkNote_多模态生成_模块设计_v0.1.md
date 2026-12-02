@@ -1,6 +1,6 @@
 # InkNote 多模态生成模块设计 v0.1
 
-> 当前进度（2026-11-30）：已实现并通过本地服务/页面自动验证，现行输入与接口见第 9 节；真实服务与原生凭据仍待人工验收。下文较早状态描述保留设计历史。
+> 当前契约（2026-12-02）：按[选块发送](InkNote_选块发送_模块设计_v0.1.md)默认不选资料，服务提取同版本原文、只读确认；局部结果禁用全文替换和改名。第 9～10 节同步现行输入，其余早期流程按此修订。真实服务与原生凭据仍待人工验收。
 
 
 编号 M04。依据：系统设计第 9、11、12 节；PRD AI-01～11、PRIV-01、AC-08～15/21/23。公共契约见[模块总览](InkNote_模块总览与公共契约_v0.1.md)。状态：2026-11-29 完成 MR-03/06 文档修订；真实服务、G2 与 MOD-R03/06 尚未运行验证。
@@ -14,35 +14,29 @@
 ## 2. Interface 与输入
 
 ```ts
-generation.prepare({ draftId?: string, expectedDraftSeq?: number,
-  intent: Intent, targetNoteId?: string,
-  items: { materialId: string; expectedEditSeq: number;
-    outputAssetId: string; cropId?: string;
-    approvedQuestions: { annotationId?: string; text: string }[];
-    approvedComments: { annotationId?: string; text: string }[] }[],
-  approvedSourceFields: object[], taskText: string,
-  analysisEnabled: boolean, configRevision: string })
-  -> Result<PreviewSnapshot>;
-generation.start({ previewId: string })
-  -> Result<{ jobId: string; draftId: string }>;
-generation.cancel({ jobId: string }) -> Result<{ state: string }>;
-generation.get({ jobId: string }) -> Result<JobView>;
-generation.retryPersist({ jobId: string }) -> Result<JobView>;
+generation.prepare({ draftId: string, expectedDraftSeq: number,
+  configRevision: string, selectedBlockIds?: string[], assetIds?: string[],
+  purpose?: 'screenshot' | 'answer' | 'writing' | 'polish', taskText: string })
+  -> Result<GenerationPreview>; // 原文、图片、请求字节量、scope: full/partial/empty
+generation.start({ previewId: string }) -> Result<{ jobId: string; draftId: string }>;
+generation.cancel({ jobId: string }) -> Result<GenerationJob>;
+generation.get({ jobId: string }) -> Result<GenerationJob>;
+generation.retryPersist({ jobId: string }) -> Result<GenerationJob>;
 ```
 
-items 的顺序即实际发送图顺序，imageId 由服务分配，同一 materialId 多裁切有不同 imageId。outputAssetId 必须属于该素材及所确认 editSeq/输出规格；服务从 M03/M02 核验，不能由 renderer 借 ID 读取其他库内容。用户文字是可编辑的批准内容，未列出的用户记录不自动补发。 绑定 annotationId 的问题/批注由服务从冻结标注推导该发送图的局部区域和编号，不能只发无对应关系的字符串数组；裁切外区域须明确移除或作为全图背景。自由新增文字可无 annotationId，按该图整体说明发送。局部区域仅为用户标注的必要坐标，不生成 OCR 框。
+selectedBlockIds 是同版本 Markdown AST 的源范围 ID；服务重新解析并校验，不允许自由偏移或任意替换文字。选择按源顺序去重，完整提取章节、段落、列表项或整块表格/代码。assetIds 必须属于当前文件，图片编号保留原清单编号；排除前图不重编号后图。不回读原素材补发问题、批注、来源或引用定义。选择及确认时原文只读。
 
-PreviewSnapshot 包含 previewId、draftId、生成上下文、配置版本及脱敏目标、到期时间、逐图 imageId/实际尺寸/只读预览句柄、批准文字和应用规则说明。服务私有 manifest 另持有真实冻结字节位置、内容摘要、源 material 序号、本地草稿所需原始用户记录和 promptVersion；Token 不在 manifest/预览/数据库中。
+PreviewSnapshot 包含 previewId、draftId、生成上下文、配置版本及脱敏目标、到期时间、逐图 imageId/实际尺寸/只读预览句柄、只读原文、发送范围和应用规则说明。服务私有 manifest 另持有真实冻结字节位置、内容摘要、源 material 序号、本地草稿所需原始用户记录和 promptVersion；Token 不在 manifest/预览/数据库中。
 
-预览批准的是用户内容与目标配置；系统固定整理规则单独可见，不含其他用户资料。没有图片的任务使用离线手工记录；首版多模态整理至少一张实际图片，不转成隐式纯文本请求。
+预览批准用户内容、用途与目标配置；内置系统规则和输出模板原文不在界面展示。截图解读至少一张实际图片，其余用途可明确发送纯文字请求；本节旧 Interface 的现行补充见第 10 节。
 
 ## 3. prepare：不可变输入与限额
 
-1. 解析或建立 M05 的本地 seed 草稿，取得真实 draftId 与 `{contextEpoch, intent, targetNoteId, sourceDraftSeq}`；有 draftId 时意图/目标从服务稿件核对，不信任自由参数。校验无保存锁/未处理候选/待暂存结果、目标可用、配置 revision 当前。读取所选素材与输出，缺图须明确排除或取消。prepare 不发送请求；取消预览后已建立的本地草稿仍可继续，后续 prepare 复用该 draftId，不重复建稿。
-2. 冻结本次用户原始问题/批注及采用决定所需素材序号，另存实际批准发送的文字。两者区分本地记录与发送内容，移除的文字绝不能通过 prompt 组装又被取回。
+1. 核验已打开 M05 文件的 draftId、编辑授权、expectedDraftSeq、保存锁和配置 revision；上下文与意图从服务记录取得。当前笔记先完成本地暂存，再取得结构选择快照，prepare 本身不创建文件会话或发送请求。
+2. 从同版本原文提取 selectedBlockIds，默认空；冻结实际片段并验证用途、任务文字、所选图片与长度，不接受自由编辑的发送 Markdown。仅正文与全部关联图片均覆盖时判为 full，原始空白且无图判为 empty，其余 partial。原问题/批注若未选中，不经其他字段追加。
 3. 按图读取/解码验证，复制选定正式图片或确认缩放结果到 preview 私有目录。此后预览和请求均使用该副本，不再按素材最新状态重新生成。文件不能经普通 assets 地址随意访问，M09 只给绑定预览的窗口只读句柄。
 4. 对实际图数、文件/解码尺寸和完整请求序列化后的 UTF-8 字节计量。初值 10 图、20MB/原文件、32MP/图、32MB/请求，与所支持服务更小上限取小值；多裁切分别计数，Base64 和全部文本计入预算。
-5. 全部成功才返回 previewId。初始有效期 30 分钟，关闭预览、改批准文字/图/分析开关或改配置使旧 previewId 失效；到期不自动准备或发送。源素材后续编辑不修改冻结预览，可提示预览使用旧内容，用户自行决定是否重新准备。
+5. 全部成功才返回 previewId。初始有效期 30 分钟，关闭预览、修改选块/图片/任务要求/用途或模型配置使旧 previewId 失效；到期不自动准备或发送。源素材后续编辑不修改冻结预览，可提示预览使用旧内容，用户自行决定是否重新准备。
 
 发送前再次校验临时副本完整性与同一配置 revision；副本损坏/过期不从当前素材悄悄重造。需要缩放/裁切/删图时重新 prepare 并重新确认。准备过程不联网、不解密 Token，不创建模型请求；取消预览仅释放无人引用的临时副本。到期限制尚未启动的预览，已启动任务持有独立引用直到候选持久化或任务终结；不能由预览 TTL 清理正在使用的文件。
 
@@ -78,13 +72,12 @@ SDK 非流式、maxRetries=0，超时初值 120 秒；禁自动修复/重发，3
 type ModelResult = {
   title: string;
   sourceMarkdown: string;
-  analysisMarkdown: string;
   imageReports: { imageId: string;
     state: 'readable' | 'uncertain' | 'unreadable'; warning: string }[];
 };
 ```
 
-用 Zod 限定形状、字段长度/数组数量并检查 imageId 已存在；不要求第三方必须支持特定强制 JSON 参数。允许去掉单层 Markdown JSON 围栏再解析，不做无穷猜测修复。重复/未知/缺少 imageReports、空输出、截断均给出 partial/invalid 提示；readable 只表示模型自报，不证明完整理解。关闭分析时丢弃并警告意外 analysisMarkdown，不混入来源摘要。
+用 Zod 限定形状、字段长度/数组数量并检查 imageId 已存在；不要求第三方必须支持特定强制 JSON 参数。允许去掉单层 Markdown JSON 围栏再解析，不做无穷猜测修复。重复/未知/缺少 imageReports、空输出、截断均给出 partial/invalid 提示；readable 只表示模型自报，不证明完整理解。响应仅要求 title、sourceMarkdown 与 imageReports；旧模型额外返回的独立分析字段按未知字段忽略，不拼接到正文，也不新增相关警告。
 
 开发者模板不授予模型文件/网络能力。来源和图片引用由应用拼接，模型 Markdown 中的路径/HTML/链接仍经 M09 禁用策略，不能直接登记 assets。
 
@@ -135,8 +128,26 @@ MODEL_AUTH_FAILED、MODEL_RATE_LIMITED、MODEL_ENDPOINT_INVALID、MODEL_TIMEOUT�
 GEN-T01～07 用受控测试传输和真实本地库，GEN-T08 为用户主动配置后的真实服务测试。PRD 内容质量固定样例另做人工核对，不以 Schema 通过代替内容验收。
 ## 9. 当前实现与已确认输入修订（2026-11-30）
 
-本节替代旧逐项问题输入，按用户确认提交：截图笔记的批准 Markdown、开发者内置输出模板、对应图片。当前 generation.prepare 接收 draftId、expectedDraftSeq、configRevision、approvedMarkdown、可选 assetIds、taskText、analysisEnabled；返回冻结图片编号/尺寸、实际 Markdown/模板、目的地、字节量、过期时间。只准当前文件图片，不回读原标注补发删去的文字；用户通过标注成品/文字表达局部意图，不增加 OCR 元数据。
+本节替代旧逐项问题输入，按用户确认提交：截图笔记的批准 Markdown、开发者内置输出模板、对应图片。当前 generation.prepare 接收 draftId、expectedDraftSeq、configRevision、selectedBlockIds、assetIds、purpose、taskText；选择缺省为空，服务从原文提取，取消任意编辑的 approvedMarkdown 字段；返回冻结图片编号/尺寸、实际 Markdown/模板、目的地、字节量、过期时间。只准当前文件图片，不回读原标注补发删去的文字；用户通过标注成品/文字表达局部意图，不增加 OCR 元数据。
 
 公共命令为 prepare/discardPreview/start/get/latest/cancel/retryPersist/getCandidate/markApplied/resolveCandidate，generation.test 为 M08 共用槽位入口。Token 经受控 main/utility RPC 获取，不通过这些命令返回。候选按 Markdown 结构分次插入当前文件，标题独立采用、图片引用可移动，所有变化进入统一编辑器撤销与保存链路。schema 7 保留候选采用标记、资源引用及清理索引，重启中断未完成任务而不重发。详见[笔记编排模块设计](InkNote_笔记编排_模块设计_v0.1.md)。
 
 实现及测试证据见[实施记录](../06-实施/InkNote_模型接入实施_2026-11-30.md)。真实服务 GEN-T08、内容质量与原生加密仍待验收，不宣称全部关卡完成。
+
+## 10. AI 助手用途扩展（2026-12-01）
+
+本节与 PRD 10.5/10.6、[选块发送](InkNote_选块发送_模块设计_v0.1.md)共同作为当前准则。prepare 增加 purpose（screenshot/answer/writing/polish），assetIds 允许 0～10 张；省略用途时按实际图数确定默认值以兼容旧调用。共享的用途定义仅含名称、场景、输入约束和占位示例；四套系统规则与 Markdown 模板留在 service。
+
+service 同时验证用途、文字要求、正文与图数，不能只靠按钮禁用。prepare 冻结 purpose、rules、template、promptVersion 与批准输入；transport 从该快照构造 system/user 消息，禁止发送时重新取全局默认规则。模板变化需新预览，不修改既有运行任务。无图时发送纯文字 content，imageReports 应为空数组，不生成空“相关图片”。存在图片时沿用授权、冻结、逐图报告及引用保护。
+
+UI 在选择阶段先读取当前正文和可用图片，默认不选；按用户选择校验后显式准备只读预览；空白写作先展示要求输入，不能以缺图失败阻止打开。用途/要求修改使旧预览失效，已选用途不因普通输入跳换。只显示用途及使用场景，不提供查看原始提示词或输出模板的入口。所有用途沿用候选编排与保存流程。
+
+候选 JSON 可附带用途与提示词版本，重启后仍能识别原用途；旧候选缺少该信息仍可正常读取/插入/追加；缺少发送覆盖范围时禁用标题采用与全文替换。无须为聊天历史或模板编辑器增加存储。
+
+### 独立分析功能移除（2026-12-01）
+
+移除独立分析开关及其输入、预览和传输字段，输出协议不再要求独立分析字段，也不自动拼接“延伸分析（AI）”章节。补充分析通过 taskText 请求，正常写入 sourceMarkdown。旧候选与已保存笔记按普通 Markdown 保留，不迁移或删除历史内容。
+
+## 11. 结构选块与发送范围（2026-12-02）
+
+现行 prepare 命令及提取、图片联动、原文锁定、只读确认、覆盖范围和限额见[选块发送模块设计](InkNote_选块发送_模块设计_v0.1.md)。第 2～3 节的逐项输入与“可编辑批准文字”属旧方案，由 selectedBlockIds/assetIds 取代；不恢复被排除的原始问题、批注或引用定义。每种提示词明确只返回本次任务内容，润色只完整重写所选片段；提示词版本推进为 screenshot 8、answer/writing/polish 4。

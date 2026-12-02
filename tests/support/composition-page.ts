@@ -11,7 +11,7 @@ import type { ServerResponse } from 'node:http';
 
 export async function compositionPage(sourceMarkdown: string, options: { handle?(response: ServerResponse, reply: () => void): void; extraAttachment?: boolean } = {}) {
   const f = await generationFixture({ modelTransport: createModelTransport({ allowBrowser: true }), handle(_body, _req, res) {
-    const reply = () => respond(res, JSON.stringify({ title: '建议标题', sourceMarkdown, suggestedQuestions: [], analysisMarkdown: '', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] }));
+    const reply = () => respond(res, JSON.stringify({ title: '建议标题', sourceMarkdown, suggestedQuestions: [], imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] }));
     if (options.handle) options.handle(res, reply); else reply();
   } });
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
@@ -45,7 +45,7 @@ export async function compositionPage(sourceMarkdown: string, options: { handle?
   };
   await act(async () => root.render(createElement(App))); await settle(() => Boolean(host.querySelector('.cm-content')));
   const editor = EditorView.findFromDOM(host.querySelector('.cm-content')!)!;
-  await click('AI 整理'); await settle(() => Boolean(host.querySelector('[aria-label="候选内容大纲"]')));
+  await click('AI 助手'); await settle(() => Boolean(host.querySelector('[aria-label="候选内容大纲"]')));
   return { f, host, editor, job, button, click, settle, extraAssetId,
     async select(label: string) { const input = Array.from(host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')).find(node => node.getAttribute('aria-label') === `选择内容：${label}`); if (!input) throw Error(`Missing block: ${label}`); await act(async () => input.click()); },
     async close() { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); await f.close(); },

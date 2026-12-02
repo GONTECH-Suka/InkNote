@@ -8,19 +8,21 @@ import type { LibraryFiles } from '../storage/files';
 import { hash } from '../storage/files';
 import type { createImages } from '../images';
 import { createModelTransport, modelPayload, type ApprovedModelRequest } from './transport';
-import { MODEL_RULES, NOTE_TEMPLATE, PROMPT_VERSION } from './prompts';
-import { candidateBlocks, flattenBlocks, insertMarkdown } from '../../shared/composition';
+import { purposePrompt } from './prompts';
+import { defaultGenerationPurpose, generationInputError, generationPurposeSchema } from '../../shared/assistant';
+import { candidateBlocks, flattenBlocks, insertMarkdown, sourceDocument } from '../../shared/composition';
 import { markdownImages, markdownTitle } from '../../shared/markdown';
 
 interface JobRow { id: string; preview_id: string; owner: string; draft_id: string | null; context_epoch: number; source_draft_seq: number; state: GenerationState; candidate_id: string; candidate_ref: string | null; error_code: string | null; test_kind: 'text' | 'vision' | null; test_result: 'success' | 'needsReview' | 'failed' | null }
-interface Preview { view: GenerationPreview; owner: string; contextEpoch: number; sourceDraftSeq: number; refs: { imageId: string; ref: string; hash: string }[] }
-const outputSchema = z.object({ title: z.string().min(1).max(300), sourceMarkdown: z.string().min(1).max(100000), analysisMarkdown: z.string().max(50000),
+interface Preview { view: GenerationPreview; owner: string; contextEpoch: number; sourceDraftSeq: number; assetIds: string[]; requestMarkdown: string; refs: { imageId: string; ref: string; hash: string }[] }
+const outputSchema = z.object({ title: z.string().min(1).max(300), sourceMarkdown: z.string().min(1).max(100000),
   imageReports: z.array(z.object({ imageId: z.string().max(100), state: z.enum(['readable', 'uncertain', 'unreadable']), warning: z.string().max(3000) })).max(20) });
 const stripImages = (body: string) => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '[模型图片引用已省略]').replace(/\.\.\/assets\/[a-f0-9-]+\.(?:png|jpg)/gi, '[模型图片路径已省略]');
 export function createGeneration(options: { db: Database.Database; files: LibraryFiles; images: ReturnType<typeof createImages>; getDraft(id: string): DraftSnapshot; assertOwner(owner: string, draftId: string): void; runtime?: ModelRuntime; transport?: ReturnType<typeof createModelTransport> }) {
   const { db, files, images, runtime } = options, transport = options.transport ?? createModelTransport();
   const previews = new Map<string, Preview>(), controllers = new Map<string, AbortController>(), pending = new Map<string, GenerationCandidate>(), persisting = new Map<string, Promise<void>>(), pendingFailures = new Set<string>();
   const preparing = new Set<string>();
+  const writingResults = new Set<string>();
   let slot: string | null = null, closed = false;
   db.prepare("UPDATE generation_jobs SET state='interrupted',error_code='GENERATION_INTERRUPTED' WHERE state IN ('queued','running','persistencePending')").run();
   const row = (jobId: string) => { const value = db.prepare('SELECT * FROM generation_jobs WHERE id=?').get(jobId) as JobRow | undefined; if (!value) throw new ModelError('JOB_NOT_FOUND'); return value; };
@@ -28,7 +30,10 @@ export function createGeneration(options: { db: Database.Database; files: Librar
   async function cleanupResults() {
     for (const { relative_path: ref } of db.prepare('SELECT relative_path FROM generation_result_cleanup').all() as { relative_path: string }[]) {
       if (!/^\.staging\/generation-results\/[a-f0-9-]{36}\.json$/.test(ref)) continue;
-      try { await files.cleanStage(ref); if (closed) return; db.prepare('DELETE FROM generation_result_cleanup WHERE relative_path=?').run(ref); } catch { /* Retry indexed cleanup on restart. */ }
+      if (writingResults.has(ref) || pending.has(ref.slice('.staging/generation-results/'.length, -5))) continue;
+      if (db.prepare('SELECT 1 FROM generation_jobs WHERE candidate_ref=?').get(ref)) { db.prepare('DELETE FROM generation_result_cleanup WHERE relative_path=?').run(ref); continue; }
+      try { await files.cleanStage(ref); if (closed) return; db.prepare('DELETE FROM generation_result_cleanup WHERE relative_path=?').run(ref); }
+      catch (cause) { if (!closed && (cause as NodeJS.ErrnoException).code === 'ENOENT') db.prepare('DELETE FROM generation_result_cleanup WHERE relative_path=?').run(ref); }
     }
   }
   async function cleanupPreview(previewId: string) {
@@ -50,7 +55,9 @@ export function createGeneration(options: { db: Database.Database; files: Librar
   async function request(preview: Preview): Promise<ApprovedModelRequest> {
     const sent = [];
     for (const [index, ref] of preview.refs.entries()) { const bytes = await files.read(ref.ref); if (!bytes || hash(bytes) !== ref.hash) throw new ModelError('PREVIEW_CORRUPTED'); const asset = preview.view.images[index].asset; sent.push({ imageId: ref.imageId, width: asset.width, height: asset.height, dataURL: `data:${asset.mime};base64,${bytes.toString('base64')}` }); }
-    return { markdown: preview.view.markdown, template: preview.view.template, analysisEnabled: preview.view.analysisEnabled, taskText: preview.view.taskText, images: sent };
+    let markdown = preview.requestMarkdown;
+    for (const [index, id] of preview.assetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), preview.view.images.some(image => image.asset.assetId === id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
+    return { markdown, template: preview.view.template, rules: preview.view.rules, taskText: preview.view.taskText, images: sent };
   }
   function candidate(job: JobRow, preview: Preview, raw: { text: string; finishReason: string | null }): GenerationCandidate {
     let body: string, quality: GenerationCandidate['quality'] = 'valid'; const warnings: string[] = [];
@@ -61,34 +68,39 @@ export function createGeneration(options: { db: Database.Database; files: Librar
       const ids = preview.view.images.map(image => image.imageId);
       if (data.imageReports.length !== ids.length || new Set(data.imageReports.map(report => report.imageId)).size !== ids.length || data.imageReports.some(report => !ids.includes(report.imageId))) { quality = 'partial'; warnings.push('IMAGE_REPORTS_INCOMPLETE'); }
       for (const report of data.imageReports) if (report.state !== 'readable' || report.warning) { quality = 'partial'; warnings.push(`${report.imageId}: ${report.warning || report.state}`); }
-      if (preview.view.analysisEnabled && data.analysisMarkdown) body += `\n\n## 延伸分析（AI）\n\n${stripImages(data.analysisMarkdown)}`;
-      else if (data.analysisMarkdown) warnings.push('UNREQUESTED_ANALYSIS_REMOVED');
     } else body = `# 待核对的模型返回\n\n${stripImages(raw.text)}`;
     if (raw.finishReason !== 'stop') { if (quality !== 'invalid') quality = 'partial'; warnings.push('MODEL_OUTPUT_INCOMPLETE'); }
     const pictures = `## 相关图片\n\n${preview.view.images.map(image => `![${image.imageId}](../assets/${image.asset.assetId}.${image.asset.mime === 'image/png' ? 'png' : 'jpg'})`).join('\n\n')}`;
-    body = insertMarkdown(body, candidateBlocks(body)[0]?.from ?? body.length, pictures);
-    return { candidateId: job.candidate_id, draftId: job.draft_id!, sourceDraftSeq: job.source_draft_seq, suggestedTitle: data?.title.replace(/[\r\n]+/g, ' ').trim(), bodyMarkdown: body, warnings, quality };
+    if (preview.view.images.length) body = insertMarkdown(body, candidateBlocks(body)[0]?.from ?? body.length, pictures);
+    return { candidateId: job.candidate_id, draftId: job.draft_id!, sourceDraftSeq: job.source_draft_seq, scope: preview.view.scope, suggestedTitle: preview.view.scope === 'partial' ? undefined : data?.title.replace(/[\r\n]+/g, ' ').trim(), bodyMarkdown: body, warnings, quality, purpose: preview.view.purpose, promptVersion: preview.view.promptVersion };
   }
   async function persist(jobId: string) {
     const running = persisting.get(jobId); if (running) return running;
     const task = (async () => {
       const job = row(jobId), output = pending.get(jobId); if (!output) return;
-      if (!current(job) || ['cancelled', 'superseded'].includes(job.state)) { pending.delete(jobId); pendingFailures.delete(jobId); state(jobId, 'superseded'); return; }
+      if (!current(job) || ['cancelled', 'superseded'].includes(job.state)) { pending.delete(jobId); pendingFailures.delete(jobId); if (!['cancelled', 'superseded'].includes(job.state)) state(jobId, 'superseded'); return; }
       try {
         if (options.getDraft(job.draft_id!).activeOperationId) throw new ModelError('DRAFT_LOCKED');
         for (const image of previews.get(job.preview_id)?.view.images ?? []) if ((await images.inspect(image.asset.assetId)).availability !== 'ready') throw new ModelError('IMAGE_NOT_READY');
         await files.ensureDirectory('.staging/generation-results'); const ref = `.staging/generation-results/${jobId}.json`;
-        await files.write(ref, Buffer.from(JSON.stringify(output))); if (closed) return;
+        // Until the candidate commits, this durable marker owns any late or
+        // interrupted write. Active writes/pending retries are protected above.
+        db.prepare('INSERT OR IGNORE INTO generation_result_cleanup VALUES (?)').run(ref);
+        writingResults.add(ref);
+        try { await files.write(ref, Buffer.from(JSON.stringify(output))); }
+        finally { writingResults.delete(ref); }
+        if (closed) return;
         db.transaction(() => {
-          const latest = row(jobId); if (!current(latest) || ['cancelled', 'superseded'].includes(latest.state)) { state(jobId, 'superseded'); return; }
+          const latest = row(jobId); if (!current(latest) || ['cancelled', 'superseded'].includes(latest.state)) { if (!['cancelled', 'superseded'].includes(latest.state)) state(jobId, 'superseded'); return; }
           const noteId = options.getDraft(job.draft_id!).targetNoteId;
           for (const old of db.prepare(`SELECT j.* FROM generation_jobs j JOIN drafts d ON d.id=j.draft_id
             WHERE j.id<>@jobId AND j.candidate_ref IS NOT NULL AND (@usable=1 OR j.candidate_quality='invalid') AND (j.draft_id=@draftId OR (@noteId IS NOT NULL AND d.target_note_id=@noteId))`)
             .all({ jobId, draftId: job.draft_id, noteId, usable: output.quality === 'invalid' ? 0 : 1 }) as JobRow[]) { retire(old); db.prepare("UPDATE generation_jobs SET candidate_ref=NULL,state='superseded' WHERE id=?").run(old.id); }
           db.prepare("UPDATE generation_jobs SET state='completed',candidate_ref=?,candidate_quality=?,error_code=NULL WHERE id=?").run(ref, output.quality, jobId);
-        })(); pending.delete(jobId); pendingFailures.delete(jobId); await cleanupPreview(job.preview_id); await cleanupResults();
+          db.prepare('DELETE FROM generation_result_cleanup WHERE relative_path=?').run(ref);
+        })(); pending.delete(jobId); pendingFailures.delete(jobId); await cleanupPreview(job.preview_id);
       } catch (cause) { if (!closed && pending.has(jobId)) { pendingFailures.add(jobId); try { state(jobId, 'persistencePending', cause instanceof ModelError ? cause.message : 'RESULT_PERSISTENCE_FAILED'); } catch { /* In-memory result remains authoritative during disk failure. */ } } }
-    })().finally(() => persisting.delete(jobId)); persisting.set(jobId, task); return task;
+    })().finally(async () => { persisting.delete(jobId); if (!closed) await cleanupResults(); }); persisting.set(jobId, task); return task;
   }
   async function run(jobId: string, preview: Preview, controller: AbortController) {
     try {
@@ -118,6 +130,9 @@ export function createGeneration(options: { db: Database.Database; files: Librar
   }
   return {
     async recover() {
+      db.prepare(`INSERT OR IGNORE INTO generation_result_cleanup
+        SELECT '.staging/generation-results/' || id || '.json' FROM generation_jobs
+        WHERE candidate_ref IS NULL AND test_kind IS NULL AND state IN ('cancelled','superseded','interrupted','failed')`).run();
       for (const row of db.prepare('SELECT DISTINCT preview_id FROM generation_preview_files').all() as { preview_id: string }[]) await cleanupPreview(row.preview_id);
       for (const job of db.prepare("SELECT * FROM generation_jobs WHERE candidate_ref IS NOT NULL AND asset_ids='[]'").all() as JobRow[]) {
         const bytes = await files.read(job.candidate_ref!); if (bytes) try { db.prepare('UPDATE generation_jobs SET asset_ids=? WHERE id=?').run(JSON.stringify(markdownImages(JSON.parse(bytes.toString('utf8')).bodyMarkdown).map(image => image.assetId)), job.id); } catch { /* Corrupt candidate remains unavailable for adoption. */ }
@@ -155,17 +170,25 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         if (draft.editSeq !== input.expectedDraftSeq) throw new ModelError('STALE_DRAFT'); if (draft.activeOperationId) throw new ModelError('DRAFT_LOCKED');
         if (pending.size) throw new ModelError('RESULT_PERSISTENCE_PENDING');
         const config = await runtime.getConfiguration(); if (config.revision !== input.configRevision) throw new ModelError('MODEL_CONFIG_CHANGED'); if (!config.tokenConfigured) throw new ModelError('MODEL_NOT_CONFIGURED');
-        const ids = input.assetIds ?? draft.selectedAssetIds; if (!ids.length || ids.length > 10 || new Set(ids).size !== ids.length || ids.some(id => !draft.selectedAssetIds.includes(id))) throw new ModelError('INVALID_IMAGE_SELECTION');
+        const ids = input.assetIds ?? []; if (ids.length > 10 || new Set(ids).size !== ids.length || ids.some(id => !draft.selectedAssetIds.includes(id))) throw new ModelError('INVALID_IMAGE_SELECTION');
+        const document = sourceDocument(draft.bodyMarkdown), blockIds = input.selectedBlockIds ?? [], validIds = new Set(document.all.map(block => block.id));
+        if (blockIds.length > 200000 || blockIds.some(id => !validIds.has(id))) throw new ModelError('INVALID_SELECTION');
+        const selection = document.selection(blockIds), markdown = selection.markdown;
+        if (markdown.length > 200000 || input.taskText.length > 10000) throw new ModelError('REQUEST_TOO_LARGE');
+        const scope = !draft.bodyMarkdown.trim() && !draft.selectedAssetIds.length ? 'empty' : selection.complete && draft.selectedAssetIds.every(id => ids.includes(id)) ? 'full' : 'partial';
+        const parsedPurpose = generationPurposeSchema.safeParse(input.purpose ?? defaultGenerationPurpose(ids.length));
+        if (!parsedPurpose.success) throw new ModelError('INVALID_GENERATION_PURPOSE');
+        const purpose = parsedPurpose.data, inputError = generationInputError(purpose, markdown, input.taskText, ids.length);
+        if (inputError) throw new ModelError(inputError);
+        const prompt = purposePrompt(purpose, scope);
         const previewId = randomUUID(), directory = `.staging/generation/${previewId}`;
         preparing.add(previewId);
         try {
-          await files.ensureDirectory(directory);
+          if (ids.length) await files.ensureDirectory(directory);
           const rows: GenerationPreview['images'] = [], refs: Preview['refs'] = [];
           for (const id of ids) { const asset = await images.inspect(id); if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY'); const image = await images.read(id); if (image.bytes.byteLength > 20 * 1024 * 1024) throw new ModelError('IMAGE_TOO_LARGE'); const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`; db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref); await files.write(ref, Buffer.from(image.bytes)); rows.push({ imageId, asset }); refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)) }); }
-          let markdown = input.approvedMarkdown ?? draft.bodyMarkdown;
-          for (const [index, id] of draft.selectedAssetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), ids.includes(id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
-          const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, markdown, template: NOTE_TEMPLATE, rules: MODEL_RULES, taskText: input.taskText, analysisEnabled: input.analysisEnabled, promptVersion: PROMPT_VERSION, requestBytes: 0, images: rows };
-          const preview = { view, refs, owner, contextEpoch: draft.contextEpoch, sourceDraftSeq: draft.editSeq };
+          const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, scope, purpose, markdown, template: prompt.template, rules: prompt.rules, taskText: input.taskText, promptVersion: prompt.version, requestBytes: 0, images: rows };
+          const preview = { view, refs, owner, contextEpoch: draft.contextEpoch, sourceDraftSeq: draft.editSeq, assetIds: draft.selectedAssetIds, requestMarkdown: selection.requestMarkdown };
           view.requestBytes = Buffer.byteLength(JSON.stringify(modelPayload(config.model, await request(preview)))); if (view.requestBytes > 32 * 1024 * 1024) throw new ModelError('REQUEST_TOO_LARGE');
           options.assertOwner(owner, draft.id); if (!['active','retained'].includes(options.getDraft(draft.id).lifecycle)) throw new ModelError('GENERATION_CONTEXT_CHANGED');
           previews.set(previewId, preview); return view;
@@ -196,7 +219,7 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         if (job?.candidate_ref && job.draft_id !== draftId) { db.prepare('UPDATE generation_jobs SET draft_id=? WHERE id=?').run(draftId, job.id); job.draft_id = draftId; }
         return job ? view(job) : null;
       },
-      cancel: async ({ jobId }: { jobId: string }) => { const job = owned(owner, jobId); if (['queued','running','persistencePending'].includes(job.state) || pending.has(jobId)) { state(jobId, 'cancelled'); pending.delete(jobId); pendingFailures.delete(jobId); controllers.get(jobId)?.abort(); await cleanupPreview(job.preview_id); } return view(row(jobId)); },
+      cancel: async ({ jobId }: { jobId: string }) => { const job = owned(owner, jobId); if (['queued','running','persistencePending'].includes(job.state) || pending.has(jobId)) { state(jobId, 'cancelled'); pending.delete(jobId); pendingFailures.delete(jobId); controllers.get(jobId)?.abort(); await cleanupPreview(job.preview_id); await cleanupResults(); } return view(row(jobId)); },
       retryPersist: async ({ jobId }: { jobId: string }) => { const job = owned(owner, jobId); if (job.state === 'completed') return view(job); if (!pending.has(jobId)) throw new ModelError('RESULT_NOT_AVAILABLE'); await persist(jobId); return view(row(jobId)); },
       getCandidate: async ({ jobId }: { jobId: string }): Promise<GenerationCandidate> => {
         const job = owned(owner, jobId); if (!current(job)) throw new ModelError('CANDIDATE_CONTEXT_CHANGED');
@@ -205,12 +228,13 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         const latest = owned(owner, jobId); if (!current(latest) || latest.candidate_ref !== job.candidate_ref) throw new ModelError('CANDIDATE_CONTEXT_CHANGED');
         const output = JSON.parse(bytes.toString('utf8')) as GenerationCandidate;
         const applied = db.prepare('SELECT applied_ids FROM generation_jobs WHERE id=?').get(jobId) as { applied_ids: string };
-        return { ...output, suggestedTitle: output.suggestedTitle ?? (output.quality === 'invalid' ? undefined : markdownTitle(output.bodyMarkdown)), draftId: job.draft_id!, appliedBlockIds: JSON.parse(applied.applied_ids) };
+        return { ...output, suggestedTitle: output.scope !== 'full' && output.scope !== 'empty' ? undefined : output.suggestedTitle ?? (output.quality === 'invalid' ? undefined : markdownTitle(output.bodyMarkdown)), draftId: job.draft_id!, appliedBlockIds: JSON.parse(applied.applied_ids) };
       },
       markApplied: async ({ jobId, blockIds }: { jobId: string; blockIds: string[] }) => {
         const job = owned(owner, jobId); if (!current(job) || !job.candidate_ref || job.state !== 'completed') throw new ModelError('RESULT_NOT_AVAILABLE');
         const bytes = await files.read(job.candidate_ref); if (!bytes) throw new ModelError('RESULT_NOT_AVAILABLE');
-        const valid = new Set(['title', ...flattenBlocks(candidateBlocks((JSON.parse(bytes.toString('utf8')) as GenerationCandidate).bodyMarkdown)).map(block => block.id)]);
+        const output = JSON.parse(bytes.toString('utf8')) as GenerationCandidate;
+        const valid = new Set([...(output.scope === 'full' || output.scope === 'empty' ? ['title'] : []), ...flattenBlocks(candidateBlocks(output.bodyMarkdown)).map(block => block.id)]);
         if (blockIds.length > 10000 || blockIds.some(id => !valid.has(id))) throw new ModelError('INVALID_SELECTION');
         if (!current(row(jobId)) || row(jobId).candidate_ref !== job.candidate_ref) throw new ModelError('CANDIDATE_CONTEXT_CHANGED');
         db.prepare('UPDATE generation_jobs SET applied_ids=? WHERE id=?').run(JSON.stringify([...new Set(blockIds)]), jobId); return { blockIds };

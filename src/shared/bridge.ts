@@ -3,9 +3,10 @@ import type { AssetView, Result } from './contracts';
 import type { EditorPreferences } from './preferences';
 import type { ModelConfigurationInput, PublicModelConfiguration } from './model';
 import type { GenerationJob } from './generation';
+import type { DesktopBridge } from './desktop';
 
 export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; libraryPath?: string; workspaceChanged?: boolean; errorCode?: string }
-export type InkNoteBridge = LibrarySession & { model?: {
+export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: {
   getConfiguration(): Promise<Result<PublicModelConfiguration>>;
   configure(input: ModelConfigurationInput): Promise<Result<PublicModelConfiguration>>;
   test(input: { kind: 'text' | 'vision'; configRevision: string }): Promise<Result<{ jobId: string }>>;
@@ -18,7 +19,7 @@ export type InkNoteBridge = LibrarySession & { model?: {
   getState(): Promise<RuntimeState>;
   chooseLibrary(): Promise<Result<RuntimeState>>;
   copyText(text: string): Promise<void>;
-  confirmClose(): Promise<void>;
+  confirmClose(): Promise<boolean | void>;
   importClipboard(): Promise<Result<{ materialId: string; asset: AssetView }>>;
   getAssetUrl(assetId: string): Promise<Result<{ url: string }>>;
   getGenerationImageUrl?(input: { previewId: string; imageId: string }): Promise<Result<{ url: string }>>;

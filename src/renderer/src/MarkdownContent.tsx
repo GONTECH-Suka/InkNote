@@ -24,6 +24,7 @@ function stableImageParagraphs(renderers: Components) {
         if (image.tagName === 'img' && typeof image.properties.src === 'string') assetId ??= localAssetPath(image.properties.src)?.assetId;
       });
       if (!assetId) return;
+      if (node.children.every(child => child.type === 'element' && child.tagName === 'img' || child.type === 'text' && !child.value.trim())) node.properties['data-image-only'] = true;
       // react-markdown keys siblings by tag and occurrence. A dedicated tag keeps
       // local-image paragraphs stable when unrelated text paragraphs are inserted.
       const tag = `inknote-image-${assetId}`;

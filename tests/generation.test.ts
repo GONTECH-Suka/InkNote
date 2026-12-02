@@ -15,7 +15,7 @@ test('generation freezes the approved Markdown and images, sends only once and p
   const folder = await mkdtemp(join(tmpdir(), 'inknote-generation-')); const requests: string[] = [];
   const server = createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk; requests.push(body);
-    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title: '整理结果', sourceMarkdown: '# 整理结果\n\n截图中的要点。', suggestedQuestions: [], analysisMarkdown: '', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] }) } }] }));
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title: '整理结果', sourceMarkdown: '# 整理结果\n\n截图中的要点。', suggestedQuestions: [], imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] }) } }] }));
   }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const revision = randomUUID(), config = { revision, baseURL: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, model: 'vision', token: 'local-token' };
   // main/utility process boundary; the actual SDK talks to the local HTTP server.
@@ -25,8 +25,8 @@ test('generation freezes the approved Markdown and images, sends only once and p
   try {
     const image = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
     const file = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: file.id }));
-    value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 原始记录\n\n不要发送的个人内容', attachmentAssetIds: [image.asset.assetId] } }));
-    const preview = value(await api.generation.prepare({ draftId: file.id, expectedDraftSeq: 1, configRevision: revision, approvedMarkdown: '# 只发送这个问题', analysisEnabled: false, taskText: '重点解释图示' }));
+    value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 只发送这个问题\n\n不要发送的个人内容', attachmentAssetIds: [image.asset.assetId] } }));
+    const preview = value(await api.generation.prepare({ draftId: file.id, expectedDraftSeq: 1, configRevision: revision, selectedBlockIds: ['0:9'], assetIds: [image.asset.assetId], taskText: '重点解释图示' }));
     expect(requests).toHaveLength(0); expect(tokenReads).toBe(0); expect(preview.template).toContain('来源摘要');
     value(await api.materials.updateAnnotations({ materialId: image.materialId, expectedEditSeq: 0, source: {}, annotations: { schemaVersion: 1, items: [{ id: randomUUID(), kind: 'question', text: '新问题不应补发' }], crops: [] } }));
     const [first, repeated] = await Promise.all([api.generation.start({ previewId: preview.previewId }), api.generation.start({ previewId: preview.previewId })]);

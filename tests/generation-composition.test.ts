@@ -3,7 +3,7 @@ import { generationFixture, value } from './support/generation-fixture';
 import { respond } from './support/generation-fixture';
 
 test('generated notes put the supplied pictures after the title and before annotation explanations', async () => {
-  const f = await generationFixture({ handle(_body, _req, res) { respond(res, JSON.stringify({ title: '标注解读', sourceMarkdown: '# 标注解读\n\n## 标注重点\n\nimage_1 的箭头连接输入与输出。\n\n## 来源摘要\n\n处理流程。', suggestedQuestions: [], analysisMarkdown: '', imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })); } });
+  const f = await generationFixture({ handle(_body, _req, res) { respond(res, JSON.stringify({ title: '标注解读', sourceMarkdown: '# 标注解读\n\n## 标注重点\n\nimage_1 的箭头连接输入与输出。\n\n## 来源摘要\n\n处理流程。', suggestedQuestions: [], imageReports: [{ imageId: 'image_1', state: 'readable', warning: '' }] })); } });
   try {
     const preview = value(await f.prepare()), job = value(await f.api.generation.start({ previewId: preview.previewId })); await f.wait(job.jobId);
     const candidate = value(await f.api.generation.getCandidate({ jobId: job.jobId }));

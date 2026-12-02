@@ -34,24 +34,23 @@ test('model settings can be dismissed without closing the AI candidate or losing
 test('returning after a model configuration change preserves approved text and refreshes the sending preview explicitly', async () => {
   const p = await compositionPage('# AI 标题\n\n正文');
   try {
-    await p.click('再次整理'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    await p.click('再次生成'); await p.settle(() => Boolean(p.button('全选')) && !p.button('全选').disabled);
+    expect(p.host.querySelector<HTMLInputElement>('input[value="writing"]')!.checked).toBe(true);
+    expect(p.host.querySelector<HTMLInputElement>('input[value="screenshot"]')!.disabled).toBe(true);
+    await p.click('全选');
     await act(async () => {
-      const input = p.host.querySelector<HTMLInputElement>('[aria-label="本次整理要求"]')!;
+      const input = p.host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '保留这次要求'); input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => {
-      const input = p.host.querySelector<HTMLTextAreaElement>('[aria-label="待发送 Markdown"]')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '# 只发送批准文字'); input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await p.click('更新发送预览'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    await p.click('预览发送内容'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
     await p.click('模型设置'); p.f.changeConfiguration(); await p.click('关闭设置');
-    expect(p.button('更新发送预览')).toBeDefined();
-    expect(p.host.querySelector<HTMLInputElement>('[aria-label="本次整理要求"]')!.value).toBe('保留这次要求');
-    expect(p.host.querySelector<HTMLTextAreaElement>('[aria-label="待发送 Markdown"]')!.value).toBe('# 只发送批准文字');
+    expect(p.button('预览发送内容')).toBeDefined();
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!.value).toBe('保留这次要求');
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择发送内容：我的问题"]')!.checked).toBe(true);
     expect(p.f.requests).toHaveLength(1);
-    await p.click('更新发送预览'); await p.click('发送并生成');
+    await p.click('预览发送内容'); await p.click('发送并生成');
     await p.settle(() => Boolean(p.host.querySelector('[aria-label="AI 候选完整预览"]')));
-    expect(p.f.requests).toHaveLength(2); expect(p.f.requests[1]).toContain('只发送批准文字'); expect(p.f.requests[1]).toContain('保留这次要求');
+    expect(p.f.requests).toHaveLength(2); expect(p.f.requests[1]).toContain('我的问题'); expect(p.f.requests[1]).toContain('保留这次要求');
   } finally { await p.close(); }
 });
 
@@ -109,12 +108,12 @@ test('the candidate presents one main action and keeps full-document operations 
     expect(footer.querySelector('button.primary')?.getAttribute('aria-label')).toBe('选择插入位置');
     expect(footer.querySelector('button.primary')?.textContent).toContain('插入所选');
     await p.click('更多采用方式');
-    expect(p.host.querySelector('[role=menu]')?.textContent).toContain('追加到笔记');
+    expect(p.host.querySelector('[role=menu]')?.textContent).toContain('追加所选到文末');
     await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(p.host.querySelector('[role=menu]')).toBeNull();
     expect(document.activeElement).toBe(p.button('更多采用方式'));
     await p.click('更多采用方式');
-    await p.click('追加到笔记'); await p.settle(() => p.editor.state.doc.toString().includes('可采用的段落'));
+    await p.click('追加所选到文末'); await p.settle(() => p.editor.state.doc.toString().includes('可采用的段落'));
     expect(p.editor.state.doc.toString()).toContain('我的问题');
   } finally { await p.close(); }
 });
@@ -135,6 +134,58 @@ test('the writing toolbar switches views without losing edits and offers image p
     await p.click('撤销编排');
     expect(p.editor.state.doc.toString()).not.toContain('![图片]');
     expect(p.editor.state.doc.toString()).toContain('保留输入');
+  } finally { await p.close(); }
+});
+
+test('the image picker is available from normal split, source and preview modes without opening AI', async () => {
+  const p = await compositionPage('# AI 标题\n\n正文');
+  try {
+    await p.click('关闭');
+    const original = p.editor.state.doc.toString();
+    for (const mode of ['分屏显示', '编辑源码', '笔记预览']) {
+      await p.click(mode);
+      const picker = p.host.querySelector<HTMLDetailsElement>('.writing-toolbar [aria-label="图片位置"]');
+      expect(picker, `image picker should be available in ${mode}`).not.toBeNull();
+      await act(async () => picker!.querySelector('summary')!.click());
+      await p.click('插入图片 1');
+      expect(p.host.querySelector('[aria-label="插入位置 1"]')).not.toBeNull();
+      expect(p.button('笔记预览').getAttribute('aria-pressed')).toBe('true');
+      await p.click('取消插入图片 1');
+      expect(p.host.querySelector('[aria-label="插入位置 1"]')).toBeNull();
+      expect(p.host.querySelector('[aria-label="AI 助手"]')).toBeNull();
+      expect(p.editor.state.doc.toString()).toBe(original);
+      await act(async () => picker!.open = false);
+    }
+  } finally { await p.close(); }
+});
+
+test('moving an image from the image list can be cancelled from the same action without changing the note', async () => {
+  const p = await compositionPage('# AI 标题\n\n正文', { extraAttachment: true });
+  try {
+    await p.click('关闭'); await p.click('笔记预览');
+    const original = p.editor.state.doc.toString();
+    await p.click('插入图片 1'); await p.click('插入位置 2'); await p.click('取消插入图片 1');
+    expect(p.button('插入位置 1')).toBeUndefined();
+    expect(p.host.querySelector('[aria-label="插入预览"]')).toBeNull();
+    expect(p.editor.state.doc.toString()).toBe(original);
+    await p.click('插入图片 1'); await p.click('插入位置 2'); await p.click('确认插入');
+    await p.settle(() => Boolean(p.button('从列表移动图片 1')) && !p.button('从列表移动图片 1').disabled);
+    const before = p.editor.state.doc.toString();
+    await p.click('从列表移动图片 1'); await p.click('插入位置 3');
+    expect(p.host.querySelector('[aria-label="插入预览"]')).not.toBeNull();
+    const cancel = p.host.querySelector<HTMLButtonElement>('.composition-image-list [aria-label="取消移动图片 1"]');
+    expect(cancel, 'the selected image action should offer cancellation').not.toBeNull();
+    await act(async () => cancel!.click());
+    expect(p.host.querySelector('[aria-label="插入预览"]')).toBeNull();
+    expect(p.button('插入位置 1')).toBeUndefined();
+    expect(p.host.querySelector('[role=alertdialog]')).toBeNull();
+    expect(p.button('从列表移动图片 1')).toBeDefined();
+    expect(p.editor.state.doc.toString()).toBe(before);
+    await p.click('移动图片 1'); await p.click('插入图片 1');
+    expect(p.host.querySelector('[role=alertdialog]')?.textContent).toContain('尚有内容未插入');
+    await p.click('继续原操作'); await p.click('取消移动图片 1');
+    expect(p.button('插入位置 1')).toBeUndefined();
+    expect(p.editor.state.doc.toString()).toBe(before);
   } finally { await p.close(); }
 });
 
@@ -199,13 +250,13 @@ test('generation shows a live waiting indicator and removes it when the user can
   let calls = 0, release = () => {};
   const p = await compositionPage('# 标题\n\n等待测试', { handle(_res, reply) { if (++calls === 1) reply(); else release = reply; } });
   try {
-    await p.click('再次整理'); await p.settle(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    await p.click('再次生成'); await p.click('全选'); await p.click('预览发送内容');
     await p.click('发送并生成'); await p.settle(() => calls === 2);
-    const status = p.host.querySelector('[aria-label="模型正在整理"]');
+    const status = p.host.querySelector('[aria-label="模型正在生成"]');
     expect(status?.getAttribute('aria-busy')).toBe('true');
     expect(status?.querySelector('.generation-spinner')).not.toBeNull();
     await p.click('取消生成');
-    await p.settle(() => !p.host.querySelector('[aria-label="模型正在整理"]'));
+    await p.settle(() => !p.host.querySelector('[aria-label="模型正在生成"]'));
     expect(p.editor.state.doc.toString()).toBe('# 原始记录\n\n我的问题');
   } finally { release(); await p.close(); }
 });
@@ -246,9 +297,9 @@ test('switching candidate selection while an image awaits insertion asks before 
     expect(p.host.querySelector('[aria-label="插入位置 2"]')).toBeNull();
     await p.click('插入图片 1'); await p.click('关闭');
     expect(p.host.querySelector('[role="alertdialog"]')).not.toBeNull();
-    await p.click('继续原操作'); expect(p.host.querySelector('[aria-label="AI 整理"]')).not.toBeNull();
+    await p.click('继续原操作'); expect(p.host.querySelector('[aria-label="AI 助手"]')).not.toBeNull();
     await p.click('关闭'); await p.click('放弃并切换');
-    expect(p.host.querySelector('[aria-label="AI 整理"]')).toBeNull();
+    expect(p.host.querySelector('[aria-label="AI 助手"]')).toBeNull();
     expect(p.host.querySelector('[role="alertdialog"]')).toBeNull();
   } finally { await p.close(); }
 });
@@ -292,6 +343,7 @@ test('inserting a referenced paragraph cannot change a reference with the same n
     expect(p.editor.state.doc.toString().match(/^\[same\]:/gm)).toHaveLength(1);
     expect(p.editor.state.doc.toString()).toContain('[same]: /old');
     expect(p.host.querySelector('.adopted-mark')).not.toBeNull();
+    await p.select('候选 新资料');
     await p.click('选择插入位置'); expect(p.host.textContent).toContain('是否再次插入');
   } finally { await p.close(); }
 });

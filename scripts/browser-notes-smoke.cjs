@@ -25,7 +25,10 @@ const assert=require('node:assert/strict');
       const bytes=await require('sharp')({create:{width:320,height:180,channels:3,background:'#6f9678'}}).png().toBuffer();
       const image=unwrap(await call('importCaptured',{importId:randomUUID(),bytes,source:{}}));
       initialBody=`# 学习笔记\n\n![校验图片](../assets/${image.asset.assetId}.png)\n\n图片后面的文字。`;
-      if(process.env.INKNOTE_MATERIAL_CATALOG==='1'||process.env.INKNOTE_CROSS_FEATURE==='1') unwrap(await call('importCaptured',{importId:randomUUID(),bytes,source:{}}));
+      if(process.env.INKNOTE_MATERIAL_CATALOG==='1'||process.env.INKNOTE_CROSS_FEATURE==='1') {
+        const secondBytes=process.env.INKNOTE_MATERIAL_CATALOG==='1'?await require('sharp')({create:{width:1600,height:900,channels:3,background:'#6f9678'}}).png().toBuffer():bytes;
+        unwrap(await call('importCaptured',{importId:randomUUID(),bytes:secondBytes,source:{}}));
+      }
     }
     unwrap(await call('drafts.save',{draftId:draft.id,leaseId:editor.leaseId,editSeq:1,content:{bodyMarkdown:initialBody,attachmentAssetIds:[]}}));
     const saved=unwrap(await call('notes.save',{draftId:draft.id,expectedEditSeq:1}));
@@ -40,7 +43,7 @@ const assert=require('node:assert/strict');
       const url=new URL(req.url,'http://127.0.0.1');if(url.pathname.startsWith('/qa-image/')){const image=unwrap(await call('readAsset',{assetId:url.pathname.slice('/qa-image/'.length)}));imageLoads++;res.setHeader('Content-Type',image.mime);res.setHeader('Cache-Control','no-store');res.end(Buffer.from(image.bytes));return}
       const p=join(resolve('out/renderer'),req.url==='/'?'index.html':req.url);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[extname(p)]||'application/octet-stream');res.end(await readFile(p))}catch{res.statusCode=404;res.end()}});
     await new Promise(r=>server.listen(0,'127.0.0.1',r));
-    browser=await chromium.launch({executablePath:process.env.INKNOTE_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
+    browser=await chromium.launch({executablePath:process.env.INKNOTE_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
     const page=await browser.newPage({viewport:{width:1280,height:860},deviceScaleFactor:1});const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.exposeFunction('previewCall',async(name,payload)=>{
       if(name==='qa.assetUrl'){const result=await call('inspectAsset',{assetId:payload});if(!result.ok||result.value.availability!=='ready')return {ok:false,error:{code:'IMAGE_NOT_READY',messageKey:'IMAGE_NOT_READY',actions:[]}};assetUrlRequests++;return {ok:true,value:{url:`http://127.0.0.1:${server.address().port}/qa-image/${payload}?cap=${assetUrlRequests}`}}}
@@ -50,7 +53,13 @@ const assert=require('node:assert/strict');
     await page.addInitScript(()=>{
       const rpc=(name,payload)=>window.previewCall(name,payload), noop=()=>()=>{};
       const modules={drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['get','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
-      window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),onStateChanged:noop,onCloseRequested:noop,copyText:async()=>{},confirmClose:async()=>{}}};
+      window.quitReveals=0;window.quitConfirmations=0;
+      window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),onStateChanged:noop,onCloseRequested:callback=>{window.requestQuit=callback;return()=>{window.requestQuit=undefined}},copyText:async()=>{},confirmClose:async()=>{window.quitConfirmations++;return true}}};
+      let desktopState={trayAvailable:true,screenshotShortcutRegistered:false},shortcutAttempts=0;
+      const desktopListeners=new Set();
+      window.inknote.desktop={showWindow:async()=>{window.quitReveals++},getState:async()=>desktopState,onStateChanged:callback=>{desktopListeners.add(callback);return()=>desktopListeners.delete(callback)},retryScreenshotShortcut:async()=>{
+        desktopState={...desktopState,screenshotShortcutRegistered:++shortcutAttempts>1};for(const callback of desktopListeners)callback(desktopState);return desktopState;
+      }};
       window.inknoteCapture={onCompleted:noop,begin:async()=>({ok:true,value:{}})};
       for(const [module,methods]of Object.entries(modules))window.inknote[module]=Object.fromEntries(methods.map(name=>[name,payload=>rpc(`${module}.${name}`,payload)]));
       window.inknote.images.completeOutput=p=>rpc('completeImageOutput',{...p,bytes:Array.from(p.bytes)});
@@ -85,6 +94,22 @@ const assert=require('node:assert/strict');
       },undefined,{timeout:5000});
     }
     await page.screenshot({path:'.cache/editor-caret-size.png',caret:'initial'});
+    const inputBeforeSettings=await page.locator('.cm-content').innerText();
+    await page.getByRole('button',{name:'截图快捷键未启用',exact:true}).click();
+    const desktopSettings=page.getByRole('region',{name:'桌面与截图',exact:true});
+    await desktopSettings.waitFor();assert.ok((await desktopSettings.innerText()).includes('可能已被其他程序占用'));
+    for(const width of [940,1280]){
+      await page.setViewportSize({width,height:860});
+      assert.ok(await desktopSettings.evaluate(node=>node.scrollWidth<=node.clientWidth),'shortcut status and retry fit their settings card');
+      await page.screenshot({path:`.cache/desktop-shortcut-settings-${width}.png`});
+    }
+    await desktopSettings.getByRole('button',{name:'重新尝试',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'截图快捷键未启用',exact:true}).count(),1);
+    await desktopSettings.getByRole('button',{name:'重新尝试',exact:true}).click();
+    await page.getByRole('button',{name:'截图快捷键未启用',exact:true}).waitFor({state:'hidden'});
+    assert.ok((await desktopSettings.innerText()).includes('已启用'));
+    await page.getByRole('button',{name:'完成',exact:true}).click();
+    assert.equal(await page.locator('.cm-content').innerText(),inputBeforeSettings,'shortcut retry preserves unsaved input');
     for(const width of [1280,940,700]){
       await page.setViewportSize({width,height:860});
       for(const mode of ['编辑源码','笔记预览','分屏显示']){
@@ -168,13 +193,42 @@ const assert=require('node:assert/strict');
       await page.screenshot({path:'.cache/basket-directory.png'});
       await page.getByRole('button',{name:'预览素材 1',exact:true}).click();await page.locator('.annotation-viewport canvas').first().waitFor();
       for(const width of [940,1280,1920]){
+        await page.setViewportSize({width,height:860});
+        const frame=await page.locator('.material-detail .annotation-viewport').evaluate(node=>{
+          const canvas=node.querySelector('.konvajs-content'),bounds=node.getBoundingClientRect(),picture=canvas.getBoundingClientRect();
+          return {frame:bounds.width,picture:picture.width};
+        });
+        assert.ok(frame.frame-frame.picture<=3,'material editor background must fit the picture instead of stretching to the panel width');
+      }
+      await page.setViewportSize({width:1280,height:860});
+      for(const zoom of ['0.25','1','1.5']){
+        await page.getByLabel('画布缩放',{exact:true}).selectOption(zoom);
+        const frame=await page.locator('.material-detail .annotation-viewport').evaluate(node=>({frame:node.getBoundingClientRect().width,picture:node.querySelector('.konvajs-content').getBoundingClientRect().width}));
+        assert.ok(frame.frame-frame.picture<=3,'material frame follows the canvas zoom');
+      }
+      await page.getByLabel('画布缩放',{exact:true}).selectOption('1');
+      for(const width of [940,1280,1920]){
         const height=width===940?640:860;await page.setViewportSize({width,height});
         assert.ok(await page.locator('.basket-content').evaluate(node=>node.scrollWidth<=node.clientWidth),'basket panes must fit the window');
+        const detailLayout=await page.locator('.material-detail').evaluate(node=>{
+          const image=node.querySelector('.annotation-editor').getBoundingClientRect(),text=node.querySelector('.annotation-text-composer').getBoundingClientRect();
+          return {image:{right:image.right,top:image.top,bottom:image.bottom},text:{left:text.left,top:text.top}};
+        });
+        if(width===1920){
+          assert.ok(detailLayout.text.left>=detailLayout.image.right,'wide material details place questions beside the canvas');
+          assert.ok(Math.abs(detailLayout.text.top-detailLayout.image.top)<2,`wide material columns start on the same row: ${JSON.stringify(detailLayout)}`);
+        }else if(width===940)assert.ok(detailLayout.text.top>=detailLayout.image.bottom,'narrow material details keep questions below the canvas');
         const footer=await page.locator('.basket-footer').boundingBox();assert.ok(footer.y+footer.height<=height);
         await page.screenshot({path:`.cache/basket-workspace-${width}.png`});
       }
       await page.setViewportSize({width:1280,height:860});
       assert.deepEqual(await page.getByLabel('素材使用情况',{exact:true}).locator('option').allTextContents(),['全部素材','未使用','已使用']);
+      await page.getByRole('button',{name:'预览素材 2',exact:true}).click();
+      await page.getByLabel('画布缩放',{exact:true}).selectOption('1.5');
+      await page.waitForFunction(()=>parseFloat(document.querySelector('.material-detail .konvajs-content')?.style.width)>2000);
+      const largeFrame=await page.locator('.material-detail .annotation-viewport').evaluate(node=>({overflow:node.scrollWidth>node.clientWidth,width:node.getBoundingClientRect().width,parent:node.parentElement.getBoundingClientRect().width}));
+      assert.equal(largeFrame.overflow,true,'large zoomed material retains horizontal scrolling');assert.ok(largeFrame.width<=largeFrame.parent+1);
+      await page.getByRole('button',{name:'预览素材 1',exact:true}).click();await page.locator('.annotation-viewport canvas').first().waitFor();
       const used=page.locator('.material-card').filter({has:page.locator('.material-usage.used')});
       const unused=page.locator('.material-card').filter({has:page.locator('.material-usage.unused')});
       assert.equal(await used.getByRole('button',{name:'删除素材',exact:true}).isDisabled(),true);
@@ -226,6 +280,20 @@ const assert=require('node:assert/strict');
       const after=await page.locator('.workspace').boundingBox();assert.ok(after.width>=before.width+150);
       assert.ok((await page.locator('.sidebar').boundingBox()).width<=64);await page.screenshot({path:'.cache/sidebar-collapsed.png',animations:'disabled'});
       await page.getByRole('button',{name:'搜索笔记',exact:true}).click();await page.waitForTimeout(200);assert.equal(await page.getByRole('textbox',{name:'搜索笔记'}).evaluate(node=>document.activeElement===node),true);
+      const searchField=page.getByRole('textbox',{name:'搜索笔记',exact:true});
+      await page.locator('.sidebar-panel-title').click();
+      const restingSearch=await page.locator('.sidebar-search').boundingBox();
+      const restingBorder=await page.locator('.sidebar-search').evaluate(node=>getComputedStyle(node).borderColor);
+      await searchField.click();await page.screenshot({path:'.cache/sidebar-search-focus.png'});
+      const searchFocus=await searchField.evaluate(node=>{
+        const style=getComputedStyle(node),frame=node.parentElement.getBoundingClientRect();
+        return {innerOutline:style.outlineStyle==='none'?0:parseFloat(style.outlineWidth),width:frame.width,height:frame.height};
+      });
+      assert.equal(searchFocus.innerOutline,0,'the composite search field must not gain a second rectangular outline around its inner input');
+      assert.equal(searchFocus.width,restingSearch.width);assert.equal(searchFocus.height,restingSearch.height);
+      await page.getByRole('button',{name:'收起侧栏',exact:true}).focus();await page.keyboard.press('Tab');
+      assert.equal(await searchField.evaluate(node=>node===document.activeElement),true);
+      assert.notEqual(await page.locator('.sidebar-search').evaluate(node=>getComputedStyle(node).borderColor),restingBorder,'keyboard focus remains visible on the outer search field');
       await page.getByRole('textbox',{name:'搜索笔记'}).fill('学习笔记');await page.waitForFunction(()=>document.querySelectorAll('.list-item').length===1);
       await page.getByRole('button',{name:'清空搜索',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.list-item').length===25);
       await page.getByRole('button',{name:'搜索笔记',exact:true}).click();assert.equal(await page.getByRole('textbox',{name:'搜索笔记',exact:true}).count(),0);
@@ -266,6 +334,70 @@ const assert=require('node:assert/strict');
       await page.keyboard.press('Escape');await viewer.waitFor({state:'hidden'});await page.setViewportSize({width:1280,height:860});
       console.log('IMAGE_VIEWER_PASS: keyboard opening, zoom, narrow layout and Escape');
     }
+    const scrollImageBytes=await require('sharp')({create:{width:400,height:1200,channels:3,background:'#789d82'}}).png().toBuffer();
+    const scrollImage=unwrap(await call('importCaptured',{importId:randomUUID(),bytes:scrollImageBytes,source:{}}));
+    const scrollingNote='# 学习笔记\n\n'+Array.from({length:32},(_,index)=>`## 第 ${index+1} 节\n\n${'用不同长度的正文检验编辑与阅读时的滚动。'.repeat(index%3+2)}${index===12?`\n\n![滚动测试图片](../assets/${scrollImage.asset.assetId}.png)`:''}${index%3===0?'\n\n```js\n'+('const value = "scroll";\n'.repeat(5))+'```':''}`).join('\n\n');
+    await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText(scrollingNote);await page.keyboard.press('ControlOrMeta+Home');
+    await page.waitForFunction(()=>{const image=document.querySelector('.preview img[alt="滚动测试图片"]');return image?.complete&&image.naturalWidth>0});
+    const scrollPositions=()=>page.evaluate(()=>{
+      const source=document.querySelector('.cm-scroller'),preview=document.querySelector('.preview>article');
+      return [source,preview].map(node=>({top:node.scrollTop,max:node.scrollHeight-node.clientHeight}));
+    });
+    const waitForScrollAgreement=()=>page.evaluate(async()=>{
+      let previous,stable=0;
+      for(let frame=0;frame<180;frame++){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const source=document.querySelector('.cm-scroller'),preview=document.querySelector('.preview>article');
+        const current=[source,preview].map(node=>({top:node.scrollTop,max:node.scrollHeight-node.clientHeight}));
+        const aligned=current.every(position=>position.max>0)&&Math.abs(current[0].top/current[0].max-current[1].top/current[1].max)<.005;
+        stable=aligned&&previous&&current.every((position,index)=>Math.abs(position.top-previous[index].top)<1&&position.max===previous[index].max)?stable+1:0;
+        if(stable>=6)return;
+        previous=current;
+      }
+      throw Error('source and preview failed to reach stable synchronized positions: '+JSON.stringify(previous));
+    });
+    for(const width of [1280,940]){
+      await page.setViewportSize({width,height:860});
+      if(width===1280){
+        for(const selector of ['.cm-scroller','.preview>article']){
+          await page.evaluate(()=>{for(const node of document.querySelectorAll('.cm-scroller,.preview>article'))node.scrollTop=0});await waitForScrollAgreement();
+          const box=await page.locator(selector).boundingBox();
+          await page.mouse.move(box.x+box.width-5,box.y+12);await page.mouse.down();
+          await page.mouse.move(box.x+box.width-5,box.y+132,{steps:8});await page.mouse.up();
+          await page.waitForFunction(()=>document.querySelector('.cm-scroller').scrollTop>100&&document.querySelector('.preview>article').scrollTop>100,undefined,{timeout:5000});
+          await waitForScrollAgreement();
+        }
+      }
+      await page.locator('.cm-scroller').hover();await page.mouse.wheel(0,540);
+      await page.waitForFunction(()=>document.querySelector('.preview>article').scrollTop>100,undefined,{timeout:5000});
+      await waitForScrollAgreement();
+      const before=(await scrollPositions())[0].top;
+      await page.locator('.preview>article').hover();await page.mouse.wheel(0,-240);
+      await page.waitForFunction(top=>document.querySelector('.cm-scroller').scrollTop<top-20,before,{timeout:5000});
+      await waitForScrollAgreement();
+      for(const ratio of [1,0,.55]){
+        await page.evaluate(ratio=>{const preview=document.querySelector('.preview>article');preview.scrollTop=ratio*(preview.scrollHeight-preview.clientHeight)},ratio);
+        await waitForScrollAgreement();
+        assert.ok((await scrollPositions()).every(position=>Math.abs(position.top/position.max-ratio)<.005),'programmatic reflection must not move the pane being read');
+      }
+      const settled=await scrollPositions();await page.evaluate(()=>new Promise(resolve=>{let frames=0;const frame=()=>++frames===12?resolve():requestAnimationFrame(frame);requestAnimationFrame(frame)}));
+      const after=await scrollPositions();assert.ok(after.every((position,index)=>Math.abs(position.top-settled[index].top)<=2),`synchronized panes should settle without a scroll feedback loop: ${JSON.stringify({width,settled,after})}`);
+      await page.screenshot({path:`.cache/note-scroll-sync-${width}.png`});
+    }
+    await page.getByRole('button',{name:'编辑源码',exact:true}).click();
+    assert.equal(await page.locator('.preview>article').count(),0,'single-pane editing has no synchronized preview');
+    await page.locator('.cm-scroller').hover();await page.mouse.wheel(0,-300);
+    await page.getByRole('button',{name:'笔记预览',exact:true}).click();
+    await page.locator('.composition-preview').hover();await page.mouse.wheel(0,320);
+    await page.getByRole('button',{name:'分屏显示',exact:true}).click();await waitForScrollAgreement();
+    await page.getByRole('button',{name:'新建笔记',exact:true}).click();
+    await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();
+    assert.equal((await scrollPositions())[1].top,0,'a short note starts without a stale preview position');
+    await page.getByRole('button',{name:'关闭未命名笔记',exact:true}).click();
+    await page.locator('.document-meta').getByText(`${scrollingNote.length} 字符`,{exact:true}).waitFor();await waitForScrollAgreement();
+    assert.ok((await page.locator('.document-meta').innerText()).includes(`${scrollingNote.length} 字符`),'scroll synchronization never changes the note length');
+    await page.setViewportSize({width:1280,height:860});
+    console.log('NOTE_SCROLL_SYNC_PASS: native scrollbar dragging in both panes, bidirectional wheel scrolling, top/bottom, resize and stable positions');
     await page.locator('.cm-content').click();
     await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText('# 学习笔记\n\n这是尚未保存的新内容。');
     await page.locator('.document-meta').getByText('未保存',{exact:true}).waitFor();await page.screenshot({path:'.cache/note-editing.png'});
@@ -281,9 +413,25 @@ const assert=require('node:assert/strict');
     await page.screenshot({path:'.cache/note-delete-confirm.png'});
     await page.keyboard.press('Escape');await page.getByRole('alertdialog').waitFor({state:'hidden'});
     assert.ok((await call('notes.read',{noteId:saved.noteId})).ok);
-    await page.getByRole('button',{name:'更多',exact:true}).click();await page.getByRole('menuitem',{name:'删除笔记',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
+    const sidebarDelete=page.getByRole('button',{name:'删除笔记：学习笔记',exact:true});
+    const deleteBounds=await sidebarDelete.boundingBox(),noteBounds=await sidebarDelete.locator('..').boundingBox();
+    assert.ok(deleteBounds.width<=28&&deleteBounds.x>noteBounds.x+noteBounds.width/2&&deleteBounds.y>noteBounds.y+noteBounds.height/2,'small delete icon belongs at the lower right of its sidebar row');
+    await page.screenshot({path:'.cache/sidebar-note-delete.png'});
+    await sidebarDelete.click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
     await page.getByRole('alertdialog').waitFor({state:'hidden'});assert.equal(unwrap(await call('notes.search',{query:''})).items.length,extraCount);assert.deepEqual(errors,[]);
     console.log('NOTE_PREVIEW_PASS: direct editing, manual Ctrl+S, automatic file writing, settings, cancel and confirm deletion');
+    await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content').waitFor();
+    await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('保存方式',{exact:true}).selectOption('manual');await page.getByRole('button',{name:'完成',exact:true}).click();
+    await page.locator('.cm-content').click();await page.keyboard.insertText('# 托盘退出验证\n\n保留退出前的页面。');
+    await page.evaluate(()=>window.requestQuit());await page.getByRole('alertdialog',{name:'是否保存更改？',exact:true}).waitFor();
+    await page.waitForFunction(()=>window.quitReveals===1);assert.equal(await page.evaluate(()=>window.quitConfirmations),0);
+    await page.getByRole('button',{name:'取消',exact:true}).click();assert.match(await page.locator('.cm-content').innerText(),/保留退出前的页面/);
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    const beforeQuit=await page.locator('.cm-content').innerText();await page.evaluate(()=>{window.quitReveals=0;window.requestQuit()});
+    await page.waitForFunction(()=>window.quitConfirmations===1);
+    assert.equal(await page.evaluate(()=>window.quitReveals),0);assert.equal(await page.locator('.cm-content').innerText(),beforeQuit);
+    assert.equal(await page.locator('.empty-workspace').count(),0);assert.deepEqual(errors,[]);
+    console.log('QUIT_UI_PASS: reveal only the unsaved prompt, cancel preserves edits, clean exit preserves the last page without revealing');
   }catch(error){const page=browser?.contexts()[0]?.pages()[0];if(page){console.error(await page.locator('body').innerText());await page.screenshot({path:'.cache/browser-notes-failure.png'}).catch(()=>{})}throw error}
   finally{await browser?.close();await new Promise(r=>server?server.close(r):r());if(child.exitCode===null){const stopped=new Promise(r=>child.once('exit',r));child.kill();await stopped}await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
 })().catch(e=>{console.error(e);process.exitCode=1});

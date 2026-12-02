@@ -45,7 +45,7 @@
 .material-detail .annotation-tools{gap:4px;flex-wrap:wrap;margin:12px 0}
 .material-detail .annotation-tools button{border:0;background:transparent;border-radius:5px;padding:6px 8px}
 .material-detail .annotation-tools button[aria-pressed=true]{background:#e0e9d6;color:#46683c}
-.material-detail .annotation-viewport{border-color:#dce2d4;border-radius:7px}
+.material-detail .annotation-viewport{width:fit-content;border-color:#dce2d4;border-radius:7px}
 .material-detail .annotation-output{gap:10px;padding:12px 0;margin:0;border-bottom:1px solid #e2e5d9;align-items:center;flex-wrap:wrap}
 .material-detail .annotation-output label{flex-direction:row;align-items:center;font-size:12px;gap:8px;min-width:0}
 .material-detail .annotation-output select{min-width:0;max-width:100%;font-size:12px;padding:6px;background:transparent;border-color:#dce2d4}
@@ -63,3 +63,15 @@
 .material-card>p{flex-wrap:wrap}
 .basket-footer{flex-wrap:wrap}
 .basket-footer>.actions{margin-left:auto}
+.material-detail{container-type:inline-size}
+.material-detail-grid,.material-visual{min-width:0}
+.material-visual>.annotation-editor{display:flow-root}
+.material-text-title{margin:12px 0;font-size:14px;font-weight:500;color:var(--ink-text)}
+@container (min-width:880px){
+  .material-detail-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:28px}
+  .material-detail-grid>.annotation-text-composer{padding:0 0 16px 24px;border-left:1px solid #dce2d4;position:sticky;top:0;min-width:0}
+  .material-detail-grid>.annotation-text-composer>.annotation-text-header{margin-top:0}
+  .material-detail-grid .material-text-title{margin-top:0}
+  .material-detail-grid>.annotation-text-composer>.actions{margin-top:0;display:grid;grid-template-columns:1fr 1fr}
+  .material-detail-grid .material-text textarea{height:180px;max-height:360px}
+}
