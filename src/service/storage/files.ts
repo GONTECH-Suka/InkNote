@@ -17,15 +17,16 @@ export const disk: FileSystem = {
 export const hash = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
 export class LibraryFiles {
-  constructor(readonly root: string, private readonly fs: FileSystem = disk) {}
+  constructor(readonly root: string, private readonly fs: FileSystem = disk, private readonly runtimeRoot = root) {}
 
   async path(ref: string, scope?: 'assets' | 'notes'): Promise<string> {
-    const target = resolve(this.root, ref);
-    const inside = (path: string, base = this.root) => {
+    const baseRoot = !scope && /^(cache|\.staging)(\/|$)/.test(ref) ? this.runtimeRoot : this.root;
+    const target = resolve(baseRoot, ref);
+    const inside = (path: string, base = baseRoot) => {
       const rel = relative(base, path);
       return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     };
-    const permitted = scope ? resolve(this.root, scope) : this.root;
+    const permitted = scope ? resolve(baseRoot, scope) : baseRoot;
     if (!inside(target) || !inside(target, permitted)) throw new Error('PATH_NOT_ALLOWED');
     let real: string;
     try { real = await realpath(target); }

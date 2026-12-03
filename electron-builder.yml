@@ -1,17 +1,35 @@
 appId: com.inknote.desktop
 productName: InkNote
+compression: maximum
+electronLanguages:
+  - zh-CN
+  - en-US
+afterPack: build/check-package.cjs
 directories:
   output: release
 files:
   - out/**
   - resources/**
   - package.json
+  - '!node_modules/better-sqlite3/deps/**'
+  - '!node_modules/better-sqlite3/src/**'
+  - '!node_modules/better-sqlite3/prebuilds/darwin-*.node'
+  - '!node_modules/better-sqlite3/prebuilds/linux*.node'
+  - '!node_modules/better-sqlite3/prebuilds/win32-arm64.node'
 asarUnpack:
   - node_modules/better-sqlite3/**
   - node_modules/sharp/**
   - node_modules/@img/**
 win:
+  icon: resources/inknote.ico
   target: nsis
 nsis:
+  installerIcon: resources/inknote.ico
+  uninstallerIcon: resources/inknote.ico
   oneClick: false
+  perMachine: false
+  allowElevation: false
+  packElevateHelper: false
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
   allowToChangeInstallationDirectory: true

@@ -1,6 +1,20 @@
 import type { Result } from '../../shared/contracts';
 
 const messages: Record<string, string> = {
+  "WORKSPACE_BUSY": "工作区正在保存、生成或备份，请等待完成后再试。",
+  "WORKSPACE_IDENTITY_INVALID": "工作区标识无法读取，请从完整备份恢复，已有文件不会被覆盖。",
+  "WORKSPACE_IDENTITY_MISSING": "这个目录缺少原工作区的标识。管理数据已保留，请打开移动后的完整工作区，或导入备份。",
+  "WORKSPACE_METADATA_MISSING": "这台电脑没有该工作区的管理数据，请导入完整工作区备份。",
+  "WORKSPACE_COPY_CONFLICT": "原工作区目录仍存在。若要创建独立副本，请使用备份和导入。",
+  "WORKSPACE_LOCATION_INVALID": "请选择程序安装目录和应用数据目录以外的文件夹保存笔记。",
+  "COPY_VERIFICATION_FAILED": "迁移备份校验未通过，原工作区未被清理。请检查磁盘空间后重试。",
+  "WORKSPACE_TARGET_NOT_EMPTY": "目标文件夹不是空的，请选择一个新的空文件夹，已有文件不会被覆盖。",
+  "BACKUP_INVALID": "备份无法读取或内容已损坏，未覆盖已有工作区。请重新选择完整备份。",
+  "BACKUP_NOT_COMPATIBLE": "此备份格式暂不支持，请使用对应版本的 InkNote 打开。",
+  "BACKUP_INCOMPLETE": "备份缺少笔记、图片或 AI 结果文件，请重新备份后导入。",
+  "BACKUP_DESTINATION_INVALID": "请将备份保存到笔记、图片和应用数据目录以外的位置。",
+  "BACKUP_SOURCE_CHANGED": "备份所需的笔记、图片或 AI 结果文件缺失，备份未完成。已有备份未被覆盖。",
+  "BACKUP_FAILED": "工作区备份未能完成，请检查保存位置、权限和磁盘空间。",
   "INVALID_MATERIAL_COLLECTION_NAME": "素材集名称需为 1–80 个字符，不能只有空格或包含换行。",
   "MATERIAL_COLLECTION_NAME_EXISTS": "已有同名素材集，请换一个名称。",
   "MATERIAL_COLLECTION_NOT_FOUND": "这个素材集已被删除，请刷新列表后重试。",

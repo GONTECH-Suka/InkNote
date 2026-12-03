@@ -8,11 +8,16 @@ import { randomUUID } from 'node:crypto';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('UTILITY_PROCESS_REQUIRED');
-const [root, epoch, expectedExisting] = process.argv.slice(2);
+const [root, epoch, expectedExisting, dataRoot, importSource] = process.argv.slice(2);
 let phase: 'loadingModules' | 'openingLibrary' = 'loadingModules';
 async function boot() {
 const { openLibrary } = await import('./library');
 phase = 'openingLibrary';
+if (importSource) {
+  if (!dataRoot) throw Error('BACKUP_NOT_AVAILABLE');
+  const { importWorkspaceBackup } = await import('./storage/backup');
+  await importWorkspaceBackup({ source: importSource, targetRoot: root, dataRoot });
+}
 const modelRequests = new Map<string, { resolve(value: unknown): void; reject(cause: Error): void; timer: ReturnType<typeof setTimeout> }>();
 function modelRequest<T>(action: string, payload: unknown): Promise<T> { const rpcId = randomUUID(); return new Promise((resolve, reject) => {
   const timer = setTimeout(() => { modelRequests.delete(rpcId); reject(new ModelError('MODEL_CONFIGURATION_UNAVAILABLE')); }, 20000);
@@ -22,7 +27,7 @@ const modelRuntime: ModelRuntime = {
   getConfiguration: () => modelRequest<PublicModelConfiguration>('getConfiguration', {}), getRequestConfig: revision => modelRequest<RequestModelConfiguration>('getRequestConfig', { revision }),
   recordTestResult: (revision, kind, result) => modelRequest<void>('recordTestResult', { revision, kind, result }),
 };
-const library = await openLibrary({ selectedRoot: root, expectedExisting: expectedExisting === '1', modelRuntime });
+const library = await openLibrary({ selectedRoot: root, dataRoot, expectedExisting: expectedExisting === '1', modelRuntime });
 const sessions = new Map<string, LibrarySession>();
 const tasks = new Set<Promise<void>>();
 parent.on('message', event => {
@@ -31,8 +36,17 @@ parent.on('message', event => {
   }
   const task = (async () => {
     const message = event.data as { requestId: string; epoch: string; owner: string;
-      command: Command | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage'; payload: unknown };
+      command: Command | 'discardCaptured' | 'backupWorkspace' | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage'; payload: unknown };
     if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
+    if (message.command === 'discardCaptured') {
+      const parsed = commandSchemas['materials.get'].safeParse(message.payload);
+      const result = message.epoch === epoch && parsed.success ? await library.discardCaptured(parsed.data) : { ok: false, error: { code: 'INVALID_COMMAND', messageKey: 'INVALID_COMMAND', actions: [] } };
+      parent.postMessage({ requestId: message.requestId, epoch, result }); return;
+    }
+    if (message.command === 'backupWorkspace') {
+      if (message.epoch !== epoch || typeof (message.payload as {destination?: unknown})?.destination !== 'string') return;
+      parent.postMessage({ requestId: message.requestId, epoch, result: await library.backup(message.payload as {destination: string}) }); return;
+    }
     if (message.epoch === epoch && message.command === 'readPreviewImage') { parent.postMessage({ requestId: message.requestId, epoch, result: await library.readPreviewImage(message.owner, message.payload as { previewId: string; imageId: string }) }); return; }
     if (message.command === 'readPreviewImage') return;
     if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {

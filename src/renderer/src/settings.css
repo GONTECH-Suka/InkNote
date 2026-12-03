@@ -105,7 +105,7 @@ dialog.settings-dialog {
 .settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 30px; flex-shrink: 0; border-top: 1px solid #e6eadc; background: #f7f8f1; }
 .settings-footer>span { display: inline-flex; align-items: center; gap: 7px; color: #a1ad92; font-size: 12px; }
 .settings-footer-dot { width: 4px; height: 4px; border-radius: 50%; background: #97ad80; }
-.settings-footer>button { min-width: 72px; font-size: 13px; padding: 9px 18px; }
+.settings-footer>button { margin-left: auto; min-width: 72px; font-size: 13px; padding: 9px 18px; }
 .settings-dialog button:focus-visible { outline: 2px solid #8da97a; outline-offset: 3px; }
 @media (max-width: 1100px) {
   dialog.settings-dialog { width: calc(100vw - 40px); height: calc(100vh - 40px); }
@@ -131,3 +131,9 @@ dialog.settings-dialog {
   .settings-page-heading h2 { font-size: 23px; }
 }
 .settings-footer>span{min-width:0;flex-wrap:wrap}
+.workspace-data-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+.workspace-data-actions button{min-height:44px}
+.workspace-data-card .settings-feedback{display:flex;align-items:center;gap:10px;margin-bottom:0}
+.workspace-data-spinner{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:workspace-data-spin .8s linear infinite;flex-shrink:0}
+@keyframes workspace-data-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.workspace-data-spinner{animation:none;border-right-color:currentColor;opacity:.6}}

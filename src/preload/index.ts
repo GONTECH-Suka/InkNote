@@ -71,6 +71,8 @@ const bridge: InkNoteBridge = {
     updateMemberships:input=>invoke('collections.updateMemberships',input),
   },
   runtime: {
+    backupLibrary: () => ipcRenderer.invoke('inknote:runtime:backupLibrary'),
+    async importLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:importLibrary'); if (response.ok) epoch = response.value.libraryEpoch; return response; },
     async getState() { const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState'); epoch = state.libraryEpoch; return state; },
     async chooseLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:chooseLibrary');
       if (response.ok) epoch = response.value.libraryEpoch; return response; },

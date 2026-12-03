@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <title>InkNote</title>
+  <rect width="64" height="64" rx="14" fill="#355c46"/>
+  <path d="M27 12H52L50.5 16H43L31 48H39L37.5 52H10L11.5 48H19L31 16H25.5Z" fill="#fffefa"/>
+</svg>

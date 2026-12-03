@@ -3,10 +3,9 @@
   "version": "0.1.0",
   "description": "InkNote local multimodal notes desktop app",
   "main": "./out/main/index.js",
-  "directories": {
-    "doc": "docs"
-  },
   "scripts": {
+    "icons": "node scripts/generate-icons.cjs",
+    "prebuild": "npm run icons",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
@@ -14,12 +13,15 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "check": "npm run typecheck && npm run lint && npm test && npm run build && npm run test:built",
+    "check": "npm run typecheck && npm run lint && npm test && npm run test:build-output && npm run test:built",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:browser": "node scripts/browser-smoke.cjs",
     "pack:win": "npm run build && electron-builder --win --dir",
+    "dist:win": "npm run build && electron-builder --win nsis",
     "test:service": "electron scripts/service-smoke.cjs",
-    "test:built": "node --test tests/built-service.test.cjs"
+    "test:built": "node --test tests/built-service.test.cjs",
+    "test:build-output": "node --test tests/build-output.test.cjs",
+    "pack:check": "node scripts/package-size.cjs release/win-unpacked --check"
   },
   "repository": {
     "type": "git",
@@ -55,21 +57,21 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0",
     "vite": "^7.3.8",
-    "vitest": "^5.1.2"
-  },
-  "dependencies": {
-    "@codemirror/commands": "^6.11.2",
-    "@codemirror/lang-markdown": "^6.5.3",
-    "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.2",
-    "better-sqlite3": "^13.2.0",
-    "get-windows": "^10.0.0",
-    "konva": "^10.11.0",
-    "openai": "^7.65.0",
+    "vitest": "^5.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-konva": "^19.3.2",
     "react-markdown": "^10.1.0",
+    "konva": "^10.11.0",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "get-windows": "^10.0.0",
+    "openai": "^7.65.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "sharp": "^0.35.6",

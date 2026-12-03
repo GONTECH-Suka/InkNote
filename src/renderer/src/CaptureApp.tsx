@@ -15,7 +15,6 @@ export function CaptureApp() {
   const [view, setView] = useState<CaptureView | null>(null); const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [material, setMaterial] = useState<MaterialSnapshot | null>(null); const [selection, setSelection] = useState<RectPx | null>(null);
   const [loaded, setLoaded] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  const [closeConfirmation, setCloseConfirmation] = useState(false);
   const [renaming, setRenaming] = useState(false), [name, setName] = useState(''), [nameError, setNameError] = useState('');
   const nameInput = useRef<HTMLInputElement>(null);
   useEffect(() => { if (renaming) nameInput.current?.select(); }, [renaming]);
@@ -24,6 +23,7 @@ export function CaptureApp() {
   const [toolHeight, setToolHeight] = useState(140);
   const image = useRef<HTMLImageElement>(null); const startPoint = useRef<Point | null>(null);
   const editor = useRef<MaterialEditorHandle>(null); const lockedSelection = useRef(false);
+  const publishing = useRef(false), cancelling = useRef(false);
   useEffect(() => {
     let active = true;
     if (!capture) { setError('截图暂时无法使用，请重新启动应用后再试。'); return; }
@@ -39,26 +39,26 @@ export function CaptureApp() {
     window.addEventListener('resize', resize);
     return () => { active = false; window.removeEventListener('resize', resize); };
   }, []);
-  async function cancel(discard = false) {
-    if (busy || !view || !capture) return;
+  async function cancel() {
+    if (cancelling.current || busy && !publishing.current || !view || !capture) return;
+    cancelling.current = true;
     setBusy(true); setError('');
     try {
-      if (!discard) {
-        try { await editor.current?.flush(); }
-        catch (cause) { setCloseConfirmation(true); throw cause; }
-      }
       read(await capture.cancel({ captureSessionId: view.captureSessionId }));
     }
-    catch (cause) { setError(errorMessage(cause, '截图未能完成，请重新截图。')); setBusy(false); }
+    catch (cause) { cancelling.current = false; setError(errorMessage(cause, '截图未能取消，请重试。')); setBusy(false); }
   }
   const cancelRef = useRef(cancel); cancelRef.current = cancel;
   useEffect(() => window.inknote.runtime.onCloseRequested(() => { void cancelRef.current(); }), []);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (view?.state === 'selecting' && event.key === 'Escape') { event.preventDefault(); void cancelRef.current(); }
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || document.querySelector('[role="menu"], [role="listbox"], dialog[open]')) return;
+      if (typeof CSS !== 'undefined' && CSS.supports?.('selector(select:open)') && document.querySelector('select:open')) return;
+      if (view && !renaming && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void cancelRef.current(); }
     };
-    window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [view?.state]);
+    window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true);
+  }, [view, renaming]);
   useEffect(() => {
     if (!tools) return;
     const panel = tools.parentElement!;
@@ -86,11 +86,14 @@ export function CaptureApp() {
   async function confirm(selected = selection) {
     if (!selected || !view || !capture || busy) return;
     setBusy(true); setError(''); lockedSelection.current = true;
+    publishing.current = true;
     try {
       const captured = read(await capture.confirm({ captureSessionId: view.captureSessionId, selection: selected }));
+      if (cancelling.current) return;
       setView({ ...view, state: 'editing', material: captured });
       setMaterial(read(await window.inknote.materials.get({ materialId: captured.materialId })));
-    } catch (cause) { setError(errorMessage(cause, '截图未能完成，请重新截图。')); } finally { setBusy(false); }
+    } catch (cause) { if (!cancelling.current) setError(errorMessage(cause, '截图未能完成，请重新截图。')); }
+    finally { publishing.current = false; if (!cancelling.current) setBusy(false); }
   }
   async function finish(action: 'basket' | 'draft') {
     if (!view || !capture || !material || busy) return;
@@ -129,10 +132,6 @@ export function CaptureApp() {
     {renaming && <ConfirmDialog title="命名截图" confirmLabel="保存名称" tone="primary" focusInput busy={busy} error={nameError} onCancel={() => setRenaming(false)} onConfirm={() => void saveName()}>
       <label className="capture-name-field">名称<input ref={nameInput} aria-label="截图名称" aria-invalid={Boolean(nameError)} value={name} maxLength={materialNameMaxLength} disabled={busy} onChange={event => { setName(event.target.value); setNameError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void saveName(); } }}/></label>
     </ConfirmDialog>}
-    {closeConfirmation && <ConfirmDialog title="标注尚未保存" confirmLabel="重试并关闭" alternativeLabel="放弃修改并关闭" cancelLabel="继续编辑" tone="primary" busy={busy} error={error}
-      onCancel={() => setCloseConfirmation(false)} onConfirm={() => void cancel()} onAlternative={() => void cancel(true)}>
-      <p><strong>放弃修改</strong>仅丢弃未保存的标注，已保存的截图和标注会保留。</p>
-    </ConfirmDialog>}
     <div className="capture-selection" aria-label="截图选区" onMouseDown={event => {
       if (editing || !loaded || busy || lockedSelection.current || event.button !== 0) return;
       startPoint.current = point(event); setSelection(null);
@@ -149,12 +148,12 @@ export function CaptureApp() {
     {editing ? <div className="capture-floating-toolbar" role="toolbar" aria-label="截图标注工具" style={{ left: toolLeft, top: toolTop, width: toolWidth }}>
       <div ref={setTools} />
       <div className="capture-finish"><button className="capture-name" aria-label="重命名截图" title={material ? `命名截图：${material.name}` : '命名截图'} disabled={busy || !material} onClick={() => { setName(material!.name); setNameError(''); setRenaming(true); }}><Icon name="image"/><span>{material?.name}</span><Icon name="edit"/></button><span className="capture-size">{selection?.width} × {selection?.height}</span>
-        <button className="capture-close" aria-label="关闭截图" title="关闭截图；已保存的截图和标注可在素材篮中继续编辑" disabled={busy} onClick={() => void cancel()}>×</button>
+        <button className="capture-close" aria-label="关闭截图" title="取消本次截图（Esc），不保留图片和标注" disabled={busy} onClick={() => void cancel()}>×</button>
         <button disabled={busy || !material} title="将截图放入编辑器，按当前保存方式保存笔记" onClick={() => void finish('draft')}>写笔记</button>
         <button className="primary" title="保存截图和标注，稍后在素材篮中整理" disabled={busy || !material} onClick={() => void finish('basket')}>存入素材篮</button></div>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div> : <div className="capture-selection-toolbar"><span>{selection ? `${selection.width} × ${selection.height} 像素` : '拖动框选 · 松开后直接标注 · Esc 取消'}</span>
-      <button disabled={busy} onClick={() => void cancel()}>取消截图</button>
+      <button disabled={busy && !publishing.current || cancelling.current} onClick={() => void cancel()}>取消截图</button>
       {busy && <span role="status">正在准备标注…</span>}
       {error && <button className="primary" disabled={busy || !selection || !loaded} onClick={() => void confirm()}>重试原选区</button>}
       {error && <p role="alert">{error}</p>}

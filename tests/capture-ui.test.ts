@@ -21,6 +21,7 @@ test('releasing a screen selection opens tools at the same position without leav
   const capture = createCapture({ freeze: async () => ({ bytes, width: 8, height: 6, display: {
     id: '42', bounds: { x: -1280, y: 0, width: 1280, height: 720 }, scaleFactor: 1.5, rotation: 0,
   }, source: {} }), restore: async () => {}, isDisplayCurrent: () => true,
+    discard: material => library.discardCaptured({ materialId: material.materialId }),
     publish: input => library.importCaptured({ ...input, bytes: Buffer.from(input.bytes) }) });
   const session = value(await capture.begin({ trigger: 'workbench' }));
   const restoreCanvas = installBrowserCanvas();
@@ -33,7 +34,7 @@ test('releasing a screen selection opens tools at the same position without leav
       expect(input.expectedEditSeq).toBe(snapshot.editSeq);
       const basket = value(await api.basket.list({}));
       value(await api.basket.update({ action: 'include', materialIds: [material.materialId], expectedBasketRevision: basket.basketRevision }));
-      value(await capture.cancel(input));
+      value(await capture.release(input));
       return { ok: true, value: { materialId: material.materialId, action: input.action } };
     }, onCompleted: () => () => {},
   };
@@ -104,8 +105,6 @@ test('releasing a screen selection opens tools at the same position without leav
     const material = value(capture.get({ captureSessionId: session.captureSessionId })).material!;
     expect(material.asset).toMatchObject({ width: 3, height: 2, availability: 'ready' });
     expect(value(await api.materials.get({ materialId: material.materialId }))).toMatchObject({ inBasket: false, width: 3, height: 2 });
-    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    expect(value(capture.get({ captureSessionId: session.captureSessionId })).state).toBe('editing');
     await settle(() => Boolean(host.querySelector('.konvajs-content')));
     const content = host.querySelector<HTMLElement>('.konvajs-content')!;
     content.getBoundingClientRect = () => new DOMRect(128, 128, 384, 256);

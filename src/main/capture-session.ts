@@ -9,10 +9,11 @@ interface CaptureAdapter {
   isDisplayCurrent(display: DisplaySnapshot): boolean;
   restore(): Promise<void>;
   publish(input: { importId: string; bytes: Uint8Array; selection: RectPx; source: MaterialSource; materialCollectionId?: string }): Promise<Result<CapturedMaterial>>;
+  discard(material: Pick<CapturedMaterial, 'materialId'>): Promise<Result<void>>;
 }
 function failure(code: string): Result<never> { return { ok: false, error: { code, messageKey: code, actions: [] } }; }
 export function createCapture(adapter: CaptureAdapter) {
-  let session: { view: CaptureView; importId: string; frame: FrozenCapture | null; materialCollectionId?: string; selection?: RectPx; pending?: Promise<Result<CapturedMaterial>> } | null = null;
+  let session: { view: CaptureView; importId: string; frame: FrozenCapture | null; materialCollectionId?: string; selection?: RectPx; pending?: Promise<Result<CapturedMaterial>>; cancelling?: Promise<Result<void>>; cancelRequested?: boolean } | null = null;
   return {
     get({ captureSessionId }: { captureSessionId: string }): Result<CaptureView> {
       return session?.view.captureSessionId === captureSessionId ? { ok: true, value: structuredClone(session.view) } : failure('CAPTURE_SESSION_INVALID');
@@ -43,6 +44,7 @@ export function createCapture(adapter: CaptureAdapter) {
     async confirm(input: { captureSessionId: string; selection: RectPx }): Promise<Result<CapturedMaterial>> {
       const current = session;
       if (!current || current.view.captureSessionId !== input.captureSessionId) return failure('CAPTURE_SESSION_INVALID');
+      if (current.cancelRequested) return failure('CANCELLED');
       let selection: RectPx;
       try { selection = pixelCrop(input.selection, current.view); } catch (error) { return failure((error as Error).message); }
       if (current.selection && JSON.stringify(current.selection) !== JSON.stringify(selection)) return failure('CAPTURE_SELECTION_CHANGED');
@@ -58,16 +60,33 @@ export function createCapture(adapter: CaptureAdapter) {
           if (result.ok) { current.view.material = result.value; current.view.state = 'editing'; current.frame = null; }
           else current.view.state = 'selecting';
           current.pending = undefined;
-          return result;
+          return current.cancelRequested ? failure('CANCELLED') : result;
         });
       current.pending = pending;
       return pending;
     },
     async cancel({ captureSessionId }: { captureSessionId: string }): Promise<Result<void>> {
+      const current = session;
+      if (!current || current.view.captureSessionId !== captureSessionId) return failure('CAPTURE_SESSION_INVALID');
+      if (current.cancelling) return current.cancelling;
+      current.cancelRequested = true;
+      const task = (async (): Promise<Result<void>> => {
+        await current.pending;
+        if (current.selection) {
+          const removed = await adapter.discard({ materialId: current.importId });
+          if (!removed.ok) return removed;
+        }
+        if (session === current) session = null;
+        current.frame = null; await adapter.restore();
+        return { ok: true, value: undefined };
+      })().catch(() => failure('STORAGE_UNAVAILABLE'));
+      current.cancelling = task;
+      try { return await task; } finally { current.cancelling = undefined; }
+    },
+    async release({ captureSessionId }: { captureSessionId: string }): Promise<Result<void>> {
       if (!session || session.view.captureSessionId !== captureSessionId) return failure('CAPTURE_SESSION_INVALID');
-      if (session.pending) return failure('CAPTURE_PUBLISHING');
-      session = null; await adapter.restore();
-      return { ok: true, value: undefined };
+      if (session.pending || session.cancelRequested) return failure('CAPTURE_BUSY');
+      session = null; await adapter.restore(); return { ok: true, value: undefined };
     },
   };
 }

@@ -1,0 +1,313 @@
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { openLibrary, type Library } from '../src/service/library';
+import type { Result } from '../src/shared/contracts';
+import { disk } from '../src/service/storage/files';
+import { importWorkspaceBackup } from '../src/service/storage/backup';
+import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import sharp from 'sharp';
+import Database from 'better-sqlite3';
+import { generationFixture } from './support/generation-fixture';
+
+const value = <T>(r: Result<T>): T => { if (!r.ok) throw Error(r.error.code); return r.value; };
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+async function fixture() {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-central-'));
+  cleanups.push(() => rm(folder, { recursive: true, force: true }));
+  const dataRoot = join(folder, 'app-data'), a = join(folder, '工作区甲'), b = join(folder, '工作区乙');
+  await mkdir(a); await mkdir(b);
+  return { folder, dataRoot, a, b };
+}
+async function open(selectedRoot: string, dataRoot: string, expectedExisting = false) {
+  const library = await openLibrary({ selectedRoot, dataRoot, expectedExisting });
+  cleanups.push(async () => library.close()); return library;
+}
+async function save(library: Library, text: string) {
+  const api = library.connect('window'), draft = value(await api.drafts.open({ intent: 'create' }));
+  const lease = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: lease.leaseId, editSeq: 1,
+    content: { bodyMarkdown: text, attachmentAssetIds: [] } }));
+  return value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 })).noteId!;
+}
+
+test('two workspaces share one database, keep their content isolated and reopen without workspace caches', async () => {
+  const { a, b, dataRoot } = await fixture();
+  const first = await open(a, dataRoot), second = await open(b, dataRoot);
+  const noteId = await save(first, '# 工作区甲的笔记');
+  await save(second, '# 工作区乙的笔记');
+  expect(value(await first.connect('read').notes.search({ query: '' })).items.map(n => n.title)).toEqual(['工作区甲的笔记']);
+  expect(value(await second.connect('read').notes.search({ query: '' })).items.map(n => n.title)).toEqual(['工作区乙的笔记']);
+  expect(await second.connect('read').notes.read({ noteId })).toMatchObject({ ok: false, error: { code: 'NOTE_NOT_FOUND' } });
+  first.close(); second.close();
+  const reopened = await open(a, dataRoot, true);
+  expect(value(await reopened.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 工作区甲的笔记');
+  for (const root of [a, b]) for (const name of ['library.sqlite', 'cache', '.staging']) expect(await readdir(root)).not.toContain(name);
+  expect((await readdir(dataRoot)).filter(name => name.endsWith('.sqlite'))).toEqual(['library.sqlite']);
+});
+
+test('opening a moved directory keeps note and collection identity, while the old path fails without erasing data', async () => {
+  const { a, b, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot);
+  const noteId = await save(original, '# 移动后保留');
+  const api = original.connect('window');
+  const collection = value(await api.collections.create({ name: '学习笔记' }));
+  value(await api.collections.updateMemberships({ noteIds: [noteId], changes: [{ collectionId: collection.id, included: true }] }));
+  original.close();
+  const moved = join(folder, '新位置'); await rename(a, moved);
+  await expect(open(a, dataRoot, true)).rejects.toMatchObject({ code: 'ENOENT' });
+  const reopened = await open(moved, dataRoot);
+  expect(value(await reopened.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 移动后保留');
+  expect(value(await reopened.connect('read').collections.list({}))).toEqual([{ ...collection, noteCount: 1 }]);
+  const other = await open(b, dataRoot);
+  expect(value(await other.connect('read').collections.list({}))).toEqual([]);
+});
+
+test('upgrading an old workspace preserves notes and classifications, backs up first and removes its old database and caches', async () => {
+  const { a, dataRoot } = await fixture();
+  const legacy = await openLibrary({ selectedRoot: a }); cleanups.push(async () => legacy.close());
+  const noteId = await save(legacy, '# 原文逐字保留');
+  const group = value(await legacy.connect('legacy').collections.create({ name: '原分类' }));
+  await writeFile(join(a, 'cache', 'old-cache'), 'temporary'); legacy.close();
+  const upgraded = await open(a, dataRoot, true);
+  expect(value(await upgraded.connect('new').notes.read({ noteId })).bodyMarkdown).toBe('# 原文逐字保留');
+  expect(value(await upgraded.connect('new').collections.list({}))).toEqual([group]);
+  for (const name of ['library.sqlite', 'library.sqlite-wal', 'library.sqlite-shm', 'cache', '.staging']) expect(await readdir(a)).not.toContain(name);
+  const backups = await readdir(join(dataRoot, 'migration-backups'), { recursive: true });
+  expect(backups.some(name => name.endsWith('library.sqlite'))).toBe(true);
+  upgraded.close();
+  expect(value(await (await open(a, dataRoot, true)).connect('again').notes.read({ noteId })).bodyMarkdown).toBe('# 原文逐字保留');
+});
+
+test('a failed migration backup leaves the old workspace readable and a retry imports its real content', async () => {
+  const { a, dataRoot } = await fixture();
+  const legacy = await openLibrary({ selectedRoot: a }); cleanups.push(async () => legacy.close());
+  const noteId = await save(legacy, '# 备份失败不能丢失'); legacy.close();
+  await expect(openLibrary({ selectedRoot: a, dataRoot, expectedExisting: true, fileSystem: {
+    ...disk, async writeAtomic(path, bytes) { if (path.includes('migration-backups')) throw Error('disk full'); await disk.writeAtomic(path, bytes); },
+  } })).rejects.toThrow('disk full');
+  expect(await readdir(a)).toContain('library.sqlite');
+  const stillOld = await openLibrary({ selectedRoot: a, expectedExisting: true }); cleanups.push(async () => stillOld.close());
+  expect(value(await stillOld.connect('old').notes.read({ noteId })).bodyMarkdown).toBe('# 备份失败不能丢失'); stillOld.close();
+  const upgraded = await open(a, dataRoot, true);
+  expect(value(await upgraded.connect('new').notes.read({ noteId })).bodyMarkdown).toBe('# 备份失败不能丢失');
+});
+
+test('a workspace backup restores notes, image bytes, material names and collections as an independent workspace', async () => {
+  const { a, b, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot), api = original.connect('window');
+  const png = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#fff' } }).png().toBuffer();
+  const material = value(await original.importCaptured({ importId: randomUUID(), bytes: png }));
+  const info = value(await api.materials.get({ materialId: material.materialId }));
+  value(await api.materials.rename({ materialId: info.id, expectedName: info.name, name: '自定义图片名' }));
+  const noteId = await save(original, `# 完整迁移\n\n![图片](../assets/${material.asset.assetId}.png)`);
+  const group = value(await api.collections.create({ name: '迁移笔记集' }));
+  value(await api.collections.updateMemberships({ noteIds: [noteId], changes: [{ collectionId: group.id, included: true }] }));
+  const backupPath = join(folder, '工作区.inknote');
+  value(await original.backup({ destination: backupPath }));
+  await importWorkspaceBackup({ source: backupPath, targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true), restoredApi = restored.connect('new');
+  expect(value(await restoredApi.notes.read({ noteId })).bodyMarkdown).toContain('# 完整迁移');
+  expect(value(await restoredApi.materials.get({ materialId: info.id })).name).toBe('自定义图片名');
+  expect(value(await restoredApi.collections.list({}))).toEqual([{ ...group, noteCount: 1 }]);
+  expect(Buffer.from(value(await restored.readAsset({ assetId: material.asset.assetId })).bytes)).toEqual(png);
+  value(await restoredApi.collections.rename({ collectionId: group.id, name: '独立副本' }));
+  expect(value(await api.collections.list({}))[0].name).toBe('迁移笔记集');
+  for (const name of ['library.sqlite', 'cache', '.staging']) expect(await readdir(b)).not.toContain(name);
+});
+
+test('a corrupt backup and a nonempty import directory never replace existing files or existing workspaces', async () => {
+  const { a, b, folder, dataRoot } = await fixture();
+  const library = await open(a, dataRoot), noteId = await save(library, '# 不得覆盖');
+  const source = join(folder, 'backup.inknote'); value(await library.backup({ destination: source }));
+  await writeFile(join(b, 'user.txt'), '保留文件');
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot })).rejects.toThrow('WORKSPACE_TARGET_NOT_EMPTY');
+  expect(await readFile(join(b, 'user.txt'), 'utf8')).toBe('保留文件');
+  await rm(join(b, 'user.txt'));
+  const bytes = await readFile(source); await writeFile(source, bytes.subarray(0, bytes.length - 12));
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot })).rejects.toThrow('BACKUP_INVALID');
+  expect(await readdir(b)).toEqual([]);
+  expect(value(await library.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 不得覆盖');
+});
+
+test('an incompatible central database is rejected without changing it or creating a workspace identity', async () => {
+  const { a, dataRoot } = await fixture(); await mkdir(dataRoot);
+  const path = join(dataRoot, 'library.sqlite'), foreign = new Database(path);
+  foreign.exec('CREATE TABLE other_application(secret TEXT)'); foreign.close();
+  const before = await readFile(path);
+  await expect(open(a, dataRoot)).rejects.toThrow('LIBRARY_NOT_COMPATIBLE');
+  expect(await readFile(path)).toEqual(before);
+  expect(await readdir(a)).toEqual([]);
+});
+
+test('import works when the selected workspace is on a different drive from application data', async () => {
+  const { a, dataRoot, folder } = await fixture();
+  const library = await open(a, dataRoot), noteId = await save(library, '# 跨盘导入');
+  const source = join(folder, 'backup.inknote'); value(await library.backup({ destination: source }));
+  const scratch = join(process.cwd(), '.cache'); await mkdir(scratch, { recursive: true });
+  const target = await mkdtemp(join(scratch, 'cross-drive-import-'));
+  cleanups.push(() => rm(target, { recursive: true, force: true }));
+  await importWorkspaceBackup({ source, targetRoot: target, dataRoot });
+  expect(value(await (await open(target, dataRoot, true)).connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 跨盘导入');
+});
+
+test('backup includes completed unadopted AI results and editable material annotations without requiring model credentials to restore', async () => {
+  const { folder, b, dataRoot } = await fixture();
+  const generated = await generationFixture({ dataRoot }); cleanups.push(() => generated.close());
+  const material = value(await generated.api.materials.get({ materialId: generated.image.materialId }));
+  value(await generated.api.materials.updateAnnotations({ materialId: material.id, expectedEditSeq: material.editSeq,
+    annotations: { schemaVersion: 1, items: [{ id: randomUUID(), kind: 'question', text: '这部分为什么重要？' }], crops: [] }, source: {} }));
+  const preview = value(await generated.prepare()), job = value(await generated.api.generation.start({ previewId: preview.previewId }));
+  expect((await generated.wait(job.jobId)).state).toBe('completed');
+  const before = value(await generated.api.generation.getCandidate({ jobId: job.jobId }));
+  const source = join(folder, 'ai-backup.inknote'); value(await generated.library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true), api = restored.connect('different-owner');
+  value(await api.drafts.acquireEditor({ draftId: generated.file.id }));
+  expect(value(await api.generation.getCandidate({ jobId: job.jobId }))).toEqual(before);
+  expect(value(await api.materials.get({ materialId: material.id })).annotations.items[0]).toMatchObject({ text: '这部分为什么重要？' });
+});
+
+test('migration verifies backup file bytes before it removes the old database', async () => {
+  const { a, dataRoot } = await fixture();
+  const legacy = await openLibrary({ selectedRoot: a }); cleanups.push(async () => legacy.close());
+  const noteId = await save(legacy, '# 备份必须逐字一致'); legacy.close();
+  await expect(openLibrary({ selectedRoot: a, dataRoot, expectedExisting: true, fileSystem: {
+    ...disk, async writeAtomic(path, bytes) { await disk.writeAtomic(path, path.includes('migration-backups') && path.endsWith('.md') ? Buffer.from('损坏写入') : bytes); },
+  } })).rejects.toThrow('COPY_VERIFICATION_FAILED');
+  expect(await readdir(a)).toContain('library.sqlite');
+  const old = await openLibrary({ selectedRoot: a, expectedExisting: true }); cleanups.push(async () => old.close());
+  expect(value(await old.connect('old').notes.read({ noteId })).bodyMarkdown).toBe('# 备份必须逐字一致');
+});
+
+test('opening existing note files without their metadata cannot silently create an empty workspace', async () => {
+  const { a, dataRoot } = await fixture(); await mkdir(join(a, 'notes'));
+  await writeFile(join(a, 'notes', 'existing.md'), '# 不能当成空库');
+  await expect(open(a, dataRoot)).rejects.toThrow('WORKSPACE_METADATA_MISSING');
+  expect(await readFile(join(a, 'notes', 'existing.md'), 'utf8')).toBe('# 不能当成空库');
+  expect(await readdir(a)).not.toContain('.inknote-workspace.json');
+});
+
+test('retrying an interrupted migration never reimports a leftover old database over newer central edits', async () => {
+  const { a, dataRoot } = await fixture();
+  const legacy = await openLibrary({ selectedRoot: a }); cleanups.push(async () => legacy.close());
+  const noteId = await save(legacy, '# 旧版本'); legacy.close();
+  const oldBytes = await readFile(join(a, 'library.sqlite'));
+  await expect(openLibrary({ selectedRoot: a, dataRoot, expectedExisting: true, fileSystem: {
+    ...disk, async writeAtomic(path, bytes) { if (path.endsWith('.inknote-workspace.json')) throw Error('identity write failed'); await disk.writeAtomic(path, bytes); },
+  } })).rejects.toThrow('identity write failed');
+  expect(await readdir(a)).toContain('library.sqlite');
+  const retry = await open(a, dataRoot, true), api = retry.connect('new');
+  const draft = value(await api.drafts.open({ intent: 'edit', noteId })), editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: draft.editSeq + 1, content: { bodyMarkdown: '# 中央库最新修改', attachmentAssetIds: [] } }));
+  value(await api.notes.save({ draftId: draft.id, expectedEditSeq: draft.editSeq + 1 })); retry.close();
+  await writeFile(join(a, 'library.sqlite'), oldBytes);
+  const reopened = await open(a, dataRoot, true);
+  expect(value(await reopened.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 中央库最新修改');
+});
+
+test('missing image files fail a full backup without replacing an earlier valid backup', async () => {
+  const { a, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  const material = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
+  const destination = join(folder, 'backup.inknote'); value(await library.backup({ destination }));
+  const before = await readFile(destination);
+  await rm(join(a, 'assets', `${material.asset.assetId}.png`));
+  expect(await library.backup({ destination })).toMatchObject({ ok: false, error: { code: 'BACKUP_SOURCE_CHANGED' } });
+  expect(await readFile(destination)).toEqual(before);
+});
+
+test('recreating the old empty path after a move cannot capture the original workspace identity', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot), noteId = await save(original, '# 工作区身份不能被空目录占用'); original.close();
+  const moved = join(folder, 'moved'); await rename(a, moved); await mkdir(a);
+  await expect(open(a, dataRoot)).rejects.toThrow('WORKSPACE_IDENTITY_MISSING');
+  const reopened = await open(moved, dataRoot);
+  expect(value(await reopened.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 工作区身份不能被空目录占用');
+});
+
+test('a backup destination through a directory junction cannot overwrite a note', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const library = await open(a, dataRoot), noteId = await save(library, '# 正文不得被备份覆盖');
+  const alias = join(folder, 'alias'); await symlink(join(a, 'notes'), alias, 'junction');
+  const [filename] = await readdir(join(a, 'notes'));
+  expect(await library.backup({ destination: join(alias, filename) })).toMatchObject({ ok: false, error: { code: 'BACKUP_DESTINATION_INVALID' } });
+  expect(value(await library.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 正文不得被备份覆盖');
+});
+
+test('a checksummed archive missing essential metadata is rejected before publishing an unusable workspace', async () => {
+  const { b, folder, dataRoot } = await fixture();
+  const header = `${JSON.stringify({ type: 'header', format: 'InkNoteBackup', version: 1, schemaVersion: 10 })}\n`;
+  const end = `${JSON.stringify({ type: 'end', sha256: createHash('sha256').update(header).digest('hex') })}\n`;
+  const source = join(folder, 'incomplete.inknote'); await writeFile(source, gzipSync(header + end));
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot })).rejects.toThrow('BACKUP_INVALID');
+  expect(await readdir(b)).toEqual([]);
+});
+
+test('a failed identity write during import removes temporary workspace data and permits a clean retry', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  const noteId = await save(library, '# 导入失败后保留原库'), source = join(folder, 'backup.inknote'); value(await library.backup({ destination: source }));
+  const before = await readdir(join(dataRoot, 'workspaces'));
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot, fileSystem: {
+    ...disk, async writeAtomic(path, bytes) { if (path.endsWith('.inknote-workspace.json')) throw Object.assign(Error('disk full'), { code: 'ENOSPC' }); await disk.writeAtomic(path, bytes); },
+  } })).rejects.toThrow('ENOSPC');
+  expect(await readdir(b)).toEqual([]);
+  expect(await readdir(join(dataRoot, 'workspaces'))).toEqual(before);
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  expect(value(await (await open(b, dataRoot, true)).connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 导入失败后保留原库');
+});
+
+test('invalid annotation metadata is rejected even when file hashes and the archive checksum are valid', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
+  const source = join(folder, 'backup.inknote'); value(await library.backup({ destination: source }));
+  const records = gunzipSync(await readFile(source)).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  records.find(row => row.type === 'row' && row.table === 'materials').row.annotations_json = '{}';
+  const body = records.slice(0, -1).map(record => `${JSON.stringify(record)}\n`).join('');
+  await writeFile(source, gzipSync(body + JSON.stringify({ type: 'end', sha256: createHash('sha256').update(body).digest('hex') }) + '\n'));
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot })).rejects.toThrow('BACKUP_INVALID');
+  expect(await readdir(b)).toEqual([]);
+});
+
+test('normal deletion of an unused material does not make an untouched workspace fail backup', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
+  const material = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
+  const basket = value(await api.basket.list({}));
+  value(await api.materials.remove({ materialIds: [material.materialId], expectedBasketRevision: basket.basketRevision }));
+  const backup = await library.backup({ destination: join(folder, 'backup.inknote') });
+  expect(backup.ok, backup.ok ? '' : backup.error.code).toBe(true);
+  await importWorkspaceBackup({ source: join(folder, 'backup.inknote'), targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true);
+  expect(value(await restored.connect('read').basket.list({})).items).toEqual([]);
+  expect(await restored.connect('read').materials.get({ materialId: material.materialId })).toMatchObject({ ok: false, error: { code: 'MATERIAL_NOT_FOUND' } });
+});
+
+test('backup after deleting a material preserves live images and collections in the imported workspace', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
+  const png = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#fff' } }).png().toBuffer();
+  const removed = value(await library.importCaptured({ importId: randomUUID(), bytes: png }));
+  const kept = value(await library.importCaptured({ importId: randomUUID(), bytes: png }));
+  const noteId = await save(library, `# 保留的笔记\n\n![保留](../assets/${kept.asset.assetId}.png)`);
+  const group = value(await api.materialCollections.create({ name: '保留的素材集' }));
+  value(await api.materialCollections.updateMemberships({ materialIds: [kept.materialId], changes: [{ collectionId: group.id, included: true }] }));
+  value(await api.materials.remove({ materialIds: [removed.materialId], expectedBasketRevision: value(await api.basket.list({})).basketRevision }));
+  const source = join(folder, 'backup.inknote'); value(await library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true), read = restored.connect('read');
+  expect(value(await read.notes.read({ noteId })).images[0].availability).toBe('ready');
+  expect(value(await read.materials.get({ materialId: kept.materialId })).collectionIds).toEqual([group.id]);
+  expect(Buffer.from(value(await restored.readAsset({ assetId: kept.asset.assetId })).bytes)).toEqual(png);
+});
+
+test('a deleted material image still referenced by an open draft must not be silently omitted from backup', async () => {
+  const { a, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
+  const image = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
+  const draft = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 保留中的内容', attachmentAssetIds: [image.asset.assetId] } }));
+  value(await api.materials.remove({ materialIds: [image.materialId], expectedBasketRevision: value(await api.basket.list({})).basketRevision }));
+  const destination = join(folder, 'backup.inknote'); value(await library.backup({ destination }));
+  await rm(join(a, 'assets', `${image.asset.assetId}.png`));
+  expect(await library.backup({ destination })).toMatchObject({ ok: false, error: { code: 'BACKUP_SOURCE_CHANGED' } });
+});

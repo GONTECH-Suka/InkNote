@@ -6,7 +6,7 @@ import type { CapturedMaterial, CaptureCompleted, CaptureView } from '../shared/
 import { createDesktopCapture } from './desktop-capture';
 import { createCapture } from './capture-session';
 
-export type ServiceCommand = Command | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage';
+export type ServiceCommand = Command | 'discardCaptured' | 'backupWorkspace' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage';
 interface Options {
   session: Session; preload: string; uiUrl: string;
   runtime(): { state: string; libraryEpoch: string | null };
@@ -21,7 +21,10 @@ export function createCaptureWindow(options: Options) {
   let frameCap: string | null = null; let allowClose = false; let connected = false;
   const assets = new Set<string>(); let seedId: string | null = null; let finishing = false; let acquiring = false;
   const desktop = createDesktopCapture();
-  const controller = createCapture({ ...desktop, publish: input => options.request('importCaptured', input, window?.webContents.id) as Promise<Result<CapturedMaterial>> });
+  let cancelling = false;
+  const controller = createCapture({ ...desktop,
+    discard: material => options.request('discardCaptured', { materialId: material.materialId }, window?.webContents.id) as Promise<Result<void>>,
+    publish: input => options.request('importCaptured', input, window?.webContents.id) as Promise<Result<CapturedMaterial>> });
   const view = () => id ? controller.get({ captureSessionId: id }) : fail('CAPTURE_SESSION_INVALID');
   const owner = (event: IpcMainInvokeEvent) => Boolean(window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame);
   const valid = () => Boolean(epoch && epoch === options.runtime().libraryEpoch && options.runtime().state === 'ready');
@@ -31,21 +34,19 @@ export function createCaptureWindow(options: Options) {
   }
   async function cancel() {
     if (!id) return fail('CAPTURE_SESSION_INVALID');
-    const current = view();
-    const result = await controller.cancel({ captureSessionId: id });
-    if (result.ok) {
-      if (current.ok && current.value.material) options.completed({ materialId: current.value.material.materialId, action: 'retain' });
-      close();
-    }
-    return result;
+    if (finishing) return fail('CAPTURE_BUSY');
+    cancelling = true;
+    try { const result = await controller.cancel({ captureSessionId: id }); if (result.ok) close(); return result; }
+    finally { cancelling = false; }
   }
   return {
     isActive: () => Boolean(window) || acquiring || finishing,
+    isCancelling: () => cancelling,
     isOwner: owner,
     isOwnerId(ownerId: number) { return Boolean(window && !window.isDestroyed() && window.webContents.id === ownerId); },
-    isAssetAllowed(assetId: string) { return valid() && assets.has(assetId); },
+    isAssetAllowed(assetId: string) { return !cancelling && valid() && assets.has(assetId); },
     allowCommand(command: Command, payload: unknown) {
-      const current = view(); if (!valid() || !current.ok || !current.value.material) return false;
+      const current = view(); if (cancelling || !valid() || !current.ok || !current.value.material) return false;
       const materialId = current.value.material.materialId;
       const data = payload as { materialId?: string; assetId?: string; spec?: { materialId: string } };
       return ((command === 'materials.get' || command === 'materials.updateAnnotations' || command === 'materials.rename') && data.materialId === materialId) ||
@@ -104,7 +105,7 @@ export function createCaptureWindow(options: Options) {
     },
     async finish(event: IpcMainInvokeEvent, input: { captureSessionId: string; expectedEditSeq: number; action: 'basket' | 'draft'; outputAssetId?: string }): Promise<Result<CaptureCompleted>> {
       if (!owner(event) || !valid() || input.captureSessionId !== id) return fail('UNAUTHORIZED_WINDOW');
-      if (finishing) return fail('CAPTURE_BUSY'); finishing = true;
+      if (finishing || cancelling) return fail('CAPTURE_BUSY'); finishing = true;
       try {
         const current = view(); if (!current.ok || !current.value.material) return fail('CAPTURE_NOT_READY');
         const materialId = current.value.material.materialId;
@@ -128,7 +129,7 @@ export function createCaptureWindow(options: Options) {
           if (!draft.ok) return draft; draftId = draft.value.id;
         }
         const complete: CaptureCompleted = { materialId, action: input.action, ...(draftId ? { draftId } : {}) };
-        await controller.cancel({ captureSessionId: id! }); close(); options.completed(complete);
+        await controller.release({ captureSessionId: id! }); close(); options.completed(complete);
         if (draftId) options.focusWorkbench();
         return { ok: true, value: complete };
       } finally { finishing = false; }

@@ -16,6 +16,7 @@ test('capture freezes an explicit collection at start while shortcuts remain ung
     const api = library.connect('capture'), group = value(await api.materialCollections.create({ name: '当前素材集' }));
     const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#fff' } }).png().toBuffer();
     const capture = createCapture({ freeze: async () => ({ bytes, width: 3, height: 2, source: {}, display: { id: 'test', bounds: { x: 0, y: 0, width: 3, height: 2 }, scaleFactor: 1, rotation: 0 } }), restore: async () => {}, isDisplayCurrent: () => true,
+      discard: material => library.discardCaptured({ materialId: material.materialId }),
       publish: input => library.importCaptured({ ...input, bytes: Buffer.from(input.bytes) }) });
     const input = { trigger: 'workbench' as const, materialCollectionId: group.id }, session = value(await capture.begin(input)); input.materialCollectionId = randomUUID();
     const added = value(await capture.confirm({ captureSessionId: session.captureSessionId, selection: { x: 0, y: 0, width: 3, height: 2 } }));

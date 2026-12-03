@@ -5,24 +5,35 @@ import { Icon } from './Icon';
 import type { SaveMode } from '../../shared/preferences';
 import type { DesktopStatusController } from './useDesktopStatus';
 import './settings.css';
-export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSection = 'general', desktop }: {
+import { errorMessage } from './user-feedback';
+export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSection = 'general', desktop, onBackup, onImport }: {
   mode: SaveMode; busy: boolean; error: string; onChange(mode: SaveMode): void; onClose(): void;
   initialSection?: 'general' | 'model';
   desktop?: DesktopStatusController;
+  onBackup?(): Promise<string | void>; onImport?(): Promise<string | void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [modelSaving, setModelSaving] = useState(false);
-  const [section, setSection] = useState(initialSection);
+  const [section, setSection] = useState<'general' | 'workspace' | 'model'>(initialSection);
+  const [dataBusy, setDataBusy] = useState(false), [dataMessage, setDataMessage] = useState(''), [dataError, setDataError] = useState('');
+  const blocked = busy || modelSaving || dataBusy;
+  const sectionTitle = { general: '通用', workspace: '工作区数据', model: '模型服务' }[section];
+  async function runData(action: () => Promise<string | void>) {
+    if (dataBusy || busy) return; setDataBusy(true); setDataMessage(''); setDataError('');
+    try { setDataMessage(await action() ?? ''); } catch (cause) { setDataError(errorMessage(cause)); }
+    finally { setDataBusy(false); }
+  }
   useEffect(() => { if (typeof dialog.current!.showModal === 'function') dialog.current!.showModal(); else dialog.current!.setAttribute('open', ''); }, []);
-  return <dialog ref={dialog} className="settings-dialog" aria-label="设置" onCancel={event => { event.preventDefault(); if (!busy && !modelSaving) onClose(); }}>
+  return <dialog ref={dialog} className="settings-dialog" aria-label="设置" onCancel={event => { event.preventDefault(); if (!busy && !modelSaving && !dataBusy) onClose(); }}>
     <div className="settings-shell"><aside className="settings-rail">
       <div className="settings-brand"><span>I</span><div><strong>InkNote</strong><small>偏好设置</small></div></div>
       <nav aria-label="设置分类">
-        <button aria-pressed={section === 'general'} disabled={busy || modelSaving} onClick={() => setSection('general')}><Icon name="settings" /><span>通用</span></button>
-        <button aria-pressed={section === 'model'} disabled={busy || modelSaving} onClick={() => setSection('model')}><Icon name="sparkles" /><span>模型服务</span></button>
+        <button aria-pressed={section === 'general'} disabled={blocked} onClick={() => setSection('general')}><Icon name="settings" /><span>通用</span></button>
+        {(onBackup || onImport) && <button aria-pressed={section === 'workspace'} disabled={blocked} onClick={() => setSection('workspace')}><Icon name="folder" /><span>工作区数据</span></button>}
+        <button aria-pressed={section === 'model'} disabled={blocked} onClick={() => setSection('model')}><Icon name="sparkles" /><span>模型服务</span></button>
       </nav>
     </aside><div className="settings-main">
-      <header className="settings-toolbar"><div className="settings-breadcrumb">设置 <span>/</span> <strong>{section === 'general' ? '通用' : '模型服务'}</strong></div><button className="settings-close" aria-label="关闭设置" title="关闭设置" disabled={busy || modelSaving} onClick={onClose}><Icon name="close" /></button></header>
+      <header className="settings-toolbar"><div className="settings-breadcrumb">设置 <span>/</span> <strong>{sectionTitle}</strong></div><button className="settings-close" aria-label="关闭设置" title="关闭设置" disabled={blocked} onClick={onClose}><Icon name="close" /></button></header>
       <div className="settings-scroll">
         <section className="settings-general" hidden={section !== 'general'} aria-label="通用设置">
           <header className="settings-page-heading"><h2>编辑与保存</h2></header>
@@ -38,10 +49,23 @@ export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSe
           </section>}
           {desktop?.error && <p className="settings-feedback is-error" role="alert">{desktop.error}</p>}
         </section>
+        {(onBackup || onImport) && <section hidden={section !== 'workspace'} aria-label="工作区数据" aria-busy={dataBusy}>
+          <header className="settings-page-heading"><h2>工作区数据</h2></header>
+          <section className="settings-card workspace-data-card">
+            <div className="settings-card-heading"><span className="settings-section-icon"><Icon name="folder" /></span><div><h3>备份与导入</h3><p>备份笔记、图片、分类和标注。</p></div></div>
+            <div className="workspace-data-actions">
+              {onBackup && <button disabled={blocked} onClick={() => void runData(onBackup)}>备份当前工作区</button>}
+              {onImport && <button disabled={blocked} onClick={() => void runData(onImport)}>导入工作区</button>}
+            </div>
+            {dataBusy && <p className="settings-feedback" role="status"><span className="workspace-data-spinner" aria-hidden="true" />正在处理工作区数据…</p>}
+            {dataMessage && <p className="settings-feedback" role="status">{dataMessage}</p>}
+            {dataError && <p className="settings-feedback is-error" role="alert">{dataError}</p>}
+          </section>
+        </section>}
         <div hidden={section !== 'model'}><ModelSettings onSaving={setModelSaving} /></div>
         {error && <p className="settings-feedback is-error" role="alert">{error}</p>}
       </div>
-      <footer className="settings-footer"><span><span className="settings-footer-dot" />{busy || modelSaving ? '正在保存设置…' : section === 'general' ? '通用偏好自动保存' : '模型配置需点击保存生效'}</span><button className="primary" disabled={busy || modelSaving} onClick={onClose}>完成</button></footer>
+      <footer className="settings-footer">{section !== 'workspace' && <span><span className="settings-footer-dot" />{busy || modelSaving ? '正在保存设置…' : section === 'general' ? '通用偏好自动保存' : '模型配置需点击保存生效'}</span>}<button className="primary" disabled={blocked} onClick={onClose}>完成</button></footer>
     </div></div>
   </dialog>;
 }

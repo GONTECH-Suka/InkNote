@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const { fork } = require('node:child_process');
 const { createServer } = require('node:http');
-const { readFile, mkdtemp, rm, mkdir } = require('node:fs/promises');
+const { readFile, readdir, mkdtemp, rm, mkdir } = require('node:fs/promises');
 const { join, resolve, extname } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
@@ -34,6 +34,7 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
     const errors=[]; page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')console.error(m.text())});
     await page.exposeFunction('previewCall',async(name,payload)=>{
       if(name==='confirm')return command('importCaptured',{importId:sessionId,bytes,selection:payload.selection,source:{}});
+      if(name==='cancel')return command('discardCaptured',{materialId:sessionId});
       if(name==='url'){const image=unwrap(await command('readAsset',{assetId:payload}));return {ok:true,value:{url:`data:image/png;base64,${Buffer.from(image.bytes).toString('base64')}`}}}
       if(name==='completeImageOutput')payload={...payload,bytes:Buffer.from(payload.bytes)};
       return command(name,payload);
@@ -43,7 +44,7 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
       const noop=()=>()=>{};
       window.failAnnotationSave=false;window.captureCancelled=false;
       window.inknote={materials:{get:p=>call('materials.get',p),rename:p=>call('materials.rename',p),updateAnnotations:p=>window.failAnnotationSave?Promise.resolve({ok:false,error:{code:'SERVICE_UNAVAILABLE',messageKey:'SERVICE_UNAVAILABLE',actions:[]}}):call('materials.updateAnnotations',p)},images:{prepareOutput:p=>call('images.prepareOutput',p),completeOutput:p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>call('url',id),onCloseRequested:noop,onStateChanged:noop}};
-      window.inknoteCapture={getSession:async()=>({ok:true,value:{frameUrl,view:{captureSessionId:sessionId,state:'selecting',width:1920,height:1080,display:{id:'42',bounds:{x:-1280,y:0,width:1280,height:720},scaleFactor:1.5,rotation:0},material:null}}}),confirm:p=>call('confirm',p),cancel:async()=>{window.captureCancelled=true;return {ok:true,value:undefined}},finish:async()=>({ok:true,value:{materialId:'preview',action:'basket'}})};
+      window.inknoteCapture={getSession:async()=>({ok:true,value:{frameUrl,view:{captureSessionId:sessionId,state:'selecting',width:1920,height:1080,display:{id:'42',bounds:{x:-1280,y:0,width:1280,height:720},scaleFactor:1.5,rotation:0},material:null}}}),confirm:p=>call('confirm',p),cancel:async()=>{const result=await call('cancel');if(result.ok)window.captureCancelled=true;return result},finish:async()=>({ok:true,value:{materialId:'preview',action:'basket'}})};
     },{frameUrl:`data:image/png;base64,${bytes.toString('base64')}`,sessionId});
     await page.goto(`http://127.0.0.1:${server.address().port}/#capture`);
     await page.getByAltText('冻结屏幕').waitFor();
@@ -123,21 +124,11 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
     console.log('OVERLAY_PREVIEW_PASS: original position, pen/rect/highlight, undo/redo, crop output pixels, edge-safe toolbar, text Backspace');
     await page.evaluate(()=>{window.failAnnotationSave=true});
     await page.locator('textarea').fill('这条修改尚未保存');
-    await page.getByRole('button',{name:'关闭截图',exact:true}).click();
-    const closePrompt=page.getByRole('alertdialog',{name:'标注尚未保存',exact:true});await closePrompt.waitFor();
-    assert.equal(await page.evaluate(()=>window.captureCancelled),false);
-    for(const width of [1280,940]){
-      await page.setViewportSize({width,height:720});
-      const box=await closePrompt.boundingBox();assert.ok(box.x>=0&&box.y>=0&&box.x+box.width<=width&&box.y+box.height<=720);
-      assert.ok(await closePrompt.evaluate(node=>node.scrollWidth<=node.clientWidth),'close recovery actions must fit the dialog');
-      await page.screenshot({path:`.cache/capture-close-recovery-${width}.png`});
-    }
-    await closePrompt.getByRole('button',{name:'继续编辑',exact:true}).click();assert.equal(await page.locator('textarea').inputValue(),'这条修改尚未保存');
-    await page.getByRole('button',{name:'关闭截图',exact:true}).click();await closePrompt.waitFor();
-    await closePrompt.getByRole('button',{name:'重试并关闭',exact:true}).click();await closePrompt.getByRole('button',{name:'重试并关闭',exact:true}).waitFor();
-    assert.equal(await page.evaluate(()=>window.captureCancelled),false);
-    await closePrompt.getByRole('button',{name:'放弃修改并关闭',exact:true}).click();await page.waitForFunction(()=>window.captureCancelled);
-    assert.ok(unwrap(await command('materials.get',{materialId:sessionId})).annotations.items.some(item=>item.kind==='question'&&item.text==='What is the key idea here?'));
-    assert.deepEqual(errors,[]);console.log('CAPTURE_CLOSE_RECOVERY_PASS: failed save offers continue, retry or explicit discard; saved annotations remain');
+    await page.keyboard.press('Escape');await page.waitForFunction(()=>window.captureCancelled);
+    assert.equal(await page.getByRole('alertdialog').count(),0);
+    assert.equal((await command('materials.get',{materialId:sessionId})).ok,false);
+    assert.deepEqual(unwrap(await command('materials.search',{})).items,[]);
+    assert.deepEqual(await readdir(join(folder,'assets')),[]);
+    assert.deepEqual(errors,[]);console.log('CAPTURE_CANCEL_PASS: Escape while editing cancels despite annotation-save failures and deletes original/derived material files');
   } finally {await browser?.close();await new Promise(r=>server?server.close(r):r());if(child.exitCode===null){const stopped=new Promise(r=>child.once('exit',r));child.kill();await stopped}await rm(folder,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
 })().catch(e=>{console.error(e);process.exitCode=1});

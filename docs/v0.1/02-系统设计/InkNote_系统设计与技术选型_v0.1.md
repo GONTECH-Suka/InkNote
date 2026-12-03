@@ -11,6 +11,8 @@
 
 本设计遵守 PRD 的 P0 边界。版本历史、图片修复、外部编辑冲突处理、导出和回收站均不进入首版。不提供 OCR、遮盖、自动脱敏、逐段来源定位、云同步、Agent 或联网资料抓取。
 
+2026-12-03 范围增补：工作区完整备份/导入、旧库迁移、统一 SQLite、Windows 当前用户安装及卸载保留数据纳入本轮实现，具体契约见[安装与集中存储](../03-模块设计/InkNote_安装与集中存储_模块设计_v0.1.md)。独立阅读导出、自动备份与损坏数据库修复仍后置。
+
 ## 1. 选型结论与设计原则
 
 推荐组合：**Electron + React + TypeScript + Konva/react-konva + CodeMirror 6 + react-markdown/remark-gfm + SQLite/better-sqlite3 + Sharp + OpenAI Node SDK + electron-vite + electron-builder**。
@@ -209,32 +211,32 @@ src/
 | 图片缩略图 | cache 目录 | 可重建；不作为原图或正式图片的唯一副本 |
 | 单次发送内容与未完成保存 | 短期临时目录/内存 | 用完清理；不是历史版本或永久 API 日志 |
 
-SQLite 同时承担业务事务和索引，首版不再维护另一套 materials.json/relations.json。数据库损坏恢复、完整迁移工具和自动备份不在 P0；普通库复制也应在应用关闭后进行，不能将只复制一个数据库主文件当作运行中一致备份。
+SQLite 同时承担业务事务和索引，首版不再维护另一套 materials.json/relations.json。所有工作区共用一个应用数据目录中的数据库，以工作区 ID 隔离业务数据；数据库损坏修复和自动备份后置。跨电脑完整迁移通过工作区备份/导入完成，不能将复制 Markdown/图片目录或运行中的数据库主文件当作完整一致备份。
 
 ### 7.2 建议文件布局
 
 ```text
 用户选定的 InkNoteLibrary/
-  library.sqlite
+  .inknote-workspace.json
   notes/
     主题--短ID.md
   assets/
     原图ID.png
     展示图ID.png
     裁切图ID.png
-  cache/
-    缩略图ID.jpg
-  .staging/
-    未完成保存操作的临时文件
-
 系统应用数据目录/
-  preferences.json       当前库位置与非秘密界面设置
+  library.json           当前工作区位置
+  preferences.json       非秘密界面及模型设置
   credentials.bin        系统加密后的 Token
+  storage/
+    library.sqlite       所有工作区共用，固定业务表按工作区 ID 隔离
+    workspaces/<ID>/     缓存、未完成保存和待采用 AI 结果
+    migration-backups/   旧库迁移前一致快照及用户文件
 ```
 
 所有正式笔记先放在同一 notes 目录，图片链接为 `../assets/资源ID.png`，减少首版目录复杂度；文件夹增强后再增加层级。可读标题加短 ID 防重名，实际身份仍为稳定 note_id。文件名校验保留 Windows 非法字符、保留名和路径长度处理，不能让用户/模型提供的标题逃出库目录。
 
-这只是工程布局，不是导出功能；完整笔记库正常保存时，普通 Markdown 阅读器应能显示本地图片。文件夹选择一旦初始化为当前库，不在 P0 增加“移动并迁移整个库”的工具。
+普通 Markdown 阅读器应能显示本地图片。同机移动目录后，用户在软件内打开新位置，通过工作区身份文件更新登记路径并恢复管理信息；旧路径失效只报错并保留信息。备份导入生成独立工作区，不覆盖原库。运行时只使用统一数据库；迁移前保留的旧数据库快照属于恢复备份。
 
 ### 7.3 最小数据模型
 
@@ -541,7 +543,7 @@ preferences.json 的配置、两个测试字段、其他设置与凭据清理共
 
 better-sqlite3、Sharp、get-windows 含原生/平台相关依赖，必须在目标 Electron 运行时和 x64 安装包内验证，不能把本机 Node 可运行等同于打包可用。原生模块标为构建 external，按构建工具要求重建或使用匹配的预编译产物；Sharp 及其平台库按官方指南从 ASAR 解包。[Sharp 安装与 Electron 说明](https://sharp.pixelplumbing.com/install/)。
 
-应用数据与安装目录分离；更新程序文件不删除用户库。自动更新、完整备份恢复向导和卸载数据清理均不在本期。发布前产出依赖锁文件和第三方声明，记录具体 Electron/原生依赖组合，构建后在没有开发环境的 Windows 用户目录中完成离线冒烟。
+应用数据与安装目录分离；升级、重装及普通卸载默认保留用户笔记和管理数据。辅助安装保留安装位置选择，通过 NSIS 当前用户模式钩子限制安装范围并禁用自动提权。设置提供工作区完整备份/导入，自动更新和卸载数据清理不在本期。发布前产出依赖锁文件和第三方声明，记录具体 Electron/原生依赖组合，构建后在没有开发环境的 Windows 用户目录中完成离线冒烟。
 
 ## 15. 原型关卡、测试与实施顺序
 

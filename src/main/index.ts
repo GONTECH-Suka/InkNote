@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, 
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { commandSchemas, type Command } from '../shared/commands';
 import type { RuntimeState } from '../shared/bridge';
@@ -16,6 +16,7 @@ import { saveModeSchema } from '../shared/preferences';
 import { ModelError, modelConfigurationSchema } from '../shared/model';
 import { createDesktopShell } from './desktop-shell';
 import trayIcon from '../../resources/inknote-tray.png?asset';
+import appIcon from '../../resources/inknote.png?asset';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const testMode = process.env.INKNOTE_TEST_MODE === '1';
@@ -38,16 +39,18 @@ const capabilities = new Map<string, { epoch: string; windowId: number; assetId:
 const previewCapabilities = new Map<string, { epoch: string; windowId: number; previewId: string; imageId: string; expires: number }>();
 const error = (code: string): Result<never> => ({ ok: false, error: { code, messageKey: code, actions: [] } });
 const notify = () => { window?.webContents.send('inknote:runtime:stateChanged', state); };
-async function startService(selectedRoot: string, expectedExisting = false, beforeActivate?: () => Promise<void>) {
+async function startService(selectedRoot: string, expectedExisting = false, beforeActivate?: () => Promise<void>, importSource?: string) {
+  const contains = (base: string, path: string) => { const ref = relative(base, path); return !ref || ref !== '..' && !ref.startsWith(`..${sep}`) && !isAbsolute(ref); };
+  if (contains(app.getPath('userData'), selectedRoot) || app.isPackaged && contains(dirname(app.getPath('exe')), selectedRoot)) throw Error('WORKSPACE_LOCATION_INVALID');
   const attempt = ++serviceAttempt;
   const epoch = randomUUID();
-  const child = utilityProcess.fork(join(__dirname, 'service.js'), [selectedRoot, epoch, expectedExisting ? '1' : '0'], { serviceName: 'InkNote local library', stdio: 'pipe' });
+  const child = utilityProcess.fork(join(__dirname, 'service.js'), [selectedRoot, epoch, expectedExisting ? '1' : '0', join(app.getPath('userData'), 'storage'), ...(importSource ? [importSource] : [])], { serviceName: 'InkNote local library', stdio: 'pipe' });
   child.stdout?.on('data', () => {});
   child.stderr?.on('data', chunk => { if (testMode) console.error('InkNote service:', String(chunk)); });
   let wasReady = false, activating = false, failed = false;
   await new Promise<void>((resolveReady, rejectReady) => {
     const fail = (cause: Error) => { failed = true; clearTimeout(timer); if (worker !== child) child.kill(); rejectReady(cause); };
-    const timer = setTimeout(() => fail(new Error('SERVICE_START_TIMEOUT')), 20_000);
+    const timer = setTimeout(() => fail(new Error('SERVICE_START_TIMEOUT')), 300_000);
     child.on('message', message => {
       if (message.epoch !== epoch || failed) return;
       if (message.type === 'startupFailed') { fail(new Error(serviceStartupCode(message.error))); return; }
@@ -102,7 +105,7 @@ function sendCommand(command: ServiceCommand, payload: unknown, ownerId = window
   if (!worker || !state.libraryEpoch || !window) return Promise.resolve(error('SERVICE_UNAVAILABLE'));
   const requestId = randomUUID();
   return new Promise(resolveResponse => {
-    const timer = setTimeout(() => { requests.delete(requestId); resolveResponse(error('COMMAND_RESULT_UNKNOWN')); }, 30_000);
+    const timer = setTimeout(() => { requests.delete(requestId); resolveResponse(error('COMMAND_RESULT_UNKNOWN')); }, command === 'backupWorkspace' ? 600_000 : 30_000);
     requests.set(requestId, { resolve: resolveResponse, timer });
     worker!.postMessage({ requestId, epoch: state.libraryEpoch, owner: String(ownerId), command, payload });
   });
@@ -179,7 +182,7 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
     if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(picked.filePaths[0]);
     if (root && state.state === 'ready') {
-      const currentRoot = await realpath(root);
+      const currentRoot = root;
       if ((process.platform === 'win32' ? currentRoot.toLowerCase() === selectedRoot.toLowerCase() : currentRoot === selectedRoot)) return { ok: true, value: state };
     }
     await startService(selectedRoot, false, async () => {
@@ -196,6 +199,41 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
     } catch { return error('PREFERENCES_UNAVAILABLE'); }
     if (!worker || state.state !== 'ready') { state = { state: 'unavailable', libraryEpoch: null, errorCode: code }; notify(); }
     return error(code);
+  } finally { choosingLibrary = false; }
+});
+ipcMain.handle('inknote:runtime:backupLibrary', async event => {
+  authorize(event);
+  if (choosingLibrary || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
+  if (!root || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
+  choosingLibrary = true;
+  try {
+    const selected = await dialog.showSaveDialog(window!, { title: '备份当前工作区', defaultPath: `InkNote-${new Date().toISOString().slice(0,10)}.inknote`, filters: [{ name: 'InkNote 工作区备份', extensions: ['inknote'] }] });
+    if (selected.canceled || !selected.filePath) return error('CANCELLED');
+    return await sendCommand('backupWorkspace', { destination: selected.filePath });
+  } catch { return error('BACKUP_FAILED'); }
+  finally { choosingLibrary = false; }
+});
+ipcMain.handle('inknote:runtime:importLibrary', async event => {
+  authorize(event);
+  if (choosingLibrary || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
+  choosingLibrary = true;
+  const previousRoot = root; let settingsTouched = false;
+  try {
+    const source = await dialog.showOpenDialog(window!, { title: '选择工作区备份', properties: ['openFile'], filters: [{ name: 'InkNote 工作区备份', extensions: ['inknote'] }] });
+    if (source.canceled || !source.filePaths.length) return error('CANCELLED');
+    const target = await dialog.showOpenDialog(window!, { title: '选择一个新的空文件夹', properties: ['openDirectory', 'createDirectory'] });
+    if (target.canceled || !target.filePaths.length) return error('CANCELLED');
+    const selectedRoot = await realpath(target.filePaths[0]);
+    await startService(selectedRoot, false, async () => {
+      await mkdir(app.getPath('userData'), { recursive: true }); settingsTouched = true;
+      await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot }), { fsync: true });
+    }, source.filePaths[0]);
+    restarts = 0; return { ok: true, value: state };
+  } catch (cause) {
+    if (settingsTouched && previousRoot && root === previousRoot) try {
+      await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot: previousRoot }), { fsync: true });
+    } catch { return error('PREFERENCES_UNAVAILABLE'); }
+    return error(serviceStartupCode(cause, 'BACKUP_INVALID'));
   } finally { choosingLibrary = false; }
 });
 ipcMain.handle('inknote:runtime:copyText', (event, text) => { authorize(event); if (typeof text !== 'string' || text.length > 2_000_000) throw new Error('INVALID_TEXT'); return clipboard.writeText(text); });
@@ -252,6 +290,7 @@ ipcMain.handle('inknote:command', async (event, message) => {
 });
 ipcMain.handle('inknote:images:completeOutput', async (event, message) => {
   authorize(event, true);
+  if (captureWindows?.isOwner(event) && captureWindows.isCancelling()) return error('CAPTURE_SESSION_INVALID');
   if (!message || message.epoch !== state.libraryEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
   if (typeof message.ticketId !== 'string' || !/^[a-f0-9-]{36}$/.test(message.ticketId) ||
       !(message.bytes instanceof Uint8Array) || message.bytes.byteLength > 20 * 1024 * 1024) return error('INVALID_OUTPUT');
@@ -273,15 +312,18 @@ ipcMain.handle('inknote:capture:finish', (event, input) => {
   const parsed = captureFinishSchema.safeParse(input);
   return parsed.success ? captureWindows?.finish(event, parsed.data) ?? error('CAPTURE_NOT_READY') : error('INVALID_CAPTURE');
 });
+let reopeningWorkspace = false;
 try {
   const saved = testMode && option('--test-library=') ? { selectedRoot: option('--test-library=')! } :
     JSON.parse(await readFile(join(app.getPath('userData'), 'library.json'), 'utf8')) as { selectedRoot: string };
   if (typeof saved.selectedRoot !== 'string') throw new Error('INVALID_LIBRARY_SETTING');
+  reopeningWorkspace = true;
   await startService(saved.selectedRoot, !testMode);
 } catch (cause) {
-  if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) };
+  if (reopeningWorkspace || (cause as NodeJS.ErrnoException).code !== 'ENOENT') state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) };
 }
 window = new BrowserWindow({ width: 1280, height: 860, minWidth: 940, minHeight: 640,
+  icon: nativeImage.createFromPath(appIcon),
   title: 'InkNote', backgroundColor: '#f7f5ef', show: !testMode,
   webPreferences: { preload: join(__dirname, '../preload/index.js'), session: partition,
     sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },

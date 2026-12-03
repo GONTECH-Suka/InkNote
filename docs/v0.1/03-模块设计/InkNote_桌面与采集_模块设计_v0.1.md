@@ -20,7 +20,7 @@ clipboard.importImage({ importRequestId: string })
   -> Result<{ materialId: string; original: AssetView }>;
 ```
 
-confirm 在选区后发布原图并建立 pending 素材，才返回成功并进入标注。初始素材不立即加入篮内；“加入素材篮”须等待最新标注暂存成功后再更新 M03 的 inBasket。这样选区 Esc 不产生空素材，已确认原图遇到标注失败也不会丢失。原图已保存、标注尚未保存需分别显示，不把原图落盘当成完整采集完成。
+confirm 在选区后暂存原图并建立 pending 素材，才返回成功并进入标注。初始素材不立即加入篮内；“加入素材篮”须等待最新标注暂存成功后再更新 M03 的 inBasket。暂存落盘不等于用户已采纳：在用户明确加入篮内或写笔记前，取消会清理本次原图、派生图及可见素材。标注保存失败不阻碍取消，不为取消强制刷新标注。
 
 begin 返回会话后通过 capture.changed 通知 acquiring/selecting/editing/failed；截图二进制不放入事件。confirm 可重复提交同一会话同一选区，返回同一 materialId；不同选区的重复确认拒绝，要求重新开始。服务内部预分配 ID，原图/素材登记失败重试仍使用这些 ID，不能重复入库。importRequestId 绑定一次用户动作；再次主动粘贴用新 ID，即使画面相同也创建独立素材。
 
@@ -33,14 +33,14 @@ begin 返回会话后通过 capture.changed 通知 acquiring/selecting/editing/f
 ```text
 idle → acquiring → selecting → publishing → editing → completed
           ↓            ↓           ↓           ↓
-        failed       cancelled    failed       retained
+        failed       cancelled    failed       cancelled
 ```
 
-acquiring/selecting 的失败释放临时整屏和窗口状态；publishing 失败保留重试所需会话；editing 的原图已是正式素材，关闭时保留已确认暂存部分，不删除素材。retained 表示保留素材稍后继续。completed 需“加入篮内成功”或成功进入立即整理/离线草稿，不等于正式笔记已保存。
+acquiring/selecting 的失败释放临时整屏和窗口状态；publishing 失败保留重试所需会话。selecting/publishing/editing 的 Esc 或关闭统一取消，等待已开始的发布完成后，按预分配 importId 清理，即使发布回复丢失也不遗留图片。取消开始后关闭编辑/输出授权，等待此前已授权操作结束，避免迟到输出复活。清理失败保留可重试状态，不假报取消成功。completed 需“加入篮内成功”或成功进入立即整理/离线编辑，不等于正式笔记已保存；成功完成使用 release 释放窗口，不调用撤销暂存的 cancel。
 
 主窗口默认关闭至托盘，保留打开文件、编辑历史与未保存输入；托盘提供打开 InkNote、截图与退出，打开时恢复最小化窗口。显式退出复用文件保存确认：手动模式提供保存/不要保存/取消，自动模式先保存；截图尚未结束时阻止退出。退出不自动重发任务。托盘不可用时关闭窗口退回显式退出流程，不隐藏成无法找回的后台窗口。
 
-2026-12-01 本轮固定 Ctrl+Alt+I，注册返回失败或抛错时，主界面顶部显示未启用入口，设置页解释可能被占用并提供重新尝试；注册成功清理提示。快捷键不可用不影响工作台/托盘截图，退出释放本应用注册。自定义改键仍待后续实现，不视为本轮已完成。desktop.getState/retryScreenshotShortcut/onStateChanged 由 main 授权工作台窗口后处理，preload 不接受任意加速键或命令。编辑控件按焦点处理 Delete/撤销；只有捕获窗口的选区 Esc 才取消未确认会话。
+2026-12-01 本轮固定 Ctrl+Alt+I，注册返回失败或抛错时，主界面顶部显示未启用入口，设置页解释可能被占用并提供重新尝试；注册成功清理提示。快捷键不可用不影响工作台/托盘截图，退出释放本应用注册。自定义改键仍待后续实现，不视为本轮已完成。desktop.getState/retryScreenshotShortcut/onStateChanged 由 main 授权工作台窗口后处理，preload 不接受任意加速键或命令。编辑控件按焦点处理 Delete/撤销；捕获窗口在框选、准备标注及标注中均允许 Esc 取消未采纳的截图，打开的弹层先处理 Esc。
 
 ## 4. 捕获流程与坐标
 

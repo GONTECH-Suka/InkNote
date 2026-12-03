@@ -3,15 +3,15 @@ const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, rename, rm } = require('node:fs/promises');
 const Database = require('better-sqlite3');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
-function launch(folder, existing = false) {
+function launch(folder, existing = false, dataRoot, importSource) {
   const epoch = randomUUID(); let stderr = '';
-  const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve('out/main/service.js'), folder, epoch, existing ? '1' : '0'],
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve(process.env.INKNOTE_SERVICE_BUNDLE || 'out/main/service.js'), folder, epoch, existing ? '1' : '0', ...(dataRoot ? [dataRoot] : []), ...(importSource ? [importSource] : [])],
+    { windowsHide: true, serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   child.stderr.on('data', bytes => { stderr += bytes; }); child.stdout.resume();
   const requests = new Map();
   const ready = new Promise((resolveReady, reject) => {
@@ -60,6 +60,44 @@ test('the production service build saves, reopens and deletes a note in a Chines
     await service.call('notes.remove', { noteId: note.id, expectedUpdatedAt: note.updatedAt });
     await service.stop(); service = launch(folder, true); await service.ready;
     assert.deepEqual((await service.call('notes.search', { query: '' })).items, []);
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('the production worker uses central storage, reopens a moved workspace and imports its backup independently', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-central-'));
+  const data = join(folder, 'data'), original = join(folder, 'original'), moved = join(folder, 'moved'), imported = join(folder, 'imported');
+  let service;
+  try {
+    await mkdir(original); await mkdir(imported);
+    service = launch(original, false, data); await service.ready;
+    const draft = await service.call('drafts.open', { intent: 'create' });
+    const editor = await service.call('drafts.acquireEditor', { draftId: draft.id });
+    await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 安装版数据回归', attachmentAssetIds: [] } });
+    const saved = await service.call('notes.save', { draftId: draft.id, expectedEditSeq: 1 });
+    const backup = join(folder, 'backup.inknote'); await service.call('backupWorkspace', { destination: backup });
+    assert.equal((await readdir(original)).includes('library.sqlite'), false);
+    await service.stop(); await rename(original, moved);
+    service = launch(moved, false, data); await service.ready;
+    assert.equal((await service.call('notes.read', { noteId: saved.noteId })).bodyMarkdown, '# 安装版数据回归');
+    await service.stop(); service = launch(imported, false, data, backup); await service.ready;
+    assert.equal((await service.call('notes.read', { noteId: saved.noteId })).bodyMarkdown, '# 安装版数据回归');
+    assert.equal((await readdir(data)).filter(name => name.endsWith('.sqlite')).length, 1);
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('the shipped native image libraries can import, crop and read an image', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-image-')); let service;
+  try {
+    service = launch(folder); await service.ready;
+    const png = await require('sharp')({ create: { width: 4, height: 3, channels: 3, background: '#fff' } }).png().toBuffer();
+    const imported = await service.call('importCaptured', { importId: randomUUID(), bytes: png, selection: { x: 0, y: 0, width: 2, height: 1 } });
+    assert.equal(imported.asset.width, 2); assert.equal(imported.asset.height, 1);
+    const image = await service.call('readAsset', { assetId: imported.asset.assetId });
+    const metadata = await require('sharp')(Buffer.from(image.bytes)).metadata();
+    assert.equal(metadata.width, 2); assert.equal(metadata.height, 1);
+    await service.call('discardCaptured', { materialId: imported.materialId });
+    assert.deepEqual((await service.call('materials.search', {})).items, []);
+    assert.deepEqual(await readdir(join(folder, 'assets')), []);
   } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 

@@ -8,6 +8,7 @@ import { insertMarkdown, replaceTitle, imageOccurrences } from '../../shared/com
 import './composition.css';
 import { MarkdownContent } from './MarkdownContent';
 import { ConfirmDialog } from './ConfirmDialog';
+import { WorkspaceMissingDialog } from './WorkspaceMissingDialog';
 import { SettingsDialog } from './SettingsDialog';
 import { GenerationDialog, type GenerationDialogHandle } from './GenerationDialog';
 import { Sidebar } from './Sidebar';
@@ -215,6 +216,26 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     const next = value(result); setWorkspaceDialog(false);
     if (next.libraryEpoch !== runtime?.libraryEpoch) onWorkspaceChanged();
   }
+  async function workspaceDataAction(kind: 'backup' | 'import') {
+    setBusy(true); setError('');
+    try {
+      await basket.current?.flush();
+      await Promise.all([...compositionTasks.current.values()]);
+      for (const file of [...openFiles.all()]) {
+        await saves.current.get(file.record.id); cancelTimer(file.record.id);
+        if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再操作工作区数据。');
+        if (changed(get(file.record.id)!) && !await saveFile(file.record.id)) throw new UserFacingError('笔记尚未保存成功，请处理后重试。');
+      }
+      if (kind === 'backup') {
+        const result = await api.runtime.backupLibrary!();
+        if (!result.ok && result.error.code === 'CANCELLED') return;
+        value(result); return '工作区备份已保存。';
+      }
+      const result = await api.runtime.importLibrary!();
+      if (!result.ok && result.error.code === 'CANCELLED') return;
+      const next = value(result); setRuntime(next); onWorkspaceChanged();
+    } finally { setBusy(false); }
+  }
   async function requestDeletion(noteId: string) {
     await basket.current?.flush();
     const file = openFiles.all().find(file => file.record.targetNoteId === noteId);
@@ -373,8 +394,11 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const locked = busy || inputSelecting || compositionBusy || stale || runtime?.state !== 'ready' || Boolean(current && (saving.has(current.record.id) || current.record.activeOperationId));
   const editorLocked = busy || inputSelecting || stale || runtime?.state !== 'ready' || Boolean(current?.record.activeOperationId) || Boolean(current?.record.intent === 'append' && saving.has(current.record.id));
   if ((!runtime || runtime.state !== 'ready') && !files.length) return <main className="welcome"><h1>InkNote</h1><p>选择一个本地文件夹保存笔记和图片。</p>
-    {(runtime?.state === 'noLibrary' || runtime?.state === 'unavailable' && !files.length) && <button className="primary" disabled={busy} onClick={() => void run(async () => { const result = await api.runtime.chooseLibrary(); if (!result.ok && result.error.code === 'CANCELLED') return; setRuntime(value(result)); })}>{runtime.state === 'noLibrary' ? '选择笔记库' : '更换工作区'}</button>}
-    {runtime?.state === 'unavailable' && <p role="alert">{userMessage(runtime.errorCode, '笔记库暂时无法打开，请检查目录和权限后重试。')}</p>}{error && <p role="alert">{error}</p>}
+    <div className="welcome-actions">
+      {(runtime?.state === 'noLibrary' || runtime?.state === 'unavailable' && !files.length) && <button className="primary" disabled={busy} onClick={() => void run(async () => { const result = await api.runtime.chooseLibrary(); if (!result.ok && result.error.code === 'CANCELLED') return; setRuntime(value(result)); onWorkspaceChanged(); })}>{runtime.state === 'noLibrary' ? '选择工作区' : '更换工作区'}</button>}
+      {api.runtime.importLibrary && <button disabled={busy} onClick={() => void run(async () => { const result = await api.runtime.importLibrary!(); if (!result.ok && result.error.code === 'CANCELLED') return; setRuntime(value(result)); onWorkspaceChanged(); })}>导入工作区</button>}
+    </div>
+    {runtime?.state === 'unavailable' && (runtime.errorCode === 'ENOENT' || runtime.errorCode === 'ENOTDIR' ? <WorkspaceMissingDialog /> : <p role="alert">{userMessage(runtime.errorCode, '笔记库暂时无法打开，请检查目录和权限后重试。')}</p>)}{error && <p role="alert">{error}</p>}
     {desktop.state && !desktop.state.screenshotShortcutRegistered && <p role="status">截图快捷键 Ctrl + Alt + I 未能启用，可能已被其他程序占用。打开笔记库后仍可点击截图。</p>}</main>;
   return <div className="app-frame"><header className="workspace-header"><div className="app-brand" aria-label="InkNote"><span>I</span><strong>InkNote</strong></div><button disabled={busy || compositionBusy || stale} onClick={() => guardInput(() => guardPlacement(() => { closeAI(); setError(''); setWorkspaceDialog(true); }))}><Icon name="folder" />更换工作区</button>
     {desktop.state && (!desktop.state.screenshotShortcutRegistered || !desktop.state.trayAvailable) && <button className="desktop-status-warning" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}><Icon name={desktop.state.screenshotShortcutRegistered ? 'help' : 'key'} />{!desktop.state.screenshotShortcutRegistered ? '截图快捷键未启用' : '托盘不可用'}</button>}
@@ -421,7 +445,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       </CompositionSplit>
       <div className="document-footer"><div className="document-meta" role="status"><span>{saving.has(current.record.id) ? '正在保存…' : current.error ? `保存失败：${current.error}` : changed(current) || !current.record.targetNoteId ? '未保存' : '已保存'}</span><span>{current.text.length} 字符</span></div><button className="quiet" aria-label="保存设置" title="保存设置（Ctrl+S 随时保存）" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}>{mode === 'auto' ? '自动保存' : '手动保存'}</button></div>
     </> : <section className="empty-workspace"><div className="paper-symbol">✎</div><h2>打开笔记，直接编辑</h2><p>新建笔记或点击左侧笔记</p></section>}
-    {settings && <SettingsDialog desktop={desktop} initialSection={settingsSection} mode={mode} busy={busy} error={error} onChange={next => void changeMode(next)} onClose={() => setSettings(false)} />}
+    {settings && <SettingsDialog desktop={desktop} initialSection={settingsSection} mode={mode} busy={busy} error={error} onChange={next => void changeMode(next)} onClose={() => setSettings(false)} onBackup={api.runtime.backupLibrary ? () => workspaceDataAction('backup') : undefined} onImport={api.runtime.importLibrary ? () => workspaceDataAction('import') : undefined} />}
     {workspaceDialog && <ConfirmDialog title="更换工作区？" confirmLabel="保存并选择文件夹" tone="primary" busy={busy} error={error} onCancel={() => { setWorkspaceDialog(false); setError(''); }} onConfirm={() => void run(switchWorkspace)}><p>切换后将<strong>关闭当前笔记</strong>、<strong>停止 AI 任务</strong>并保留原文件。</p></ConfirmDialog>}
     {replacement && <ConfirmDialog title="替换整篇笔记？" confirmLabel="确认替换" busy={compositionBusy || saving.has(replacement.draftId)} error="" onCancel={() => setReplacement(null)} onConfirm={() => void confirmReplacement()}>
       <p>将用 AI 结果<strong>替换全文</strong>，可<strong>一步撤销</strong>。</p>

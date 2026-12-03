@@ -13,15 +13,21 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
   // A directory failure must not leave a newly created, uninitialized database behind.
   if (!exists) for (const name of ['notes', 'assets', 'cache', '.staging/save']) await files.ensureDirectory(name);
   const db = new Database(databasePath);
+  return initializeLibraryDatabase(db, exists);
+}
+
+// Also used for workspace namespaces in the application's single database.
+export function initializeLibraryDatabase(db: Database.Database, exists: boolean, configureConnection = true) {
   const version = db.pragma('user_version', { simple: true }) as number;
   const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 10) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
-  if (exists && (applicationId !== 0x494e4b4e || version < 1)) { db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
-  db.pragma('foreign_keys = ON');
-  db.pragma('journal_mode = WAL');
-  db.pragma('synchronous = FULL');
+  if (version > 10) { if (configureConnection) db.close(); throw new Error('SCHEMA_TOO_NEW'); }
+  if (exists && (applicationId !== 0x494e4b4e || version < 1)) { if (configureConnection) db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
+  if (configureConnection) {
+    db.pragma('foreign_keys = ON');
+    db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = FULL');
+  }
   try {
-  if (exists) for (const name of ['notes', 'assets', 'cache', '.staging/save']) await files.ensureDirectory(name);
   if (!version) db.transaction(() => {
     db.exec(`
       CREATE TABLE notes (id TEXT PRIMARY KEY, relative_path TEXT NOT NULL UNIQUE,
@@ -111,6 +117,6 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
       CREATE INDEX materials_created_order ON materials(created_at DESC,id DESC);
       PRAGMA user_version=10;`);
   })();
-  } catch (error) { db.close(); throw error; }
+  } catch (error) { if (configureConnection) db.close(); throw error; }
   return db;
 }

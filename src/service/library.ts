@@ -1,4 +1,6 @@
 import { openLibraryDatabase } from './storage/database';
+import { openWorkspaceStorage } from './storage/workspaces';
+import { backupWorkspace } from './storage/backup';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
@@ -17,7 +19,7 @@ import { ModelError, type ModelRuntime } from '../shared/model';
 import type { createModelTransport } from './model/transport';
 
 const fail = (code: string): never => { throw new DomainError(code); };
-async function result<T>(run: () => T | Promise<T>): Promise<Result<T>> {
+async function withResult<T>(run: () => T | Promise<T>): Promise<Result<T>> {
   try { return { ok: true, value: await run() }; }
   catch (error) {
     const code = error instanceof DomainError || error instanceof ModelError ? error.message : 'STORAGE_UNAVAILABLE';
@@ -38,10 +40,17 @@ interface Operation {
   pending_effects_json: string | null;
 }
 
-export async function openLibrary(options: { selectedRoot: string; fileSystem?: FileSystem; expectedExisting?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
+export async function openLibrary(options: { selectedRoot: string; dataRoot?: string; fileSystem?: FileSystem; expectedExisting?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
   const root = await realpath(options.selectedRoot);
-  const files = new LibraryFiles(root, options.fileSystem);
-  const db = await openLibraryDatabase(files, options.expectedExisting);
+  const storage = options.dataRoot ? await openWorkspaceStorage({ root, dataRoot: options.dataRoot, fileSystem: options.fileSystem, expectedExisting: options.expectedExisting }) : null;
+  const files = storage?.files ?? new LibraryFiles(root, options.fileSystem);
+  const db = storage?.db ?? await openLibraryDatabase(files, options.expectedExisting);
+  let maintaining = false;
+  const commands = new Set<Promise<unknown>>();
+  function result<T>(run: () => T | Promise<T>): Promise<Result<T>> {
+    if (maintaining) return withResult(() => fail('WORKSPACE_BUSY'));
+    const task = withResult(run); commands.add(task); void task.finally(() => commands.delete(task)); return task;
+  }
   let closed = false;
   const images = createImages(db, files);
   const materials = createMaterials(db);
@@ -264,7 +273,36 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     return { retainedCount, pendingCount };
   }
   await cleanupMaterials();
-  return {
+  const library = {
+    discardCaptured: (input: { materialId: string }): Promise<Result<void>> => {
+      // Drain operations already authorized for this overlay before deleting its files.
+      const pending = [...commands];
+      return result(async () => {
+        await Promise.all(pending);
+        const row = db.prepare('SELECT in_basket,deleted_at FROM materials WHERE id=?').get(input.materialId) as {in_basket: number; deleted_at: number | null} | undefined;
+        if (!row) {
+          if (!/^[a-f0-9-]{36}$/.test(input.materialId) || db.prepare('SELECT id FROM assets WHERE id=?').get(input.materialId)) return fail('INVALID_CAPTURE');
+          for (const extension of ['png', 'jpg']) await files.removeAsset(`assets/${input.materialId}.${extension}`);
+          return;
+        }
+        if (row.in_basket) return fail('CAPTURE_ALREADY_SAVED');
+        if (row.deleted_at === null) {
+          const page = materials.list({ usage: 'all', limit: 1 });
+          const removed = await library.connect('capture-discard').materials.remove({ materialIds: [input.materialId], expectedBasketRevision: page.basketRevision });
+          if (!removed.ok) return fail(removed.error.code);
+          if (removed.value.pendingCount || removed.value.retainedCount) return fail('STORAGE_UNAVAILABLE');
+        } else if ((await cleanupMaterials()).pendingCount) return fail('STORAGE_UNAVAILABLE');
+      });
+    },
+    backup: (input: { destination: string }) => withResult(async () => {
+      if (maintaining) return fail('WORKSPACE_BUSY');
+      maintaining = true;
+      try {
+        await Promise.all([...commands]);
+        if (!options.dataRoot) return fail('BACKUP_NOT_AVAILABLE');
+        return await backupWorkspace({ db, files, dataRoot: options.dataRoot, destination: input.destination });
+      } finally { maintaining = false; }
+    }),
     close() { if (!closed) { generation.close(); db.close(); closed = true; } },
     readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
     disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); },
@@ -576,6 +614,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
       };
     },
   };
+  return library;
 }
 
 export type Library = Awaited<ReturnType<typeof openLibrary>>;
