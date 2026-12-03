@@ -41,9 +41,16 @@ const bridge: InkNoteBridge = {
     completeOutput: input => ipcRenderer.invoke('inknote:images:completeOutput', { epoch, ...input }),
   },
   materials: {
+    search: input => invoke('materials.search', input),
+    rename: input => invoke('materials.rename', input),
     remove: input => invoke('materials.remove', input),
     prepareDraft: input => invoke('materials.prepareDraft', input), get: input => invoke('materials.get', input),
     setStatus: input => invoke('materials.setStatus', input), updateAnnotations: input => invoke('materials.updateAnnotations', input),
+  },
+  materialCollections: {
+    list: input => invoke('materialCollections.list', input), create: input => invoke('materialCollections.create', input),
+    rename: input => invoke('materialCollections.rename', input), remove: input => invoke('materialCollections.remove', input),
+    updateMemberships: input => invoke('materialCollections.updateMemberships', input),
   },
   basket: { list: input => invoke('basket.list', input), update: input => invoke('basket.update', input) },
   drafts: {
@@ -58,13 +65,18 @@ const bridge: InkNoteBridge = {
     save: input => invoke('notes.save', input), getOperation: input => invoke('notes.getOperation', input),
     recover: input => invoke('notes.recover', input),
   },
+  collections: {
+    list:input=>invoke('collections.list',input),create:input=>invoke('collections.create',input),
+    rename:input=>invoke('collections.rename',input),remove:input=>invoke('collections.remove',input),
+    updateMemberships:input=>invoke('collections.updateMemberships',input),
+  },
   runtime: {
     async getState() { const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState'); epoch = state.libraryEpoch; return state; },
     async chooseLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:chooseLibrary');
       if (response.ok) epoch = response.value.libraryEpoch; return response; },
     copyText: text => ipcRenderer.invoke('inknote:runtime:copyText', text),
     confirmClose: () => ipcRenderer.invoke('inknote:runtime:confirmClose'),
-    importClipboard: () => ipcRenderer.invoke('inknote:runtime:importClipboard'),
+    importClipboard: input => ipcRenderer.invoke('inknote:runtime:importClipboard', input ?? {}),
     getAssetUrl: assetId => ipcRenderer.invoke('inknote:runtime:getAssetUrl', assetId),
     getGenerationImageUrl: input => ipcRenderer.invoke('inknote:runtime:getGenerationImageUrl', input),
     onCloseRequested(callback) {
@@ -81,7 +93,7 @@ const bridge: InkNoteBridge = {
 };
 contextBridge.exposeInMainWorld('inknote', bridge);
 const capture: CaptureBridge = {
-  begin: () => ipcRenderer.invoke('inknote:capture:begin'),
+  begin: input => ipcRenderer.invoke('inknote:capture:begin', input ?? {}),
   getSession: () => ipcRenderer.invoke('inknote:capture:getSession'),
   confirm: input => ipcRenderer.invoke('inknote:capture:confirm', input),
   cancel: input => ipcRenderer.invoke('inknote:capture:cancel', input),

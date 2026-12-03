@@ -36,7 +36,7 @@ parent.on('message', event => {
     if (message.epoch === epoch && message.command === 'readPreviewImage') { parent.postMessage({ requestId: message.requestId, epoch, result: await library.readPreviewImage(message.owner, message.payload as { previewId: string; imageId: string }) }); return; }
     if (message.command === 'readPreviewImage') return;
     if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {
-      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource };
+      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard' };
       const response = message.command === 'importCaptured' ? await library.importCaptured({
         ...capture, bytes: Buffer.from(capture.bytes),
       }) : message.command === 'completeImageOutput' ? await library.connect(message.owner).images.completeOutput(

@@ -40,7 +40,7 @@ test('switching saves edits, preserves the current workspace on cancel or failur
     const button = (name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(node => node.getAttribute('aria-label') === name || node.textContent === name)!;
     const settle = async (check: () => boolean) => { for (let i = 0; i < 250; i++) { await act(async () => { await delay(10); }); if (check()) return; } throw Error(`UI did not settle: ${host.textContent}`); };
     const click = async (name: string) => { await settle(() => Boolean(button(name)) && !button(name).disabled); await act(async () => button(name).click()); };
-    await act(async () => root.render(createElement(App))); await settle(() => Boolean(host.querySelector('.list-item')));
+    await act(async () => root.render(createElement(App))); await settle(() => { const note=host.querySelector<HTMLButtonElement>('.list-item'); return Boolean(note&&!note.disabled); });
     await act(async () => host.querySelector<HTMLButtonElement>('.list-item')!.click()); await settle(() => Boolean(host.querySelector('.cm-content')));
     await act(async () => { const editor = EditorView.findFromDOM(host.querySelector('.cm-content')!)!; editor.dispatch({ changes: { from: editor.state.doc.length, insert: '\n\n切换前的新输入' } }); });
     await click('更换工作区'); await click('取消'); expect(calls).toBe(0);

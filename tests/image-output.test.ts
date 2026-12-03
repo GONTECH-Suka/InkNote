@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -18,6 +18,17 @@ async function setup() {
   const imported = value(await library.importCaptured({ importId: randomUUID(), bytes }));
   return { folder, library, api: library.connect('window-A'), imported, bytes };
 }
+
+test('concurrent identical preparations share one output and leave only referenced files', async () => {
+  const {folder,api,imported}=await setup();
+  const input={spec:{materialId:imported.materialId,editSeq:0,range:'full' as const,includeAnnotations:false,confirmedSize:{width:4,height:3}}};
+  const prepared=(await Promise.all(Array.from({length:8},()=>api.images.prepareOutput(input)))).map(value);
+  const ids=prepared.map(output=>{if(output.kind!=='ready')throw Error('Expected ready output');return output.asset.assetId;});
+  expect(new Set(ids).size).toBe(1);
+  expect((await readdir(join(folder,'assets'))).sort()).toEqual([`${imported.asset.assetId}.png`,`${ids[0]}.png`].sort());
+  value(await api.materials.remove({materialIds:[imported.materialId],expectedBasketRevision:value(await api.materials.search({})).basketRevision}));
+  expect(await readdir(join(folder,'assets'))).toEqual([]);
+});
 
 test('an existing library regenerates legacy question labels while preserving old note images and reusing current outputs', async () => {
   const { folder, library, api, imported, bytes } = await setup();

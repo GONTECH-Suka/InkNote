@@ -1,14 +1,16 @@
 # InkNote 素材与素材篮模块设计 v0.1
 
-编号 M03。依据：PRD 第 5.2 节、BAS-01～07、AC-03/04/25。2026-11-30 按用户确认修订，当前已实现离线素材管理及外部多模态模型接入。公共约束见[模块总览](InkNote_模块总览与公共契约_v0.1.md)。
+编号 M03。依据：PRD 第 5.2 节、BAS-01～12、AC-03/04/25。2026-12-03 增加素材命名、素材集与组合筛选，当前已实现离线素材管理及外部多模态模型接入。公共约束见[模块总览](InkNote_模块总览与公共契约_v0.1.md)。
 
 ## 1. 职责与模型
 
 统一管理截图/导入图片、标注、问题、来源与图片输出，提供持久列表、选择、分页、使用筛选和删除。M02 负责原图与成品，M06 提交笔记图片引用，M07 持久化与受控文件清理。
 
-对外 MaterialSnapshot 包含 id、originalAssetId、width/height、createdAt、editSeq、annotations、source、used。used 是只读派生值，不是用户设置或模型判断结果。
+对外 MaterialSnapshot 包含 id、name、collectionIds、originalAssetId、width/height、createdAt、editSeq、annotations、source、used。name 是笔记库内持久化的显示名称，与图片资源路径和笔记标题分离；used 是只读派生值，不是用户设置或模型判断结果。
 
-界面使用左侧缩略目录与右侧标注区，缩略预览沿用本地资源访问并延迟加载。查看项与勾选项分别呈现；只有选择素材后才显示写入新笔记、批量删除与取消选择，保留勾选顺序。筛选与刷新置顶，删除使用图标入口且继续执行确认与引用保护；使用说明按需展开。
+素材目录与笔记目录共用工作台左侧栏：打开素材篮时，侧栏切换为素材筛选、粘贴入口和缩略列表，不同时显示笔记目录或笔记集控件。右侧完整用于图片详情与标注，不再另设第二列素材目录；缩略预览沿用本地资源访问并延迟加载。查看项与勾选项分别呈现；写入操作优先使用已勾选素材并保留勾选顺序，没有勾选时使用当前预览素材，不要求再次勾选。底部统一为“写入笔记”入口，向上展开“写入新笔记”和“加入笔记”两个菜单项，支持外部点击收起、Esc 关闭和键盘选择；批量删除与取消选择仅针对勾选项。筛选与刷新置顶，删除使用图标入口且继续执行确认与引用保护；使用说明按需展开。
+
+打开素材篮会展开侧栏，侧栏可以单独收起而不丢失当前图片编辑；再次点击素材篮入口可重新展开。切回笔记/搜索或再次关闭素材篮时，先暂存标注，再恢复原笔记视图和搜索条件，未保存正文保留。搜索入口将焦点移至恢复后的搜索输入框。
 
 素材编辑不展示“来源”文字。新问题/批注可打开待输入框，但空白内容只保留在当前编辑画面，不保存为空记录；存在空白条目时新增会提示填写并定位原条目，不能连续堆积。输入非空后沿用自动保存。图片效果预览提供展开/收起，切换图片范围或修改标注继续使旧预览失效。
 
@@ -24,25 +26,32 @@
 ## 2. 公共接口
 
 - materials.get({ materialId }) → MaterialSnapshot：已删除项返回 MATERIAL_NOT_FOUND。
-- basket.list({ usage: all|used|unused, limit?, cursor? }) → { items, basketRevision, nextCursor? }：usage 指定时不受旧 status/inBasket 过滤，默认界面传 all。
+- materials.rename({ materialId, name, expectedName }) → MaterialSnapshot：去除首尾空格，允许 1–80 字符的单行名称，不允许空白、控制字符或换行；允许不同素材同名。expectedName 防止覆盖其他窗口的新名称，同名目标重试幂等。名称无效返回 INVALID_MATERIAL_NAME，名称已变化返回 MATERIAL_NAME_CHANGED，界面通过集中反馈模块显示用户说明。
+- basket.list({ usage: all|used|unused, limit?, cursor? }) → { items, basketRevision, nextCursor? }：usage 指定时不受旧 status/inBasket 过滤，保留供旧流程兼容；新目录使用 materials.search。
 - materials.updateAnnotations({ materialId, expectedEditSeq, annotations, source })：校验原图坐标与预期编辑序号，返回新快照。
-- materials.prepareDraft({ orderedMaterialIds, expectedEditSeqs, selectedAssetIds, trackUsageOnly: true }) → { seedId }：冻结离线笔记输入和图片，不添加旧式素材状态确认；seed 绑定窗口与有效期。内部兼容名不对应独立草稿产品流程。
+- materials.prepareDraft({ orderedMaterialIds, expectedEditSeqs, selectedAssetIds, trackUsageOnly: true }) → { seedId, insertionMarkdown }：冻结离线笔记输入和图片，不添加旧式素材状态确认；seed 绑定窗口与有效期。insertionMarkdown 按素材顺序组合已验证的原图/成品引用及对应问题、批注和来源，不包含新笔记的默认一级标题。内部兼容名不对应独立草稿产品流程。
 - materials.remove({ materialIds, expectedBasketRevision, retainedAssetIds? }) → { removed, retainedCount, pendingCount }：删除无保存引用的素材，返回素材移除数、保留资源数及待重试文件数。
 
 所有 renderer 动作通过命名 preload 和 Zod 验证进入 service。删除每次 1～200 个不同 ID，客户端不传文件路径。retainedAssetIds 仅用于保护当前打开文件的未保存图片，由 App 汇总全部打开缓冲的 Markdown 引用和附件。
 
 ## 3. 列表与交互
 
-默认全部素材，筛选只有全部/未使用/已使用。列表按稳定 basketOrder、id 分页；当前页全选明确显示数量，选中顺序用于写入新笔记。跨页不暗中选择其他素材。
+默认全部素材，范围、名称、采集日期和使用状态组合取交集；列表按 createdAt、id 倒序分页，完整归属及筛选契约见[素材集与筛选](InkNote_素材集与筛选_模块设计_v0.1.md)。当前页全选明确显示数量，选中顺序用于写入新笔记或加入已有笔记。跨页不暗中选择其他素材。
+
+“加入笔记”打开目标选择弹窗，提供当前笔记快捷入口，以及跨全部笔记的搜索和分页，不沿用侧栏的笔记集或日期过滤。打开时固定本次素材 ID 与顺序。点击目标笔记先弹出二次确认，简短展示并加粗素材数量与目标笔记名；只有点击“确认加入”才暂存标注、生成图片并写入。取消或 Esc 返回目标列表并恢复该笔记行的焦点，保留素材选择和搜索条件，不改动笔记。关闭目标列表则焦点回到统一写入入口。确认后等待最新标注暂存与图片输出成功，再将素材内容添加到目标文末；可在笔记中继续移动图片。
+
+目标已打开时复用其编辑缓冲，保留未保存文字与附件；未打开时通过 M04 打开普通编辑记录。插入复用 CodeMirror 编排事务，可一步撤销/重做，不改变原笔记标题，并遵循当前手动/自动保存设置。使用标记仍以正式保存的引用为准。目标失效、被其他窗口占用或保存待恢复时，不清空素材或覆盖原文，保留选择并就近报错。
 
 每项显示使用文字标记、尺寸和时间，点击查看或编辑图片。已使用项删除按钮禁用并解释原因；混合选择包含已使用项时整批删除禁用。未使用项可单项/批量删除，需确认，取消不改变内容。服务端仍校验当前引用，不信任界面缓存。
+
+每项提供小铅笔重命名入口，名称输入默认聚焦并全选，可保存、Enter 确认或 Esc/取消保留原名。已使用素材也可改名；改名保留选择、标注和使用标记，同步更新当前详情标题。长名称截断显示并可悬停查看，不让目录、详情标题或使用说明溢出。新导入素材默认名为“截图 YYYY-MM-DD HH-mm-ss”或“粘贴图片 YYYY-MM-DD HH-mm-ss”，使用导入登记时的本地时间；名称无需唯一，同一秒内的不同素材仍以 ID 独立识别。默认名称也持久保存，不随筛选、入篮或排序重新编号；重复 importId 不重新生成名称，既有素材不批量改名。截图原位工具栏显示可点击的名称与铅笔图标，打开命名弹窗，沿用相同验证、取消和 Enter/IME 规则；改名先刷新标注保存队列。截图窗口仅允许对本次素材执行 materials.rename，禁止借命名接口修改其他素材。改名不推进 editSeq/stateSeq，不重新生成图片，也不改写已有笔记或文件路径。
 
 切换详情、关闭或执行命令前刷新标注保存队列；失败保留编辑现场和错误。保存笔记后再次进入素材篮或点击刷新，重新读取使用标记；不要求实时推送跨窗口列表。
 
 ## 4. 删除与资源保护
 
 1. service 校验 basketRevision、非空唯一 ID、素材存在性及当前 used。任一被引用则整批返回 MATERIAL_IN_USE，不移除任何素材；列表已变化则返回 BASKET_STALE。
-2. 单个 SQLite 事务写 materials.deleted_at、in_basket=0，将原图及所有成品加入 material_cleanup，并推进 basket_revision。保留关系元数据作为墓碑，避免破坏旧恢复记录/外键，不再允许重新编辑或生成图片输出。
+2. 单个 SQLite 事务写 materials.deleted_at、in_basket=0，移除素材集归属，将原图及所有成品加入 material_cleanup，并推进 basket_revision。保留关系元数据作为墓碑，避免破坏旧恢复记录/外键，不再允许重新编辑或生成图片输出。
 3. 清理队列排除已保存笔记引用、所有 active/retained 兼容编辑记录中的 Markdown/附件、以及 renderer 提供的未保存缓冲引用。被保护文件保留并出队；这是内容保护，不是永久资源回收服务。
 4. 对其余资源仅调用 M07 assets 范围内的受控 unlink，ENOENT 视为已清理。失败留在队列，返回 pendingCount，界面显示“素材已移除，部分文件暂未清理，重启后重试”。
 5. 启动完成兼容保存/笔记删除恢复后再重试 material_cleanup。已删除素材不出现在列表；重复 importId 不得使墓碑复活。
@@ -59,5 +68,6 @@ MATERIAL_IN_USE、MATERIAL_NOT_FOUND、BASKET_STALE、INVALID_SELECTION、STALE_
 
 - tests/material-catalog.test.ts：保存前后使用标记、移除引用、跨笔记裁剪引用、混合批次拒绝、无引用文件清理、未保存资源保护、重启持久性及清理失败重试。
 - tests/material-basket-ui.test.ts：真实 React 与本地库，筛选文案、已使用禁删、混合选择禁删、取消/确认、最后引用移除后刷新可删。
+- tests/material-note-insertion-ui.test.ts：预览素材直接创建、加入当前/其他/未打开笔记、保留未保存修改、多选优先与顺序、文字标注暂存、目标搜索/取消/删除失效、撤销重做及手动/自动保存。
 - 生产 renderer + Chrome + 真实构建 service：筛选、单删、取消、批删和引用释放后可删，检查页面异常与布局；OS/preload 桥接使用测试 Adapter，不等同 Electron 原生窗口验收。
 - 旧材料测试继续验证已有恢复协议，避免更新界面时破坏用户资料。

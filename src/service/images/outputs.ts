@@ -13,6 +13,7 @@ const fail = (code: string): never => { throw new BusinessError(code); };
 const outputKey = (spec: OutputSpec) => JSON.stringify(spec.includeAnnotations ? { ...spec, annotationRenderVersion: 2 } : spec);
 export function createImageOutputs(db: Database.Database, images: ReturnType<typeof createImages>) {
   const tickets = new Map<string, { owner: string; expires: number; view: OutputTicket; assetId: string; pending?: Promise<AssetView> }>();
+  const publications = new Map<string, Promise<AssetView>>();
   const current = (spec: OutputSpec) => {
     const row = db.prepare('SELECT original_asset_id,edit_seq,annotations_json FROM materials WHERE id=? AND deleted_at IS NULL').get(spec.materialId) as {
       original_asset_id: string; edit_seq: number; annotations_json: string;
@@ -22,8 +23,25 @@ export function createImageOutputs(db: Database.Database, images: ReturnType<typ
     return row;
   };
   async function publish(spec: OutputSpec, bytes: Buffer, id: string = randomUUID(), stillAuthorized = () => true) {
-    const asset = await images.publishOriginal(id, bytes);
+    current(spec);
+    if (!stillAuthorized()) return fail('OUTPUT_TICKET_INVALID');
+    const key = outputKey(spec), pending = publications.get(key);
+    if (pending) {
+      const asset = await pending;
+      current(spec);
+      if (!stillAuthorized()) return fail('OUTPUT_TICKET_INVALID');
+      return asset;
+    }
+    const task = publishOnce(spec, bytes, id, stillAuthorized);
+    publications.set(key, task);
+    try { return await task; } finally { if (publications.get(key) === task) publications.delete(key); }
+  }
+  async function publishOnce(spec: OutputSpec, bytes: Buffer, id: string, stillAuthorized: () => boolean) {
     const key = outputKey(spec);
+    const existing = db.prepare('SELECT id FROM assets WHERE material_id=? AND generated_edit_seq=? AND output_spec=?')
+      .get(spec.materialId, spec.editSeq, key) as { id: string } | undefined;
+    if (existing) return images.inspect(existing.id);
+    const asset = await images.publishOriginal(id, bytes);
     const assetId = db.transaction(() => {
       current(spec);
       if (!stillAuthorized()) return fail('OUTPUT_TICKET_INVALID');

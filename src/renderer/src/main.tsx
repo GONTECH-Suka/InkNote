@@ -7,5 +7,6 @@ import './basket.css';
 import './typography.css';
 import './material-text.css';
 import './sidebar-layout.css';
+import './selects.css';
 
 createRoot(document.getElementById('root')!).render(window.location.hash === '#capture' ? <CaptureApp /> : <App />);

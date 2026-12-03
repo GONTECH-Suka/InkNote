@@ -20,6 +20,7 @@
   border-color: #dbe5d5;
 }
 .basket-notice .notice.error { color: #8b5044; background: #f4e7df; border-color: #e7cdc0; }
+.basket-notice .notice.info { color: var(--ink-text-muted); background: var(--ink-paper); border-color: var(--ink-border); }
 .basket-notice .ui-icon { width: 16px; height: 16px; flex-shrink: 0; }
 .basket-notice-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .basket-notice .notice-dismiss {

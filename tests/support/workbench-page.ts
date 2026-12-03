@@ -12,18 +12,21 @@ import { createEditorPreferences } from '../../src/main/preferences';
 import type { Result } from '../../src/shared/contracts';
 import type { RuntimeState } from '../../src/shared/bridge';
 import type { DesktopBridge } from '../../src/shared/desktop';
+import type { CaptureBridge } from '../../src/shared/capture';
 const value = <T,>(result: Result<T>): T => { if (!result.ok) throw Error(result.error.code); return result.value; };
 
-export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean } = {}) {
+export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean;capture?:CaptureBridge } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workbench-'));
   const library = await openLibrary({ selectedRoot: folder }), api = library.connect('window');
   for (const title of ['First', 'Second']) {
     const image = options.images ? value(await library.importCaptured({ importId: crypto.randomUUID(), bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: title === 'First' ? '#ff0000' : '#0000ff' } }).png().toBuffer() })) : undefined;
+    if (image) { const material = value(await api.materials.get({ materialId: image.materialId })); value(await api.materials.rename({ materialId: material.id, expectedName: material.name, name: title === 'First' ? '图片素材 1' : '图片素材 2' })); }
     const file = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: file.id }));
     value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# ${title}${image ? `\n\n![${title}](../assets/${image.asset.assetId}.png)` : ''}`, attachmentAssetIds: [] } }));
     value(await api.notes.save({ draftId: file.id, expectedEditSeq: 1 })); value(await api.drafts.close({ draftId: file.id, leaseId: editor.leaseId, action: 'retain' }));
   }
   let listener: (state: RuntimeState) => void = () => {};
+  const previousCapture=window.inknoteCapture;window.inknoteCapture=options.capture;
   const copied: string[] = [];
   let quitRequest = () => {};
   window.inknote = { ...api, desktop: options.desktop, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
@@ -42,6 +45,7 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
   await act(async () => root.render(createElement(App)));
   await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => !b.disabled));
   return { host, api, copied, button, click, wait, editor,
+    async importImage(materialCollectionId?: string) { return value(await library.importCaptured({ importId: crypto.randomUUID(), materialCollectionId, bytes: await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer() })); },
     async requestQuit() { await act(async () => quitRequest()); },
     async open(title: string) {
       await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => b.title === title && !b.disabled));
@@ -49,6 +53,6 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
       await wait(() => host.querySelector('.cm-content')?.textContent?.includes(title) === true && !button('新建笔记').disabled);
     },
     async state(next: RuntimeState) { await act(async () => listener(next)); },
-    async close() { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); },
+    async close() { await act(async () => root.unmount()); host.remove();window.inknoteCapture=previousCapture; vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); },
   };
 }

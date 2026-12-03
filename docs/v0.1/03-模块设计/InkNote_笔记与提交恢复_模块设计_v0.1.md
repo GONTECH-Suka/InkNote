@@ -14,7 +14,7 @@ notes.recover({ operationId: string; expectedAttempt: number;
   action: 'retry' | 'saveAsNew' | 'defer' | 'abortUnwritten' })
   -> Result<RecoveryView>;
 notes.read({ noteId }) -> Result<NoteView>;
-notes.search({ query, cursor?, limit? }) -> Result<NotePage>;
+notes.search({ query, cursor?, limit?, collectionId?, uncollected?, modifiedFrom?, modifiedBefore? }) -> Result<NotePage>;
 ```
 
 SaveView 明确区分 `saved / saving / pendingRecovery / aborted`，携带 operationId、attemptNo、可执行操作和必要错误码；saved 才有正式成功的 noteId/savedSeq。RecoveryView 返回 `applied / retryable / unresolved / aborted`、attemptNo、noteId/另存 draftId、allowedActions 及可选 warningCode；期望代次过期时只查询当前视图并附 OPERATION_ATTEMPT_STALE，不执行该动作。Result.ok 仅表示命令得到确定响应，不表示笔记已保存；UI 只在 state=saved/applied 时显示正式成功。
@@ -107,6 +107,8 @@ prepared 前已知未写入可 aborted；prepared 后不确定必须 pendingReco
 notes.read 实际读取 Markdown 并解析本地图/缺失状态，附件已在普通正文中，因此应用与普通 Markdown 阅读器一致。文件不存在/不可读不拿缓存冒充正文。
 
 ## 8. 搜索
+
+笔记集、多归属及最后修改日期组合条件以[笔记集与日期筛选模块设计](InkNote_笔记集与日期筛选_模块设计_v0.1.md)为准。日期采用包含起点、不含终点的时间区间，集合匹配不得使列表重复。
 
 notes.search 仅查标题/正文派生缓存，参数绑定并转义 LIKE 的 `%`、`_` 和 escape；中文短词按子串匹配。query 初值上限 200 字，空查询分页列表，默认 50/最大 200，稳定 updatedAt+noteId 游标，不一次返回全库正文。
 

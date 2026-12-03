@@ -33,7 +33,7 @@ InkNoteLibrary/
 
 | 表/记录 | 必要约束与补充 |
 | --- | --- |
-| materials | PK id；original_asset_id；JSON Schema 校验 source/annotations；status 枚举；edit_seq/state_seq 非负；篮内顺序索引 |
+| materials | PK id；name 显示名称；original_asset_id；JSON Schema 校验 source/annotations；status 枚举；edit_seq/state_seq 非负；篮内顺序索引 |
 | assets | PK id；relative_path 唯一；kind、尺寸、mime；可空 material_id 供先发布后登记；派生图的生成序号/output_spec 只用于复用 |
 | drafts | PK id；intent/lifecycle；target_note_id；完整正文/attachment_asset_ids/派生 selected_asset_ids/决定；edit_seq、可空 saved_seq、context_epoch；active_operation_id/save_result；一个含上下文的 candidate_json/资源清单 |
 | jobs | PK id；purpose 区分 generation/textTest/visionTest；生成关联 draft_id、唯一 preview_id、context_epoch/intent/target/source_draft_seq，测试 draft_id 为空；state 含 persistence_pending/superseded，config_revision、prompt_version、素材序号、error_code；不存请求头/完整 SDK 响应 |
@@ -124,3 +124,13 @@ schema 5→6 事务增加 generation_jobs（previewId 唯一、draft FK ON DELET
 ## 补充：schema 7 与分次编排（2026-11-30）
 
 schema 6→7 在同一事务为 generation_jobs 增加 applied_ids、asset_ids、candidate_quality，并建立 generation_result_cleanup 清理索引。成功替换、放弃和目标删除时登记旧候选文件清理；删除失败下次启动重试。旧候选资源引用在恢复时从已有 Markdown 补全，title 缺失时从已有 H1 兼容读取。保存后的 noteId 是候选重开关联，重新取得当前编辑授权后才绑定新 draftId。最近异常返回可与最近可用结果并存供核对，异常返回不替换可用候选；新的可用结果替换两者。
+
+
+## 补充：schema 9 与素材命名（2026-12-03）
+
+schema 8→9 在事务中为 materials 增加 name 显示名称，并为已有素材写入默认名称。新素材在原图登记事务中保存默认名称，名称不依赖之后的筛选、入篮或排序。重命名仅更新该字段，以 expectedName 核对并发修改；不改动图片、路径、标注版本、笔记正文或引用。高版本仍拒绝降级打开。
+
+
+## 补充：schema 10 与素材集（2026-12-03）
+
+schema 9→10 事务创建 material_collections(id PK,name UNIQUE)、material_collection_memberships(material_id FK,collection_id FK,联合主键)，两个外键配置 ON DELETE CASCADE；增加素材集成员索引和 materials(created_at DESC,id DESC) 索引。旧素材默认没有归属，名称、标注、图片与保存引用原样保留。素材软删除事务显式清除它的归属；集合删除仅清归属，不触发图片清理。详见[素材集与筛选](InkNote_素材集与筛选_模块设计_v0.1.md)。

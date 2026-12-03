@@ -44,6 +44,16 @@ test('multiple questions share one Markdown heading and use numbered entries tha
   expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown.match(/^### 用户问题$/gm)).toHaveLength(1);
 });
 
+test('existing-note insertion groups each image with its own annotations and keeps the next image outside that section', async () => {
+  const { api, importImage } = await setup(), first = await importImage(), second = await importImage();
+  value(await api.materials.updateAnnotations({ materialId: first.materialId, expectedEditSeq: 0, source: {}, annotations: {
+    schemaVersion: 1, crops: [], items: [{ id: randomUUID(), kind: 'comment', text: '仅属于第一张图片' }],
+  } }));
+  const prepared = value(await api.materials.prepareDraft({ orderedMaterialIds: [first.materialId, second.materialId], expectedEditSeqs: [1, 0],
+    selectedAssetIds: [second.asset.assetId, first.asset.assetId], trackUsageOnly: true }));
+  expect(prepared.insertionMarkdown).toBe(`## 素材 1\n\n![素材 1](../assets/${first.asset.assetId}.png)\n\n### 用户批注\n\n1. **C1 · 整张图片**\n\n   仅属于第一张图片\n\n## 素材 2\n\n![素材 2](../assets/${second.asset.assetId}.png)`);
+});
+
 test('saving a recovery copy clears the original material decisions before the original operation is retried', async () => {
   let blocked = true;
   const { api, importImage } = await setup({ ...disk, async writeAtomic(path, bytes) {

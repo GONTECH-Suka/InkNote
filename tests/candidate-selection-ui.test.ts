@@ -68,6 +68,21 @@ test.each([
   } finally { await p.close(); }
 });
 
+test('candidate quality warnings explain incomplete output and unreadable images without technical codes', async () => {
+  const p = await compositionPage('# 回答\n\n保留可以采用的文字。', { handle(res) {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: JSON.stringify({ title: '回答', sourceMarkdown: '# 回答\n\n保留可以采用的文字。', imageReports: [{ imageId: 'image_1', state: 'unreadable', warning: '' }] }) } }] }));
+  } });
+  try {
+    expect(p.host.textContent).not.toContain('MODEL_OUTPUT_INCOMPLETE');
+    expect(p.host.textContent).not.toContain('unreadable');
+    expect(p.host.textContent).toContain('模型回答可能没有生成完');
+    expect(p.host.textContent).toContain('图片 1：图片内容无法辨认');
+    expect(p.host.textContent).toContain('保留可以采用的文字');
+    expect(value(await p.f.api.generation.getCandidate({ jobId: p.job.jobId })).warnings).toContain('MODEL_OUTPUT_INCOMPLETE');
+  } finally { await p.close(); }
+});
+
 test('the original insert action cancels placement without an extra status row and keeps the selected blocks', async () => {
   const p = await compositionPage('# AI 标题\n\n## 章节\n\n准备采用的段落');
   try {

@@ -8,11 +8,11 @@ interface CaptureAdapter {
   freeze(): Promise<FrozenCapture>;
   isDisplayCurrent(display: DisplaySnapshot): boolean;
   restore(): Promise<void>;
-  publish(input: { importId: string; bytes: Uint8Array; selection: RectPx; source: MaterialSource }): Promise<Result<CapturedMaterial>>;
+  publish(input: { importId: string; bytes: Uint8Array; selection: RectPx; source: MaterialSource; materialCollectionId?: string }): Promise<Result<CapturedMaterial>>;
 }
 function failure(code: string): Result<never> { return { ok: false, error: { code, messageKey: code, actions: [] } }; }
 export function createCapture(adapter: CaptureAdapter) {
-  let session: { view: CaptureView; importId: string; frame: FrozenCapture | null; selection?: RectPx; pending?: Promise<Result<CapturedMaterial>> } | null = null;
+  let session: { view: CaptureView; importId: string; frame: FrozenCapture | null; materialCollectionId?: string; selection?: RectPx; pending?: Promise<Result<CapturedMaterial>> } | null = null;
   return {
     get({ captureSessionId }: { captureSessionId: string }): Result<CaptureView> {
       return session?.view.captureSessionId === captureSessionId ? { ok: true, value: structuredClone(session.view) } : failure('CAPTURE_SESSION_INVALID');
@@ -20,10 +20,11 @@ export function createCapture(adapter: CaptureAdapter) {
     frame({ captureSessionId }: { captureSessionId: string }): Uint8Array | null {
       return session?.view.captureSessionId === captureSessionId ? session.frame?.bytes ?? null : null;
     },
-    async begin(_input: { trigger: 'shortcut' | 'tray' | 'workbench' }): Promise<Result<CaptureView>> {
+    async begin(input: { trigger: 'shortcut' | 'tray' | 'workbench'; materialCollectionId?: string }): Promise<Result<CaptureView>> {
       if (session) return failure('CAPTURE_BUSY');
       const current = { view: { captureSessionId: randomUUID(), state: 'acquiring' as CaptureView['state'],
-        width: 0, height: 0, display: null, material: null } as CaptureView, importId: randomUUID(), frame: null as FrozenCapture | null };
+        width: 0, height: 0, display: null, material: null } as CaptureView, importId: randomUUID(), frame: null as FrozenCapture | null,
+        materialCollectionId: input.trigger === 'workbench' ? input.materialCollectionId : undefined };
       session = current;
       try {
         const frame = await adapter.freeze();
@@ -52,7 +53,7 @@ export function createCapture(adapter: CaptureAdapter) {
       current.selection = selection;
       current.view.state = 'publishing';
       const frame = current.frame;
-      const pending = adapter.publish({ importId: current.importId, bytes: frame.bytes, selection, source: frame.source })
+      const pending = adapter.publish({ importId: current.importId, bytes: frame.bytes, selection, source: frame.source, ...(current.materialCollectionId ? { materialCollectionId: current.materialCollectionId } : {}) })
         .catch(() => failure('STORAGE_UNWRITABLE')).then(result => {
           if (result.ok) { current.view.material = result.value; current.view.state = 'editing'; current.frame = null; }
           else current.view.state = 'selecting';

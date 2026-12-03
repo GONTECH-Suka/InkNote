@@ -4,6 +4,7 @@ import type { RectPx } from './image-geometry';
 import { z } from 'zod';
 
 export const captureIdSchema = z.object({ captureSessionId: z.uuid() }).strict();
+export const captureContextSchema = z.object({ materialCollectionId: z.uuid().optional() }).strict();
 export const captureConfirmSchema = captureIdSchema.extend({ selection: z.object({ x: z.number().finite(), y: z.number().finite(),
   width: z.number().finite().positive(), height: z.number().finite().positive() }).strict() }).strict();
 export const captureFinishSchema = captureIdSchema.extend({ expectedEditSeq: z.number().int().nonnegative(),
@@ -18,7 +19,7 @@ export interface CaptureView {
 }
 export interface CaptureCompleted { materialId: string; action: 'basket' | 'draft' | 'retain'; draftId?: string }
 export interface CaptureBridge {
-  begin(): Promise<Result<CaptureView>>;
+  begin(input?: { materialCollectionId?: string }): Promise<Result<CaptureView>>;
   getSession(): Promise<Result<{ view: CaptureView; frameUrl: string | null }>>;
   confirm(input: { captureSessionId: string; selection: RectPx }): Promise<Result<CapturedMaterial>>;
   cancel(input: { captureSessionId: string }): Promise<Result<void>>;

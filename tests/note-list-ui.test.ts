@@ -31,6 +31,7 @@ test('all notes and matching search results remain reachable beyond the first pa
     async function allPages() {
       await settle(() => host.querySelectorAll('.list-item').length >= 50);
       expect(more(), 'first page must offer access to older notes').toBeDefined();
+      await settle(() => Boolean(more()) && !more()!.disabled);
       await act(async () => more()!.click()); await settle(() => host.querySelectorAll('.list-item').length === 61);
       expect(more()).toBeUndefined();
       expect(new Set(Array.from(host.querySelectorAll('.list-item strong')).map(node => node.textContent)).size).toBe(61);
@@ -43,4 +44,4 @@ test('all notes and matching search results remain reachable beyond the first pa
     });
     await settle(() => host.querySelectorAll('.list-item').length === 50); await allPages();
   } finally { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true }); }
-});
+},15000); // The fixture writes 61 real Markdown files before exercising pagination.

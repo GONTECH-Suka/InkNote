@@ -70,6 +70,21 @@ test('releasing a screen selection opens tools at the same position without leav
     expect(canvas.style.left).toBe('128px'); expect(canvas.style.top).toBe('128px');
     expect(canvas.style.width).toBe('384px'); expect(canvas.style.height).toBe('256px');
     const button = (text: string) => Array.from(host.querySelectorAll('button')).find(button => button.textContent === text)!;
+    const rename = () => host.querySelector<HTMLButtonElement>('[aria-label="重命名截图"]')!;
+    expect(rename()).not.toBeNull();
+    await act(async () => rename().click());
+    const fillName = async (name: string) => act(async () => {
+      const input = host.querySelector<HTMLInputElement>('[aria-label="截图名称"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, name);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await fillName('  '); await act(async () => button('保存名称').click());
+    expect(host.querySelector('.confirm-dialog [role="alert"]')?.textContent).toContain('名称');
+    await act(async () => button('取消').click());
+    await act(async () => rename().click()); await fillName('课程重点截图');
+    await act(async () => button('保存名称').click());
+    await settle(() => !host.querySelector('.confirm-dialog') && rename().textContent!.includes('课程重点截图'));
+    expect(value(await api.materials.get({ materialId: value(capture.get({ captureSessionId: session.captureSessionId })).material!.materialId })).name).toBe('课程重点截图');
     expect(button('画笔')?.getAttribute('aria-pressed')).toBe('true');
     expect(button('裁剪范围')).toBeUndefined();
     expect(button('批注')).toBeUndefined();

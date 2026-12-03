@@ -13,8 +13,26 @@ import type { Result } from '../src/shared/contracts';
 import { installBrowserCanvas } from './support/browser-canvas';
 import { createEditorPreferences } from '../src/main/preferences';
 import { CaptureApp } from '../src/renderer/src/CaptureApp';
+import { workbenchPage } from './support/workbench-page';
 
 function value<T>(result: Result<T>): T { if (!result.ok) throw Error(result.error.code); return result.value; }
+
+test.each(['service error', 'native exception'])('capture startup uses a friendly message for %s', async kind => {
+  const p = await workbenchPage();
+  const previous = window.inknoteCapture, raw = kind === 'service error' ? 'CAPTURE_SOURCE_UNAVAILABLE' : 'Native screenshot error at D:\\private\\screen.png';
+  const unused = async (): Promise<never> => { throw Error('unused'); };
+  window.inknoteCapture = { begin: unused, confirm: unused, cancel: unused, finish: unused, onCompleted: () => () => {}, getSession: async () => {
+    if (kind === 'native exception') throw Error(raw);
+    return { ok: false, error: { code: raw, messageKey: raw, actions: [] } };
+  } };
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => { root.render(createElement(CaptureApp)); await delay(5); });
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain(raw);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(kind === 'service error' ? '屏幕录制权限' : '请重新截图');
+  } finally { await act(async () => root.unmount()); host.remove(); window.inknoteCapture = previous; await p.close(); }
+});
 
 test.each(['discard', 'retry'])('a failed annotation save allows continuing edits and %s before closing the capture', async action => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-capture-exit-'));

@@ -16,3 +16,9 @@
 .capture-floating-toolbar{padding:7px 10px}
 .capture-floating-toolbar .annotation-instructions{margin-top:4px}
 .capture-floating-toolbar .capture-finish{padding-top:4px}
+.capture-floating-toolbar .capture-name{display:flex;align-items:center;gap:6px;margin-right:auto;min-width:0;max-width:44%;padding:4px 5px;border:0;background:transparent;color:var(--ink-text)}
+.capture-name>.ui-icon{width:14px;height:14px;flex-shrink:0}
+.capture-name>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.capture-finish>.capture-size{margin-right:0;white-space:nowrap}
+.capture-name-field{display:grid;gap:8px;color:var(--ink-text-muted)}
+@media(max-width:560px){.capture-floating-toolbar .capture-name{max-width:100%;flex-basis:100%}.capture-finish>.capture-size{margin-right:auto}}

@@ -20,7 +20,7 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: 
   chooseLibrary(): Promise<Result<RuntimeState>>;
   copyText(text: string): Promise<void>;
   confirmClose(): Promise<boolean | void>;
-  importClipboard(): Promise<Result<{ materialId: string; asset: AssetView }>>;
+  importClipboard(input?: { materialCollectionId?: string }): Promise<Result<{ materialId: string; asset: AssetView }>>;
   getAssetUrl(assetId: string): Promise<Result<{ url: string }>>;
   getGenerationImageUrl?(input: { previewId: string; imageId: string }): Promise<Result<{ url: string }>>;
   onCloseRequested(callback: () => void): () => void;

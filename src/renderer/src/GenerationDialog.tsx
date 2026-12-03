@@ -1,9 +1,10 @@
+import { errorMessage, UserFacingError } from './user-feedback';
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import type { GenerationCandidate, GenerationJob, GenerationPreview } from '../../shared/generation';
 import type { PublicModelConfiguration } from '../../shared/model';
 import { CandidatePanel, type CandidateInsertion } from './CandidatePanel';
-import { modelMessage, modelValue } from './model-messages';
+import { generationWarningMessage, modelMessage, modelValue } from './model-messages';
 import { ActionMenu } from './ActionMenu';
 import { Icon, IconButton } from './Icon';
 import { defaultGenerationPurpose, generationInputError, generationPurposes, generationPurposeSchema, type GenerationPurpose } from '../../shared/assistant';
@@ -16,7 +17,7 @@ export interface GenerationDialogHandle { beforeLeave(proceed: () => void): void
 
 function PreviewImage({ previewId, imageId }: { previewId: string; imageId: string }) {
   const [url, setUrl] = useState(''), [error, setError] = useState('');
-  useEffect(() => { let active = true; void window.inknote.runtime.getGenerationImageUrl?.({ previewId, imageId }).then(result => { if (active) { try { setUrl(modelValue(result).url); } catch (cause) { setError((cause as Error).message); } } }).catch(() => { if (active) setError('发送图片不可读，请重新准备。'); }); return () => { active = false; }; }, [previewId, imageId]);
+  useEffect(() => { let active = true; void window.inknote.runtime.getGenerationImageUrl?.({ previewId, imageId }).then(result => { if (active) { try { setUrl(modelValue(result).url); } catch (cause) { setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); } } }).catch(() => { if (active) setError('发送图片不可读，请重新准备。'); }); return () => { active = false; }; }, [previewId, imageId]);
   return url ? <img src={url} alt={`发送图片 ${imageId}`} /> : <span>{error || '正在读取发送图片…'}</span>;
 }
 export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId, expectedDraftSeq, initialMarkdown, currentMarkdown, onClose, onAppend, onInsert, onReplace, onTitle, onPrepare, adoptionVersion, lastAdoption, editingDisabled, onSettings, onBeforeAction, placementJobId, onCancelPlacement, settingsOpen = false }: {
@@ -71,20 +72,20 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
     const config = modelValue(await api.model!.getConfiguration()); setConfiguration(config);
     const chosen = purposeRef.current ?? purpose;
     const validation = generationInputError(chosen, markdown, task, selected.length);
-    if (validation) throw Error(modelMessage(validation));
+    if (validation) throw new UserFacingError(modelMessage(validation));
     const snapshot = modelValue(await api.generation.prepare({ draftId, expectedDraftSeq: source.seq, configRevision: config.revision, purpose: chosen, selectedBlockIds: blockIds, assetIds: selected, taskText: task }));
     if (!mounted.current) { await api.generation.discardPreview({ previewId: snapshot.previewId }); return; }
     lastPreview.current = snapshot.previewId; setPreview(snapshot);
   }
   async function restart() { purposeRef.current = null; setPurpose('writing'); setJob(null); setCandidate(null); await loadSource(); }
-  async function run(action: () => Promise<void>) { if (busy) return; setBusy(true); setError(''); try { await action(); } catch (cause) { setError((cause as Error).message); } finally { setBusy(false); } }
+  async function run(action: () => Promise<void>) { if (busy) return; setBusy(true); setError(''); try { await action(); } catch (cause) { setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); } finally { setBusy(false); } }
   useEffect(() => {
     let active = true; mounted.current = true;
     void (async () => { try {
-      if (!api.model) throw Error('请先打开模型设置。'); const config = modelValue(await api.model.getConfiguration()); if (!active) return; setConfiguration(config);
+      if (!api.model) throw new UserFacingError('请先打开模型设置。'); const config = modelValue(await api.model.getConfiguration()); if (!active) return; setConfiguration(config);
       const latest = modelValue(await api.generation.latest({ draftId })); if (!active) return;
       if (latest && (latest.resultAvailable || ['queued','running','interrupted'].includes(latest.state))) setJob(latest); else await loadSource();
-    } catch (cause) { if (active) setError((cause as Error).message); } finally { if (active) setBusy(false); } })();
+    } catch (cause) { if (active) setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); } finally { if (active) setBusy(false); } })();
     return () => { active = false; mounted.current = false; if (lastPreview.current) void api.generation.discardPreview({ previewId: lastPreview.current }); };
   }, []);
   useEffect(() => {
@@ -97,7 +98,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
         setConfiguration(next); setPreview(null); setError('');
         if (preview) await api.generation.discardPreview({ previewId: preview.previewId });
       }
-    })().catch(cause => { if (active) setError((cause as Error).message); }).finally(() => { if (active) setCheckingConfiguration(false); });
+    })().catch(cause => { if (active) setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); }).finally(() => { if (active) setCheckingConfiguration(false); });
     return () => { active = false; setCheckingConfiguration(false); };
   }, [settingsOpen]);
   useEffect(() => {
@@ -106,7 +107,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
       const next = modelValue(await api.generation.get({ jobId: job.jobId })); if (!active) return; setJob(next);
       if (next.state === 'completed' && next.candidateId) { const result = modelValue(await api.generation.getCandidate({ jobId: next.jobId })); if (active) { setCandidate(result); if (result.purpose) { purposeRef.current = result.purpose; setPurpose(result.purpose); } } }
       else if (['queued','running','persistencePending'].includes(next.state)) timer = setTimeout(() => void poll(), next.state === 'persistencePending' ? 1000 : 300);
-    } catch (cause) { if (active) setError((cause as Error).message); } };
+    } catch (cause) { if (active) setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); } };
     void poll(); return () => { active = false; clearTimeout(timer); };
   }, [job?.jobId, job?.state, adoptionVersion]);
   const running = job && ['queued','running'].includes(job.state), pending = job?.state === 'persistencePending';
@@ -114,7 +115,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
   const inputHint = inputError && inputError !== 'GENERATION_TASK_REQUIRED' ? modelMessage(inputError) : null;
   const limitHint = markdown.length > 200000 ? '所选正文超过 200,000 字符，请减少选择。' : selected.length > 10 ? '一次最多发送 10 张图片，请减少选择。' : null;
   const visibleWarnings = (candidate?.warnings ?? []).filter(warning => !/^image_\d+:\s*.*(?:截图|图片)(?:只能|仅能)证明/.test(warning))
-    .map(warning => warning.replace(/^image_(\d+):\s*/, '图片 $1：'));
+    .map(generationWarningMessage);
   const sendActions = <div className="generation-send-footer"><p className="generation-consent">仅发送预览中的文字、所选图片与内置规则，可能产生服务费用。生成后由你决定采用。</p>
     <div className="actions generation-send-action">{preview ?
       <button className="primary" disabled={busy} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>发送并生成</button> :

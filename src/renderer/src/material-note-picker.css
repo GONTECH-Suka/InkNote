@@ -1,0 +1,22 @@
+.material-note-picker{width:min(480px,calc(100vw - 48px));max-height:calc(100vh - 48px);box-sizing:border-box;padding:24px;border:1px solid #d9ded5;border-radius:16px;background:#fffefa;color:#304538;box-shadow:0 18px 65px #18251e33}
+.material-note-picker::backdrop{background:#18251e66}
+.material-note-picker>header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
+.material-note-picker h2{font-size:21px;margin:0 0 8px;font-weight:600}
+.material-note-picker header p,.material-target-list>p{margin:0;color:#63705e;font-size:14px;line-height:1.6}
+.material-note-picker .material-target-search{display:flex;align-items:center;gap:10px;border:1px solid #cbd4c4;border-radius:9px;padding:0 12px;background:#f7f8f2;margin-bottom:16px}
+.material-target-search:focus-within{outline:2px solid #6c9674;outline-offset:2px}
+.material-target-search input{width:100%;min-width:0;height:44px;border:0;outline:none;background:transparent;padding:0;box-shadow:none;font-size:15px}
+.material-target-search input:focus-visible{outline:none;box-shadow:none}
+.material-target-list{max-height:min(350px,45vh);overflow:auto;display:grid;gap:6px;scrollbar-width:thin;scrollbar-color:var(--ink-scroll-thumb) transparent}
+.material-target-list>button,.material-target-current{width:100%;min-width:0;min-height:60px;display:flex;align-items:center;gap:12px;border:1px solid transparent;border-radius:9px;padding:10px 12px;text-align:left;background:transparent}
+.material-target-current{background:#eaf0e4;border-color:#cddbc5;margin-bottom:16px}
+.material-target-list>button:hover{background:#eef1e8}
+.material-target-list button>span,.material-target-current>span{min-width:0;flex:1;display:grid;gap:4px}
+.material-target-list strong,.material-target-current strong{font-size:15px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.material-target-list small,.material-target-current small{color:#63705e;font-size:13px}
+.material-target-list button>.ui-icon:last-child,.material-target-current>.ui-icon:last-child{color:#637a58;width:16px}
+.material-target-list>p{padding:12px}
+.material-target-list>.material-target-more{justify-content:center;min-height:42px;font-size:14px}
+.material-note-picker .form-error{margin:16px 0 0}
+.basket-footer>.actions{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:900px){.basket-footer{gap:12px;flex-wrap:wrap}.basket-footer>.actions{margin-left:auto}}

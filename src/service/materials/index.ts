@@ -1,12 +1,13 @@
 import type Database from 'better-sqlite3';
 import type { FrozenDecision, MaterialDecision, MaterialSnapshot, MaterialStamp, MaterialStatus } from '../../shared/contracts';
 import { BusinessError } from '../errors';
+import { normalizeMaterialName, type MaterialSearchFilter } from '../../shared/materials';
 import { annotationSchema, sourceSchema, textAnnotations, type AnnotationDocument, type MaterialSource } from '../../shared/annotations';
 
 interface MaterialRow {
   id: string; original_asset_id: string; status: MaterialStatus; edit_seq: number; state_seq: number;
   in_basket: number; basket_order: number; created_at: number;
-  annotations_json: string; source_json: string;
+  annotations_json: string; source_json: string; name: string;
   width: number; height: number;
 }
 const fail = (code: string): never => { throw new BusinessError(code); };
@@ -15,12 +16,39 @@ export function createMaterials(db: Database.Database) {
   const get = ({ materialId }: { materialId: string }): MaterialSnapshot => {
     const row = db.prepare('SELECT m.*,a.width,a.height FROM materials m JOIN assets a ON a.id=m.original_asset_id WHERE m.id=? AND m.deleted_at IS NULL').get(materialId) as MaterialRow | undefined;
     if (!row) return fail('MATERIAL_NOT_FOUND');
-    return { id: row.id, originalAssetId: row.original_asset_id, editSeq: row.edit_seq, stateSeq: row.state_seq,
+    return { id: row.id, name: row.name || `图片素材 ${row.basket_order}`, collectionIds: (db.prepare('SELECT collection_id FROM material_collection_memberships WHERE material_id=? ORDER BY collection_id').all(row.id) as { collection_id: string }[]).map(item => item.collection_id), originalAssetId: row.original_asset_id, editSeq: row.edit_seq, stateSeq: row.state_seq,
       status: row.status, used: Boolean(db.prepare('SELECT 1 FROM note_assets n JOIN assets a ON a.id=n.asset_id WHERE a.material_id=? OR a.id=? LIMIT 1').get(row.id, row.original_asset_id)), inBasket: Boolean(row.in_basket), basketOrder: row.basket_order, createdAt: row.created_at,
       annotations: annotationSchema.parse(JSON.parse(row.annotations_json)), source: sourceSchema.parse(JSON.parse(row.source_json)), width: row.width, height: row.height };
   };
   return {
     get,
+    search: ({ query = '', usage = 'all', collectionId, uncollected, createdFrom, createdBefore, materialId, limit = 30, cursor }: MaterialSearchFilter) => {
+      if (query.length > 200) return fail('QUERY_TOO_LONG');
+      if (collectionId && uncollected || [createdFrom, createdBefore].some(time => time !== undefined && (!Number.isSafeInteger(time) || time < 0)) || createdFrom !== undefined && createdBefore !== undefined && createdFrom >= createdBefore) return fail('INVALID_SEARCH_FILTER');
+      if (collectionId && !db.prepare('SELECT id FROM material_collections WHERE id=?').get(collectionId)) return fail('MATERIAL_COLLECTION_NOT_FOUND');
+      const size = Math.max(1, Math.min(200, limit)), pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
+      const rows = db.prepare(`SELECT id FROM materials m WHERE deleted_at IS NULL AND name LIKE @pattern ESCAPE '\\'
+        AND (@material IS NULL OR id=@material)
+        AND (@collection IS NULL OR EXISTS(SELECT 1 FROM material_collection_memberships r WHERE r.material_id=m.id AND r.collection_id=@collection))
+        AND (@uncollected=0 OR NOT EXISTS(SELECT 1 FROM material_collection_memberships r WHERE r.material_id=m.id))
+        AND (@from IS NULL OR created_at>=@from) AND (@before IS NULL OR created_at<@before)
+        AND (@usage='all' OR EXISTS(SELECT 1 FROM note_assets n JOIN assets a ON a.id=n.asset_id WHERE a.material_id=m.id OR a.id=m.original_asset_id)=@used)
+        AND (@at IS NULL OR created_at<@at OR (created_at=@at AND id<@id)) ORDER BY created_at DESC,id DESC LIMIT @limit`).all({
+        pattern, material: materialId ?? null, collection: collectionId ?? null, uncollected: uncollected ? 1 : 0, from: createdFrom ?? null, before: createdBefore ?? null,
+        usage, used: usage === 'used' ? 1 : 0, at: cursor?.createdAt ?? null, id: cursor?.id ?? '', limit: size + 1,
+      }) as { id: string }[];
+      const items = rows.slice(0, size).map(row => get({ materialId: row.id })), last = items.at(-1);
+      return { items, basketRevision: revision(), ...(rows.length > size && last ? { nextCursor: { createdAt: last.createdAt, id: last.id } } : {}) };
+    },
+    rename: (input: { materialId: string; name: string; expectedName: string }) => db.transaction(() => {
+      const name = normalizeMaterialName(input.name);
+      if (!name) return fail('INVALID_MATERIAL_NAME');
+      const current = get(input);
+      if (current.name === name) return current;
+      if (current.name !== input.expectedName) return fail('MATERIAL_NAME_CHANGED');
+      db.prepare('UPDATE materials SET name=? WHERE id=?').run(name, current.id);
+      return get(input);
+    })(),
     freeze: (input: { orderedMaterialIds: string[]; expectedEditSeqs: number[]; selectedAssetIds: string[] }) => {
       if (!input.orderedMaterialIds.length || new Set(input.orderedMaterialIds).size !== input.orderedMaterialIds.length ||
           input.expectedEditSeqs.length !== input.orderedMaterialIds.length) return fail('INVALID_SELECTION');
@@ -30,11 +58,14 @@ export function createMaterials(db: Database.Database) {
         return material;
       });
       const allowed = new Set(snapshots.map(material => material.originalAssetId));
+      const assetMaterials = new Map(snapshots.map(material => [material.originalAssetId, material.id]));
       for (const material of snapshots) {
         const derived = db.prepare('SELECT id FROM assets WHERE material_id=? AND generated_edit_seq=?').all(material.id, material.editSeq) as { id: string }[];
-        for (const asset of derived) allowed.add(asset.id);
+        for (const asset of derived) { allowed.add(asset.id); assetMaterials.set(asset.id, material.id); }
       }
       if (input.selectedAssetIds.some(id => !allowed.has(id))) return fail('INVALID_ASSET');
+      const assetPaths = new Map(input.selectedAssetIds.map(id => [id,
+        (db.prepare('SELECT relative_path FROM assets WHERE id=?').get(id) as { relative_path: string }).relative_path]));
       const sections = snapshots.map((material, index) => {
         const text = [`## 素材 ${index + 1}`];
         const entries = textAnnotations(material.annotations);
@@ -45,8 +76,15 @@ export function createMaterials(db: Database.Database) {
         const source = [material.source.appName, material.source.windowTitle, material.source.url].filter(Boolean);
         if (source.length) text.push(`### 来源\n\n${source.join('\n\n')}`);
         return text.length > 1 ? text.join('\n\n') : '';
-      }).filter(Boolean);
-      return { body: ['# 截图笔记', ...sections].join('\n\n'),
+      });
+      const insertionMarkdown = snapshots.map((material, index) => {
+        const heading = `## 素材 ${index + 1}`;
+        return [snapshots.length > 1 || sections[index] ? heading : '',
+          ...[...new Set(input.selectedAssetIds)].filter(id => assetMaterials.get(id) === material.id).map(id => `![素材 ${index + 1}](../${assetPaths.get(id)})`),
+          sections[index].slice(heading.length).trimStart(),
+        ].filter(Boolean).join('\n\n');
+      }).join('\n\n');
+      return { body: ['# 截图笔记', ...sections.filter(Boolean)].join('\n\n'), insertionMarkdown,
         inputs: snapshots.map(material => ({ materialId: material.id, editSeq: material.editSeq, stateSeq: material.stateSeq })),
         attachments: [...new Set(input.selectedAssetIds)] };
     },

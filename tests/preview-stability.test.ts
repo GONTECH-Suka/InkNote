@@ -36,7 +36,7 @@ test('typing and saving Markdown update text without replacing or reloading an u
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); Range.prototype.getClientRects = () => [] as unknown as DOMRectList; Range.prototype.getBoundingClientRect = () => new DOMRect();
     const { App } = await import('../src/renderer/src/App');
     async function settle(check: () => boolean) { for (let i = 0; i < 200; i++) { await act(async () => { await delay(5); }); if (check()) return; } throw Error(`preview did not settle: ${host.textContent}`); }
-    await act(async () => root.render(createElement(App))); await settle(() => Boolean(host.querySelector('.list-item')));
+    await act(async () => root.render(createElement(App))); await settle(() => {const note=host.querySelector<HTMLButtonElement>('.list-item');return Boolean(note&&!note.disabled);});
     await act(async () => host.querySelector<HTMLButtonElement>('.list-item')!.click()); await settle(() => Boolean(host.querySelector('.preview img')));
     const original = host.querySelector<HTMLImageElement>('.preview img')!, url = original.src, initialRequests = assetRequests;
     const view = EditorView.findFromDOM(host.querySelector('.cm-content')!)!;

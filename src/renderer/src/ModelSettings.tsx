@@ -1,3 +1,4 @@
+import { errorMessage } from './user-feedback';
 import { useEffect, useRef, useState } from 'react';
 import type { ModelTestResult, PublicModelConfiguration } from '../../shared/model';
 import type { GenerationJob } from '../../shared/generation';
@@ -15,12 +16,12 @@ export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void })
   const testedRevision = useRef<string | null>(null);
   const dirty = Boolean(config && (url !== config.baseURL || model !== config.model || token));
   async function read() { if (!api) return; const next = modelValue(await api.getConfiguration()); setConfig(next); setUrl(next.baseURL); setModel(next.model); }
-  useEffect(() => { if (api) void read().catch(cause => setConnectionFeedback({ error: cause.message })); }, []);
+  useEffect(() => { if (api) void read().catch(cause => setConnectionFeedback({ error: errorMessage(cause, '模型设置暂时无法读取或保存，请稍后重试。') })); }, []);
   function editConnection(update: () => void) { setConnectionFeedback({}); update(); }
   async function run(scope: 'connection' | 'test', action: () => Promise<void>) {
     if (busy) return; const feedback = scope === 'connection' ? setConnectionFeedback : setTestFeedback;
     setOperation(scope); if (scope === 'connection') onSaving(true); feedback({});
-    try { await action(); } catch (cause) { feedback({ error: (cause as Error).message }); }
+    try { await action(); } catch (cause) { feedback({ error: errorMessage(cause, '模型设置暂时无法读取或保存，请稍后重试。') }); }
     finally { if (scope === 'connection') { setToken(''); onSaving(false); } setOperation(null); }
   }
   useEffect(() => {
@@ -28,7 +29,7 @@ export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void })
     const poll = async () => { try { const next = modelValue(await api!.getTest({ jobId: job.jobId })); if (!active) return; setJob(next);
       if (['queued','running'].includes(next.state)) timer = setTimeout(() => void poll(), 300);
       else { setTestFeedback(next.errorCode ? { error: modelMessage(next.errorCode) } : { notice: next.testResult === 'success' ? '本次测试通过。' : next.testResult === 'needsReview' ? '服务接收了请求，但回答需核对，未标为通过。' : '测试已结束。' }); const latest = modelValue(await api!.getConfiguration()); if (active) { setConfig(latest); if (testedRevision.current !== latest.revision) setTestFeedback({ notice: '本次测试针对旧配置已结束，新配置尚未测试。' }); } }
-    } catch (cause) { if (active) setTestFeedback({ error: (cause as Error).message }); } }; void poll(); return () => { active = false; clearTimeout(timer); };
+    } catch (cause) { if (active) setTestFeedback({ error: errorMessage(cause, '模型设置暂时无法读取或保存，请稍后重试。') }); } }; void poll(); return () => { active = false; clearTimeout(timer); };
   }, [job?.jobId]);
   if (!api) return <p className="settings-feedback is-error">模型设置暂不可用，请重启应用后再试。</p>;
   const running = Boolean(job && ['queued','running'].includes(job.state));

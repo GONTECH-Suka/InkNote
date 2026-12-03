@@ -1,3 +1,4 @@
+import { SelectValue } from './SelectValue';
 import { useEffect, useRef, useState } from 'react';
 import { ModelSettings } from './ModelSettings';
 import { Icon } from './Icon';
@@ -26,7 +27,7 @@ export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSe
         <section className="settings-general" hidden={section !== 'general'} aria-label="通用设置">
           <header className="settings-page-heading"><h2>编辑与保存</h2></header>
           <section className="settings-card">
-            <div className="settings-save-row"><label htmlFor="editor-save-mode">保存方式</label><select id="editor-save-mode" aria-label="保存方式" value={mode} disabled={busy} onChange={event => onChange(event.target.value as SaveMode)}><option value="manual">手动保存</option><option value="auto">自动保存（停止输入 1 秒后）</option></select></div>
+            <div className="settings-save-row"><label htmlFor="editor-save-mode">保存方式</label><select id="editor-save-mode" aria-label="保存方式" value={mode} disabled={busy} onChange={event => onChange(event.target.value as SaveMode)}><SelectValue/><option value="manual">手动保存</option><option value="auto">自动保存（停止输入 1 秒后）</option></select></div>
             <div className="settings-mode-detail"><Icon name={mode === 'manual' ? 'notes' : 'clock'} /><p>{mode === 'manual' ? '按 Ctrl+S 或点击“保存”写入笔记文件。' : '停止输入 1 秒后保存，也可以随时按 Ctrl+S。'}</p></div>
           </section>
           {desktop?.state && <section className="settings-card desktop-settings" aria-label="桌面与截图">

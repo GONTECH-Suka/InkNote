@@ -1,11 +1,13 @@
 import { openLibraryDatabase } from './storage/database';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteSummary, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
+import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, LibraryFiles, type FileSystem } from './storage/files';
 import { markdownImages, markdownTitle } from '../shared/markdown';
 import { createImages } from './images';
 import { createMaterials } from './materials';
+import { createNoteCatalog } from './note-catalog';
+import { createMaterialCatalog } from './material-catalog';
 import { BusinessError as DomainError } from './errors';
 import { sourceSchema, type MaterialSource } from '../shared/annotations';
 import type { RectPx } from '../shared/image-geometry';
@@ -43,6 +45,8 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
   let closed = false;
   const images = createImages(db, files);
   const materials = createMaterials(db);
+  const catalog = createNoteCatalog(db);
+  const materialCatalog = createMaterialCatalog(db);
   const outputs = createImageOutputs(db, images);
   const seeds = new Map<string, { owner: string; attachments: string[]; body: string; inputs: MaterialStamp[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
@@ -104,6 +108,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     db.prepare(`INSERT INTO notes VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
       title_cache=excluded.title_cache, body_search_cache=excluded.body_search_cache, updated_at=excluded.updated_at`)
       .run(op.note_id, op.target_ref, titleOf(body), body, now);
+    catalog.applyDraft(op.draft_id,op.note_id);
     db.prepare('DELETE FROM note_assets WHERE note_id=?').run(op.note_id);
     for (const { assetId } of markdownImages(body)) {
       if (db.prepare('SELECT id FROM assets WHERE id=?').get(assetId))
@@ -263,7 +268,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
     close() { if (!closed) { generation.close(); db.close(); closed = true; } },
     readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
     disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); },
-    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource }) => result(async () => {
+    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard' }) => result(async () => {
       const old = db.prepare('SELECT original_asset_id,deleted_at FROM materials WHERE id=?').get(input.importId) as { original_asset_id: string; deleted_at: number | null } | undefined;
       if (old?.deleted_at) return fail('MATERIAL_NOT_FOUND');
       if (old) return { materialId: input.importId, asset: await images.inspect(old.original_asset_id) };
@@ -274,10 +279,13 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
         if (db.prepare('SELECT id FROM materials WHERE id=?').get(input.importId)) return;
         db.prepare('INSERT INTO assets(id,relative_path,width,height,mime) VALUES (?,?,?,?,?)')
           .run(published.id, published.ref, published.width, published.height, published.mime);
+        const createdAt = Date.now(), date = new Date(createdAt), pad = (part: number) => String(part).padStart(2, '0');
+        const name = `${input.importKind === 'clipboard' ? '粘贴图片' : '截图'} ${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
         db.prepare('INSERT INTO materials(id,original_asset_id,in_basket,basket_order,created_at) VALUES (?,?,0,(SELECT COALESCE(MAX(basket_order),0)+1 FROM materials),?)')
-          .run(input.importId, published.id, Date.now());
+          .run(input.importId, published.id, createdAt);
         db.prepare('UPDATE assets SET material_id=? WHERE id=?').run(input.importId, published.id);
-        db.prepare('UPDATE materials SET source_json=? WHERE id=?').run(JSON.stringify(source), input.importId);
+        db.prepare("UPDATE materials SET source_json=?,name=? WHERE id=?").run(JSON.stringify(source), name, input.importId);
+        materialCatalog.bindImported(input.importId, input.materialCollectionId);
       })();
       return { materialId: input.importId, asset: await images.inspect(published.id) };
     }),
@@ -290,6 +298,13 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
         assertAvailable(getDraft(draftId).targetNoteId);
       };
       return {
+        collections: {
+          list: (input: Parameters<typeof catalog.list>[0]) => result(() => catalog.list(input)),
+          create: (input: Parameters<typeof catalog.create>[0]) => result(() => catalog.create(input)),
+          rename: (input: Parameters<typeof catalog.rename>[0]) => result(() => catalog.rename(input)),
+          remove: (input: Parameters<typeof catalog.remove>[0]) => result(() => catalog.remove(input)),
+          updateMemberships: (input: Parameters<typeof catalog.updateMemberships>[0]) => result(() => catalog.updateMemberships(input)),
+        },
         generation: Object.fromEntries(Object.entries(generation.connect(owner)).map(([name, method]) => [name, (input: never) => result<unknown>(() => method(input))])) as {
           [K in keyof ReturnType<typeof generation.connect>]: (input: Parameters<ReturnType<typeof generation.connect>[K]>[0]) => Promise<Result<Awaited<ReturnType<ReturnType<typeof generation.connect>[K]>>>>
         },
@@ -302,6 +317,13 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
           list: (input: Parameters<typeof materials.list>[0]) => result(() => materials.list(input)),
           update: (input: Parameters<typeof materials.update>[0]) => result(() => materials.update(input)),
         },
+        materialCollections: {
+          list: (input: Record<string, never>) => result(() => materialCatalog.list(input)),
+          create: (input: { name: string }) => result(() => materialCatalog.create(input)),
+          rename: (input: { collectionId: string; name: string }) => result(() => materialCatalog.rename(input)),
+          remove: (input: { collectionId: string }) => result(() => materialCatalog.remove(input)),
+          updateMemberships: (input: Parameters<typeof materialCatalog.updateMemberships>[0]) => result(() => materialCatalog.updateMemberships(input)),
+        },
         materials: {
           remove: (input: { materialIds: string[]; expectedBasketRevision: number; retainedAssetIds?: string[] }) => result(async () => {
             const page = materials.list({ usage: 'all', limit: 1 });
@@ -311,6 +333,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             db.transaction(() => {
               for (const id of input.materialIds) {
                 db.prepare('UPDATE materials SET deleted_at=?,in_basket=0 WHERE id=?').run(Date.now(), id);
+                db.prepare('DELETE FROM material_collection_memberships WHERE material_id=?').run(id);
                 db.prepare('INSERT OR IGNORE INTO material_cleanup SELECT id,relative_path FROM assets WHERE material_id=? OR id=(SELECT original_asset_id FROM materials WHERE id=?)').run(id, id);
               }
               db.prepare("UPDATE library_meta SET value=value+1 WHERE key='basket_revision'").run();
@@ -318,6 +341,8 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             return { removed: input.materialIds.length, ...await cleanupMaterials(input.retainedAssetIds) };
           }),
           get: (input: Parameters<typeof materials.get>[0]) => result(() => materials.get(input)),
+          search: (input: Parameters<typeof materials.search>[0]) => result(() => materials.search(input)),
+          rename: (input: Parameters<typeof materials.rename>[0]) => result(() => materials.rename(input)),
           updateAnnotations: (input: Parameters<typeof materials.updateAnnotations>[0]) => result(() => materials.updateAnnotations(input)),
           setStatus: (input: Parameters<typeof materials.setStatus>[0]) => result(() => materials.setStatus(input)),
           prepareDraft: (input: { orderedMaterialIds: string[]; expectedEditSeqs: number[]; selectedAssetIds: string[]; trackUsageOnly?: boolean }) => result(async () => {
@@ -326,11 +351,11 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             for (const [id, seed] of seeds) if (seed.expires < Date.now()) seeds.delete(id);
             const seedId = randomUUID();
             seeds.set(seedId, { owner, ...frozen, ...(input.trackUsageOnly ? { inputs: [] } : {}), expires: Date.now() + 1_800_000 });
-            return { seedId };
+            return { seedId, insertionMarkdown: frozen.insertionMarkdown };
           }),
         },
         drafts: {
-          open: (input: { intent: Intent; noteId?: string; seedId?: string }) => result(async () => {
+          open: (input: { intent: Intent; noteId?: string; seedId?: string; collectionId?: string }) => result(async () => {
             const seed = input.seedId ? seeds.get(input.seedId) : undefined;
             if (input.seedId && (!seed || seed.owner !== owner || seed.expires < Date.now())) return fail('SEED_EXPIRED');
             if (seed?.draftId) return getDraft(seed.draftId);
@@ -368,10 +393,12 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
               activeOperationId: null, updatedAt: Date.now(),
               inputMaterialSeqs: seed?.inputs ?? [], decisions: [], selectedAssetIds: seed?.attachments ?? [],
             };
-            db.prepare(`INSERT INTO drafts(id,intent,target_note_id,lifecycle,body_markdown,attachment_asset_ids,
+            db.transaction(()=>{db.prepare(`INSERT INTO drafts(id,intent,target_note_id,lifecycle,body_markdown,attachment_asset_ids,
               edit_seq,saved_seq,context_epoch,active_operation_id,updated_at,input_material_seqs,decisions_json)
               VALUES (@id,@intent,@targetNoteId,@lifecycle,@bodyMarkdown,@attachments,@editSeq,@savedSeq,@contextEpoch,@activeOperationId,@updatedAt,@inputs,'[]')`)
               .run({ ...draft, attachments: JSON.stringify(draft.attachmentAssetIds), inputs: JSON.stringify(draft.inputMaterialSeqs) });
+              if(input.collectionId){if(input.intent!=='create')return fail('INVALID_TARGET');catalog.bindDraft(draft.id,input.collectionId);}
+            })();
             if (seed) seed.draftId = draft.id;
             return draft;
           }),
@@ -390,10 +417,14 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             const last = items.at(-1);
             return { items, ...(rows.length > size && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}) };
           }),
-          resume: ({ draftId }: { draftId: string }) => result(() => {
+          resume: ({ draftId,collectionId }: { draftId: string;collectionId?:string }) => result(() => {
             const draft = getDraft(draftId);
             assertAvailable(draft.targetNoteId);
             if (!['active', 'retained'].includes(draft.lifecycle)) return fail('DRAFT_NOT_RESUMABLE');
+            if(collectionId&&draft.intent==='create'&&!draft.targetNoteId){
+              if(leases.has(draftId)&&leases.get(draftId)!.owner!==owner)return fail('DRAFT_OWNER_CHANGED');
+              catalog.bindDraft(draftId,collectionId);
+            }
             db.prepare("UPDATE drafts SET lifecycle='active' WHERE id=?").run(draftId);
             return getDraft(draftId);
           }),
@@ -452,19 +483,7 @@ export async function openLibrary(options: { selectedRoot: string; fileSystem?: 
             deleting.set(noteId, task); return task;
           }),
           read: ({ noteId }: { noteId: string }) => result(() => getNote(noteId)),
-          search: ({ query, limit = 50, cursor }: { query: string; limit?: number; cursor?: PageCursor }) => result(() => {
-            if (query.length > 200) return fail('QUERY_TOO_LONG');
-            const size = Math.max(1, Math.min(200, limit));
-            const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
-            const rows = db.prepare(`SELECT id,title_cache,updated_at FROM notes
-              WHERE (title_cache LIKE @pattern ESCAPE '\\' OR body_search_cache LIKE @pattern ESCAPE '\\')
-              AND (@at IS NULL OR updated_at < @at OR (updated_at = @at AND id < @id))
-              ORDER BY updated_at DESC,id DESC LIMIT @limit`).all({ pattern, at: cursor?.updatedAt ?? null,
-              id: cursor?.id ?? '', limit: size + 1 }) as { id: string; title_cache: string; updated_at: number }[];
-            const items: NoteSummary[] = rows.slice(0, size).map(row => ({ id: row.id, title: row.title_cache, updatedAt: row.updated_at }));
-            const last = items.at(-1);
-            return { items, ...(rows.length > size && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}) };
-          }),
+          search: (input: Parameters<typeof catalog.search>[0]) => result(() => catalog.search(input)),
           getOperation: ({ operationId }: { operationId: string }) => result(() => operationView(getOperation(operationId))),
           recover: (input: { operationId: string; expectedAttempt: number; action: 'retry' | 'defer' | 'abortUnwritten' | 'saveAsNew' }) => result(async (): Promise<RecoveryView> => {
             const current = getOperation(input.operationId); own(current.draft_id);

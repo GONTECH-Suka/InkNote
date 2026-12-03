@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { createCanvas } = require('@napi-rs/canvas');
 const assert = require('node:assert/strict');
+const {assertThemedSelect}=require('./browser-ui-checks.cjs');
 (async () => {
   await mkdir('.cache', {recursive:true});
   const folder = await mkdtemp(join(tmpdir(), 'inknote-overlay-preview-'));
@@ -41,7 +42,7 @@ const assert = require('node:assert/strict');
       const call=(name,payload)=>window.previewCall(name,payload);
       const noop=()=>()=>{};
       window.failAnnotationSave=false;window.captureCancelled=false;
-      window.inknote={materials:{get:p=>call('materials.get',p),updateAnnotations:p=>window.failAnnotationSave?Promise.resolve({ok:false,error:{code:'SERVICE_UNAVAILABLE',messageKey:'SERVICE_UNAVAILABLE',actions:[]}}):call('materials.updateAnnotations',p)},images:{prepareOutput:p=>call('images.prepareOutput',p),completeOutput:p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>call('url',id),onCloseRequested:noop,onStateChanged:noop}};
+      window.inknote={materials:{get:p=>call('materials.get',p),rename:p=>call('materials.rename',p),updateAnnotations:p=>window.failAnnotationSave?Promise.resolve({ok:false,error:{code:'SERVICE_UNAVAILABLE',messageKey:'SERVICE_UNAVAILABLE',actions:[]}}):call('materials.updateAnnotations',p)},images:{prepareOutput:p=>call('images.prepareOutput',p),completeOutput:p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>call('url',id),onCloseRequested:noop,onStateChanged:noop}};
       window.inknoteCapture={getSession:async()=>({ok:true,value:{frameUrl,view:{captureSessionId:sessionId,state:'selecting',width:1920,height:1080,display:{id:'42',bounds:{x:-1280,y:0,width:1280,height:720},scaleFactor:1.5,rotation:0},material:null}}}),confirm:p=>call('confirm',p),cancel:async()=>{window.captureCancelled=true;return {ok:true,value:undefined}},finish:async()=>({ok:true,value:{materialId:'preview',action:'basket'}})};
     },{frameUrl:`data:image/png;base64,${bytes.toString('base64')}`,sessionId});
     await page.goto(`http://127.0.0.1:${server.address().port}/#capture`);
@@ -50,6 +51,12 @@ const assert = require('node:assert/strict');
     await page.getByRole('region',{name:'截图原位标注'}).waitFor();
     try {await page.locator('.konvajs-content').waitFor({timeout:5000});}catch(e){console.log(await page.locator('body').innerText());console.log(errors);throw e}
     assert.equal(await page.getByRole('button',{name:'画笔',exact:true}).getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'重命名截图',exact:true}).click();
+    await page.getByRole('textbox',{name:'截图名称',exact:true}).fill('课堂截图 · 推导过程');await page.getByRole('textbox',{name:'截图名称',exact:true}).press('Enter');
+    await page.getByRole('alertdialog').waitFor({state:'hidden'});
+    assert.ok((await page.getByRole('button',{name:'重命名截图',exact:true}).textContent()).includes('课堂截图 · 推导过程'));
+    assert.equal(unwrap(await command('materials.get',{materialId:sessionId})).name,'课堂截图 · 推导过程');
+    await assertThemedSelect(page,'线宽','.cache/select-capture-width.png');
     await page.mouse.move(180,160);await page.mouse.down();await page.mouse.move(600,210,{steps:10});await page.mouse.up();
     await page.getByText('标注已保存',{exact:true}).waitFor();
     async function draw(tool,x,y,endX,endY){
@@ -85,6 +92,7 @@ const assert = require('node:assert/strict');
       await page.screenshot({path:'.cache/capture-many-questions.png'});
       assert.ok(after.height<=initialHeight+4,`question editor grew from ${initialHeight}px to ${after.height}px`);
       assert.equal(await page.locator('textarea').count(),1);
+      await assertThemedSelect(page,'切换问题或批注','.cache/select-capture-text.png');
       await page.getByLabel('切换问题或批注',{exact:true}).selectOption({index:0});
       assert.equal(await page.locator('textarea').inputValue(),'What is the key idea here?');
       await page.getByLabel('切换问题或批注',{exact:true}).selectOption({index:8});

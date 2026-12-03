@@ -28,14 +28,14 @@ export interface DraftSummary {
   editSeq: number; savedSeq: number | null; activeOperationId: string | null; updatedAt: number;
 }
 export interface NoteView { id: string; title: string; bodyMarkdown: string; updatedAt: number; images: AssetView[] }
-export interface NoteSummary { id: string; title: string; updatedAt: number }
+export interface NoteSummary { id: string; title: string; updatedAt: number; collectionIds?: string[] }
 export interface AssetView {
   assetId: string; width: number; height: number; mime: string;
   kind: 'original' | 'rendered' | 'crop'; availability: 'ready' | 'missing' | 'unreadable';
   originalAssetId?: string;
 }
 export type MaterialStatus = 'pending' | 'adopted' | 'ignored';
-export interface MaterialSnapshot { id: string; originalAssetId: string; editSeq: number; stateSeq: number; used: boolean;
+export interface MaterialSnapshot { id: string; name: string; collectionIds: string[]; originalAssetId: string; editSeq: number; stateSeq: number; used: boolean;
   status: MaterialStatus; inBasket: boolean; basketOrder: number; createdAt: number;
   annotations: AnnotationDocument; source: MaterialSource; width: number; height: number }
 export interface PageCursor { updatedAt: number; id: string }

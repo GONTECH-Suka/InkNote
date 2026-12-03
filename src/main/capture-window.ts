@@ -48,19 +48,19 @@ export function createCaptureWindow(options: Options) {
       const current = view(); if (!valid() || !current.ok || !current.value.material) return false;
       const materialId = current.value.material.materialId;
       const data = payload as { materialId?: string; assetId?: string; spec?: { materialId: string } };
-      return ((command === 'materials.get' || command === 'materials.updateAnnotations') && data.materialId === materialId) ||
+      return ((command === 'materials.get' || command === 'materials.updateAnnotations' || command === 'materials.rename') && data.materialId === materialId) ||
         (command === 'images.prepareOutput' && data.spec?.materialId === materialId) ||
         (command === 'images.inspect' && Boolean(data.assetId && assets.has(data.assetId)));
     },
     trackAsset(assetId: string) { assets.add(assetId); },
-    async begin(trigger: 'workbench' | 'shortcut' | 'tray' = 'workbench'): Promise<Result<CaptureView>> {
+    async begin(trigger: 'workbench' | 'shortcut' | 'tray' = 'workbench', materialCollectionId?: string): Promise<Result<CaptureView>> {
       if (window) { window.show(); window.focus(); return fail('CAPTURE_BUSY'); }
       if (acquiring) return fail('CAPTURE_BUSY');
       const runtime = options.runtime(); if (runtime.state !== 'ready' || !runtime.libraryEpoch) return fail('SERVICE_UNAVAILABLE');
       acquiring = true;
       try {
       epoch = runtime.libraryEpoch;
-      const started = await controller.begin({ trigger });
+      const started = await controller.begin({ trigger, materialCollectionId });
       if (!started.ok) { epoch = null; return started; }
       if (!valid()) { await controller.cancel({ captureSessionId: started.value.captureSessionId }); return fail('LIBRARY_EPOCH_CHANGED'); }
       id = started.value.captureSessionId; frameCap = randomUUID(); allowClose = false; connected = false;

@@ -56,6 +56,8 @@ test.each(['ready', 'unavailable'])('confirming keeps the overlay in place and c
     const captured = await manager.confirm(event, { captureSessionId: id, selection: { x: 1, y: 1, width: 3, height: 2 } });
     expect(captured.ok).toBe(true); if (!captured.ok) throw Error(captured.error.code);
     expect(manager.allowCommand('images.inspect', { assetId: captured.value.asset.assetId })).toBe(true);
+    expect(manager.allowCommand('materials.rename', { materialId: captured.value.materialId, expectedName: '旧名称', name: '课堂截图' })).toBe(true);
+    expect(manager.allowCommand('materials.rename', { materialId: '00000000-0000-4000-8000-000000000000', expectedName: '旧名称', name: '其他截图' })).toBe(false);
     expect(manager.allowCommand('images.inspect', { assetId: '00000000-0000-4000-8000-000000000000' })).toBe(false);
     expect(overlay.getBounds()).toEqual({ x: -1280, y: 40, width: 1280, height: 720 });
     expect(overlay.isAlwaysOnTop()).toBe(true);

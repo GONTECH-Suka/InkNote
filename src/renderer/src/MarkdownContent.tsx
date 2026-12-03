@@ -4,6 +4,7 @@ import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Root, Element } from 'hast';
+import type { Root as MarkdownRoot } from 'mdast';
 import { localAssetPath } from '../../shared/markdown';
 import { SafeImage } from './SafeImage';
 
@@ -14,6 +15,19 @@ const components: Components = {
   input: ({ checked }) => <input type="checkbox" checked={checked} readOnly disabled />,
 };
 const ImageParagraph: NonNullable<Components['p']> = ({ node: _node, ...props }) => <p {...props} />;
+
+// Keep prohibited HTML inspectable as text without creating executable DOM nodes.
+function disabledHtml() {
+  return (tree: MarkdownRoot) => {
+    visit(tree, 'html', (node, index, parent) => {
+      if (index === undefined || !parent) return;
+      const text = { type: 'text' as const, value: `外部资源或 HTML 内容已禁用：${node.value}` };
+      parent.children[index] = ['root', 'blockquote', 'listItem', 'footnoteDefinition'].includes(parent.type)
+        ? { type: 'paragraph', children: [text], data: { hProperties: { className: ['disabled-resource'] } } }
+        : text;
+    });
+  };
+}
 
 function stableImageParagraphs(renderers: Components) {
   return () => (tree: Root) => {
@@ -36,7 +50,7 @@ function stableImageParagraphs(renderers: Components) {
 
 export const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
   const renderers = { ...components };
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[stableImageParagraphs(renderers)]} skipHtml urlTransform={url => localAssetPath(url) ? url : ''} components={renderers}>
+  return <ReactMarkdown remarkPlugins={[remarkGfm, disabledHtml]} rehypePlugins={[stableImageParagraphs(renderers)]} skipHtml urlTransform={url => localAssetPath(url) ? url : ''} components={renderers}>
     {markdown}
   </ReactMarkdown>;
 });

@@ -7,7 +7,7 @@ const { resolve, join, extname } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
-const { assertTextContrast } = require('./browser-ui-checks.cjs');
+const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.cjs');
 (async () => {
   await mkdir('.cache', { recursive: true });
   const root = await mkdtemp(join(tmpdir(), 'inknote-browser-model-')), epoch = randomUUID(), token = 'inknote-local-test-secret';
@@ -74,11 +74,15 @@ const { assertTextContrast } = require('./browser-ui-checks.cjs');
     await page.addInitScript(()=>{
       const call=(name,payload)=>window.modelCall(name,payload),noop=()=>()=>{};
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},model:{getConfiguration:()=>call('configuration.get'),configure:p=>call('configuration.set',p),test:p=>call('generation.test',p),getTest:p=>call('generation.get',p),cancelTest:p=>call('generation.cancel',p)},runtime:{getState:async()=>({state:'ready',libraryEpoch:'fixture'}),onStateChanged:noop,onCloseRequested:noop,confirmClose:async()=>{},getAssetUrl:id=>call('asset.url',id),getGenerationImageUrl:p=>call('preview.url',p)}};
-      const modules={drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','getOperation','recover','remove'],images:['inspect'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
+      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','getOperation','recover','remove'],images:['inspect'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
       for(const [module,names]of Object.entries(modules))window.inknote[module]=Object.fromEntries(names.map(name=>[name,payload=>call(`${module}.${name}`,payload)]));
     });
     await page.goto(origin);await page.locator('.list-item').waitFor();await page.getByRole('button',{name:'设置',exact:true}).click();
     await page.screenshot({path:'.cache/settings-general.png'});
+    await assertThemedSelect(page,'保存方式','.cache/select-save-mode.png');
+    const saveMode=page.getByLabel('保存方式',{exact:true});await saveMode.focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+    assert.equal(await saveMode.inputValue(),'auto','keyboard selection still updates the actual preference');
+    await saveMode.click();await page.getByRole('option',{name:'手动保存',exact:true}).click();assert.equal(await saveMode.inputValue(),'manual','pointer selection still updates the actual preference');
     await assertTextContrast(page,'.settings-save-row label,.settings-mode-detail p,.settings-footer>span,.settings-rail nav button');
     await page.getByRole('button',{name:'模型服务',exact:true}).click();
     assert.equal(await page.getByLabel('Token 处理',{exact:true}).count(),0);

@@ -15,7 +15,7 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
   const db = new Database(databasePath);
   const version = db.pragma('user_version', { simple: true }) as number;
   const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 7) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
+  if (version > 10) { db.close(); throw new Error('SCHEMA_TOO_NEW'); }
   if (exists && (applicationId !== 0x494e4b4e || version < 1)) { db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
   db.pragma('foreign_keys = ON');
   db.pragma('journal_mode = WAL');
@@ -87,6 +87,29 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
       ALTER TABLE generation_jobs ADD COLUMN candidate_quality TEXT NOT NULL DEFAULT 'valid';
       CREATE TABLE generation_result_cleanup (relative_path TEXT PRIMARY KEY);
       PRAGMA user_version=7;`);
+  })();
+  if (version < 8) db.transaction(() => {
+    db.exec(`CREATE TABLE note_collections(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+      CREATE TABLE note_collection_memberships(note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+        collection_id TEXT NOT NULL REFERENCES note_collections(id) ON DELETE CASCADE,PRIMARY KEY(note_id,collection_id));
+      CREATE INDEX collection_members ON note_collection_memberships(collection_id,note_id);
+      CREATE TABLE draft_collection_intents(draft_id TEXT PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
+        collection_id TEXT NOT NULL REFERENCES note_collections(id) ON DELETE CASCADE);
+      CREATE INDEX notes_modified_order ON notes(updated_at DESC,id DESC);
+      PRAGMA user_version=8;`);
+  })();
+  if (version < 9) db.transaction(() => {
+    db.exec(`ALTER TABLE materials ADD COLUMN name TEXT NOT NULL DEFAULT '';
+      UPDATE materials SET name='图片素材 ' || basket_order;
+      PRAGMA user_version=9;`);
+  })();
+  if (version < 10) db.transaction(() => {
+    db.exec(`CREATE TABLE material_collections(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+      CREATE TABLE material_collection_memberships(material_id TEXT NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+        collection_id TEXT NOT NULL REFERENCES material_collections(id) ON DELETE CASCADE,PRIMARY KEY(material_id,collection_id));
+      CREATE INDEX material_collection_members ON material_collection_memberships(collection_id,material_id);
+      CREATE INDEX materials_created_order ON materials(created_at DESC,id DESC);
+      PRAGMA user_version=10;`);
   })();
   } catch (error) { db.close(); throw error; }
   return db;

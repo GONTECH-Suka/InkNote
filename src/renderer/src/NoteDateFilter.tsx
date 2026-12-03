@@ -1,0 +1,31 @@
+import { errorMessage } from './user-feedback';
+import { SelectValue } from './SelectValue';
+import { useEffect,useId,useRef,useState } from 'react';
+import { Icon } from './Icon';
+import type { NoteCatalogController } from './useNoteCatalog';
+import type { NoteDateRange } from './note-dates';
+
+export function NoteDateFilter({catalog,disabled,kind='修改'}:{catalog:Pick<NoteCatalogController,'dateRange'|'dateLabel'|'setDateRange'>;disabled:boolean;kind?:'修改'|'采集'}){
+  const [open,setOpen]=useState(false),[draft,setDraft]=useState(catalog.dateRange),[error,setError]=useState('');
+  const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),id=useId();
+  useEffect(()=>{
+    if(!open)return;root.current?.querySelector('select')?.focus();
+    const dismiss=(event:MouseEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
+    document.addEventListener('mousedown',dismiss);return()=>document.removeEventListener('mousedown',dismiss);
+  },[open]);
+  return <div className="note-date-filter" ref={root} onKeyDown={event=>{if(open&&event.key==='Escape'){
+    if((event.target as HTMLElement).closest('select')?.matches(':open'))return;
+    event.stopPropagation();setOpen(false);trigger.current?.focus();
+  }}}>
+    <button ref={trigger} className={`sidebar-icon-button${catalog.dateLabel?' is-active':''}`} disabled={disabled} aria-label={`按${kind}日期筛选`} title={`按${kind}日期筛选`} aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>{setDraft(catalog.dateRange);setError('');setOpen(!open);}}><Icon name="filter"/></button>
+    {open&&<form className="note-date-popover" aria-label={`${kind}日期筛选`} id={id} onSubmit={event=>{event.preventDefault();try{catalog.setDateRange(draft);setOpen(false);trigger.current?.focus();}catch(cause){setError(errorMessage(cause, '笔记操作未能完成，请稍后重试。'));}}}>
+      <label>{kind==='修改'?'最后修改日期':'采集日期'}<select aria-label={`${kind}日期范围`} value={draft.preset} onChange={event=>{setError('');setDraft({...draft,preset:event.target.value as NoteDateRange['preset']});}}>
+        <SelectValue/><option value="all">不限日期</option><option value="today">今天</option><option value="7d">最近 7 天</option><option value="30d">最近 30 天</option><option value="custom">自定义范围</option>
+      </select></label>
+      {draft.preset==='custom'&&<><label>开始日期<input type="date" aria-label={`${kind}开始日期`} min="1970-01-01" value={draft.from} onChange={event=>{setError('');setDraft({...draft,from:event.target.value});}}/></label>
+        <label>结束日期<input type="date" aria-label={`${kind}结束日期`} min="1970-01-01" value={draft.to} onChange={event=>{setError('');setDraft({...draft,to:event.target.value});}}/></label></>}
+      {error&&<p className="catalog-error" role="alert">{error}</p>}
+      <div className="actions"><button type="button" onClick={()=>setOpen(false)}>取消</button><button type="submit" className="primary">应用日期筛选</button></div>
+    </form>}
+  </div>;
+}

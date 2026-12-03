@@ -41,7 +41,7 @@ test('notes edit directly: manual Ctrl+S, persisted automatic saving, and cancel
       await act(async () => { select.value = mode; select.dispatchEvent(new Event('change', { bubbles: true })); });
       await settle(() => !button('完成').disabled); await click('完成');
     }
-    await act(async () => root.render(createElement(App))); await settle(() => Boolean(host.querySelector('.list-item')));
+    await act(async () => root.render(createElement(App))); await settle(() => { const note=host.querySelector<HTMLButtonElement>('.list-item');return Boolean(note&&!note.disabled); });
     await act(async () => host.querySelector<HTMLButtonElement>('.list-item')!.click());
     await settle(() => Boolean(host.querySelector('.cm-content')));
     expect(host.textContent).not.toContain('草稿');

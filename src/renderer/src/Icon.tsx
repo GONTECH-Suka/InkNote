@@ -1,9 +1,16 @@
 import type { ButtonHTMLAttributes } from 'react';
 
 const paths = {
+  rectangle:'M4 5h16v14H4z',
+  highlight:'m8 14 7-10 6 4-7 10-6-4zM8 14l-3 5h7M3 22h18',
+  comment:'M4 4h16v13H9l-5 4V4zM8 8h8M8 12h5',
+  crop:'M6 3v15h15M3 6h15v15',
+  edit:'m15 4 5 5M4 20l4-1L21 6l-4-4L4 15v5z',
+  filter:'M4 5h16M7 12h10M10 19h4',
   folder: 'M3 7V5h6l2 2h10v13H3V7z',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
   help: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9.5 9a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M12 17h.01',
+  info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v6M12 7h.01',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   undo: 'M8 4 3 9l5 5M3 9h11a7 7 0 0 1 0 14',
   redo: 'm16 4 5 5-5 5M21 9H10a7 7 0 0 0 0 14',

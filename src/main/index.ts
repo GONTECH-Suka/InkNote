@@ -8,7 +8,7 @@ import { commandSchemas, type Command } from '../shared/commands';
 import type { RuntimeState } from '../shared/bridge';
 import type { AssetView, Result } from '../shared/contracts';
 import { createCaptureWindow, type ServiceCommand } from './capture-window';
-import { captureConfirmSchema, captureFinishSchema, captureIdSchema } from '../shared/capture';
+import { captureConfirmSchema, captureFinishSchema, captureIdSchema, captureContextSchema } from '../shared/capture';
 import { imageHeaders, rendererOrigin } from './resource-policy';
 import { serviceStartupCode } from '../shared/service-startup';
 import { createEditorPreferences } from './preferences';
@@ -199,14 +199,19 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   } finally { choosingLibrary = false; }
 });
 ipcMain.handle('inknote:runtime:copyText', (event, text) => { authorize(event); if (typeof text !== 'string' || text.length > 2_000_000) throw new Error('INVALID_TEXT'); return clipboard.writeText(text); });
-ipcMain.handle('inknote:runtime:importClipboard', async event => {
+ipcMain.handle('inknote:runtime:importClipboard', async (event, input) => {
   authorize(event);
+  const parsed = captureContextSchema.safeParse(input ?? {}); if (!parsed.success) return error('INVALID_COMMAND');
+  if (state.state !== 'ready' || !state.libraryEpoch) return error('SERVICE_UNAVAILABLE');
+  const startingEpoch = state.libraryEpoch;
   const items = await clipboard.read();
   const item = items.find(entry => entry.types.includes('image/png') || entry.types.includes('image/jpeg'));
   if (!item) return error('CLIPBOARD_IMAGE_EMPTY');
   const blob = await item.getType(item.types.includes('image/png') ? 'image/png' : 'image/jpeg');
   if (blob.size > 20 * 1024 * 1024) return error('IMAGE_TOO_LARGE');
-  return sendCommand('importCaptured', { importId: randomUUID(), bytes: new Uint8Array(await blob.arrayBuffer()) });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (state.libraryEpoch !== startingEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
+  return sendCommand('importCaptured', { importId: randomUUID(), bytes, importKind: 'clipboard', ...parsed.data });
 });
 ipcMain.handle('inknote:runtime:getAssetUrl', async (event, assetId) => {
   authorize(event, true);
@@ -254,7 +259,7 @@ ipcMain.handle('inknote:images:completeOutput', async (event, message) => {
   if (captureWindows?.isOwner(event) && result.ok) captureWindows.trackAsset(result.value.assetId);
   return result;
 });
-ipcMain.handle('inknote:capture:begin', event => { authorize(event); return choosingLibrary ? error('CAPTURE_BUSY') : captureWindows?.begin() ?? error('CAPTURE_NOT_READY'); });
+ipcMain.handle('inknote:capture:begin', (event, input) => { authorize(event); const parsed = captureContextSchema.safeParse(input ?? {}); if (!parsed.success) return error('INVALID_COMMAND'); return choosingLibrary ? error('CAPTURE_BUSY') : captureWindows?.begin('workbench', parsed.data.materialCollectionId) ?? error('CAPTURE_NOT_READY'); });
 ipcMain.handle('inknote:capture:getSession', event => captureWindows?.getSession(event) ?? error('CAPTURE_NOT_READY'));
 ipcMain.handle('inknote:capture:confirm', (event, input) => {
   const parsed = captureConfirmSchema.safeParse(input);

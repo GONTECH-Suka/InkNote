@@ -1,3 +1,4 @@
+import { errorMessage, UserFacingError } from './user-feedback';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AssetView } from '../../shared/contracts';
@@ -19,11 +20,11 @@ export function ImageViewer({ assetId, alt, onClose }: { assetId: string; alt: s
     let active = true; setUrl(''); setError('');
     void (async () => {
       const view = await window.inknote.images.inspect({ assetId: originalView ? original! : assetId });
-      if (!view.ok || view.value.availability !== 'ready') throw Error('图片缺失或不可读，原引用仍保留。');
+      if (!view.ok || view.value.availability !== 'ready') throw new UserFacingError('图片缺失或不可读，原引用仍保留。');
       const result = await window.inknote.runtime.getAssetUrl(view.value.assetId);
-      if (!result.ok) throw Error('图片暂时无法读取，请关闭后重试。');
+      if (!result.ok) throw new UserFacingError('图片暂时无法读取，请关闭后重试。');
       if (active) { setAsset(view.value); setUrl(result.value.url); setZoom(fit(view.value)); if (!originalView) setOriginal(view.value.originalAssetId); }
-    })().catch(cause => { if (active) setError((cause as Error).message); });
+    })().catch(cause => { if (active) setError(errorMessage(cause, '图片暂时无法读取，请重新打开后重试。')); });
     return () => { active = false; };
   }, [assetId, originalView]);
   return createPortal(<dialog className="image-viewer" aria-label="图片查看" ref={dialog} onCancel={event => { event.preventDefault(); onClose(); }}>
