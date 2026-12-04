@@ -69,6 +69,10 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
         })(); return;
       }
       if (worker !== child) return;
+      if (message.type === 'notesChanged') {
+        if (message.epoch === state.libraryEpoch && Array.isArray(message.noteIds)) window?.webContents.send('inknote:notes:changed', { epoch: message.epoch, noteIds: message.noteIds });
+        return;
+      }
       if (message.type === 'modelRuntimeRequest') {
         void (async () => {
           try {
@@ -212,6 +216,17 @@ ipcMain.handle('inknote:runtime:backupLibrary', async event => {
     return await sendCommand('backupWorkspace', { destination: selected.filePath });
   } catch { return error('BACKUP_FAILED'); }
   finally { choosingLibrary = false; }
+});
+ipcMain.handle('inknote:runtime:chooseNoteFile', async event => {
+  authorize(event); const selectedRoot = root, epoch = state.libraryEpoch;
+  if (!selectedRoot || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
+  const selected = await dialog.showOpenDialog(window!, { title: '选择改名或移动后的笔记', defaultPath: join(selectedRoot, 'notes'), properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md'] }] });
+  if (selected.canceled || !selected.filePaths.length) return error('CANCELLED');
+  if (epoch !== state.libraryEpoch) return error('LIBRARY_EPOCH_CHANGED');
+  const target = await realpath(selected.filePaths[0]), notesRoot = await realpath(join(selectedRoot, 'notes'));
+  const ref = relative(notesRoot, target);
+  if (!ref || ref === '..' || ref.startsWith(`..${sep}`) || isAbsolute(ref)) return error('NOTE_FILE_OUTSIDE_WORKSPACE');
+  return { ok: true, value: { relativePath: `notes/${ref.split(sep).join('/')}` } };
 });
 ipcMain.handle('inknote:runtime:importLibrary', async event => {
   authorize(event);

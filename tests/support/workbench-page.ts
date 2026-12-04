@@ -44,7 +44,7 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
   const editor = () => EditorView.findFromDOM(host.querySelector('.cm-content')!)!;
   await act(async () => root.render(createElement(App)));
   await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => !b.disabled));
-  return { host, api, copied, button, click, wait, editor,
+  return { host, api, folder, library, copied, button, click, wait, editor,
     async importImage(materialCollectionId?: string) { return value(await library.importCaptured({ importId: crypto.randomUUID(), materialCollectionId, bytes: await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer() })); },
     async requestQuit() { await act(async () => quitRequest()); },
     async open(title: string) {

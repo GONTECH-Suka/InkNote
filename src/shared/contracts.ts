@@ -28,7 +28,7 @@ export interface DraftSummary {
   editSeq: number; savedSeq: number | null; activeOperationId: string | null; updatedAt: number;
 }
 export interface NoteView { id: string; title: string; bodyMarkdown: string; updatedAt: number; images: AssetView[] }
-export interface NoteSummary { id: string; title: string; updatedAt: number; collectionIds?: string[] }
+export interface NoteSummary { id: string; title: string; updatedAt: number; collectionIds?: string[]; availability?: 'missing' }
 export interface AssetView {
   assetId: string; width: number; height: number; mime: string;
   kind: 'original' | 'rendered' | 'crop'; availability: 'ready' | 'missing' | 'unreadable';

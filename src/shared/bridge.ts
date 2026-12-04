@@ -17,6 +17,7 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: 
   setSaveMode(input: EditorPreferences): Promise<Result<EditorPreferences>>;
 }; runtime: {
   getState(): Promise<RuntimeState>;
+  chooseNoteFile?(): Promise<Result<{ relativePath: string }>>;
   chooseLibrary(): Promise<Result<RuntimeState>>;
   backupLibrary?(): Promise<Result<{ destination: string }>>;
   importLibrary?(): Promise<Result<RuntimeState>>;
@@ -27,4 +28,5 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: 
   getGenerationImageUrl?(input: { previewId: string; imageId: string }): Promise<Result<{ url: string }>>;
   onCloseRequested(callback: () => void): () => void;
   onStateChanged(callback: (state: RuntimeState) => void): () => void;
+  onNotesChanged?(callback: (noteIds: string[]) => void): () => void;
 } };

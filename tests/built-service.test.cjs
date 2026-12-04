@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { mkdir, mkdtemp, readdir, readFile, rename, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, rename, writeFile, rm } = require('node:fs/promises');
 const Database = require('better-sqlite3');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -43,6 +43,26 @@ function launch(folder, existing = false, dataRoot, importSource) {
     },
   };
 }
+
+test('the packaged worker detects external edits and commits an explicitly reviewed merge', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-external-')); let service;
+  try {
+    service = launch(folder); await service.ready;
+    const draft = await service.call('drafts.open', { intent: 'create' });
+    const editor = await service.call('drafts.acquireEditor', { draftId: draft.id });
+    await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# Original', attachmentAssetIds: [] } });
+    const saved = await service.call('notes.save', { draftId: draft.id, expectedEditSeq: 1 });
+    const path = join(folder, 'notes', (await readdir(join(folder, 'notes')))[0]);
+    await writeFile(path, '# Agent');
+    await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 3, content: { bodyMarkdown: '# Local', attachmentAssetIds: [] } });
+    await assert.rejects(() => service.call('notes.save', { draftId: draft.id, expectedEditSeq: 3 }), /EXTERNAL_CHANGE/);
+    assert.equal(await readFile(path, 'utf8'), '# Agent');
+    const state = await service.call('notes.getExternalState', { draftId: draft.id });
+    await service.call('notes.resolveExternalChange', { draftId: draft.id, expectedEditSeq: 3, diskRevision: state.diskRevision, resolutionId: randomUUID(), action: 'merge', bodyMarkdown: '# Merged' });
+    assert.equal((await service.call('notes.read', { noteId: saved.noteId })).bodyMarkdown, '# Merged');
+    assert.equal((await service.call('notes.getExternalRecovery', { draftId: draft.id })).bodyMarkdown, '# Local');
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
 
 test('the production service build saves, reopens and deletes a note in a Chinese path', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-built-中文-')); let service;

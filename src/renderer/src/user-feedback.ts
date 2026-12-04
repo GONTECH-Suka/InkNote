@@ -1,6 +1,12 @@
 import type { Result } from '../../shared/contracts';
 
 const messages: Record<string, string> = {
+  "EXTERNAL_CHANGE": "文件已在外部修改，请查看差异后再保存。",
+  "EXTERNAL_CONFLICT_PENDING": "请先处理笔记的外部修改，再备份工作区。",
+  "RECOVERY_STORAGE_FULL": "恢复副本已达到空间上限，当前修改仍然保留。请先复制内容保存到其他文件。",
+  "NOTE_ALREADY_AVAILABLE": "原笔记文件仍然存在，请刷新后核对。",
+  "NOTE_FILE_IN_USE": "这个文件已属于另一篇笔记，请选择对应的文件。",
+  "NOTE_FILE_OUTSIDE_WORKSPACE": "请选择当前工作区 notes 文件夹内的 Markdown 文件。",
   "WORKSPACE_BUSY": "工作区正在保存、生成或备份，请等待完成后再试。",
   "WORKSPACE_IDENTITY_INVALID": "工作区标识无法读取，请从完整备份恢复，已有文件不会被覆盖。",
   "WORKSPACE_IDENTITY_MISSING": "这个目录缺少原工作区的标识。管理数据已保留，请打开移动后的完整工作区，或导入备份。",

@@ -12,6 +12,34 @@ import sharp from 'sharp';
 import Database from 'better-sqlite3';
 import { generationFixture } from './support/generation-fixture';
 
+test('a previous schema-ten backup imports after adding external editing metadata', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  const noteId = await save(library, '# Older backup');
+  const source = join(folder, 'old-format.inknote'); value(await library.backup({ destination: source }));
+  const records = gunzipSync(await readFile(source)).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  records[0].schemaVersion = 10;
+  const body = records.filter(row => row.type !== 'end' && !['external_edits','note_files'].includes(row.table)).map(row => `${JSON.stringify(row)}\n`).join('');
+  await writeFile(source, gzipSync(body + JSON.stringify({ type: 'end', sha256: createHash('sha256').update(body).digest('hex') }) + '\n'));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  expect(value(await (await open(b, dataRoot, true)).connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# Older backup');
+});
+test('malformed recovery metadata is rejected even with valid archive checksums', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
+  const noteId = await save(library, '# Recovery source');
+  const draft = value(await api.drafts.open({ intent: 'edit', noteId })); value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  const path = join(a, 'notes', (await readdir(join(a, 'notes')))[0]); await writeFile(path, '# Agent');
+  const state = value(await api.notes.getExternalState({ draftId: draft.id }));
+  value(await api.notes.resolveExternalChange({ draftId: draft.id, expectedEditSeq: draft.editSeq, diskRevision: state.diskRevision, resolutionId: randomUUID(), action: 'adopt' }));
+  const source = join(folder, 'bad-recovery.inknote'); value(await library.backup({ destination: source }));
+  const records = gunzipSync(await readFile(source)).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  const row = records.find(row => row.table === 'external_edits' && row.row.resolution_json);
+  const journal = JSON.parse(row.row.resolution_json); journal.before.attachmentAssetIds = {}; row.row.resolution_json = JSON.stringify(journal);
+  const body = records.slice(0, -1).map(row => `${JSON.stringify(row)}\n`).join('');
+  await writeFile(source, gzipSync(body + JSON.stringify({ type: 'end', sha256: createHash('sha256').update(body).digest('hex') }) + '\n'));
+  await expect(importWorkspaceBackup({ source, targetRoot: b, dataRoot })).rejects.toThrow('BACKUP_INVALID');
+  expect(await readdir(b)).toEqual([]);
+});
+
 const value = <T>(r: Result<T>): T => { if (!r.ok) throw Error(r.error.code); return r.value; };
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

@@ -7,11 +7,11 @@ import type { NoteCatalogController } from './useNoteCatalog';
 import { NoteDateFilter } from './NoteDateFilter';
 import { CollectionMembershipDialog } from './CollectionMembershipDialog';
 
-export function Sidebar({ notes, activeNoteId, unsavedNoteIds, query, onQuery, mode, busy, captureDisabled, basketOpen,
+export function Sidebar({ notes, activeNoteId, unsavedNoteIds, externalNoteIds = [], query, onQuery, mode, busy, captureDisabled, basketOpen,
   onNew, onCapture, onNotes, onBasket, onOpen, onDelete, onSettings, onMore, loadingMore,catalog,basketTargetRef }: {
   basketTargetRef?(node: HTMLDivElement | null): void;
   catalog?:NoteCatalogController;
-  notes: NoteSummary[]; activeNoteId?: string | null; unsavedNoteIds: string[]; query: string; onQuery(query: string): void;
+  notes: NoteSummary[]; activeNoteId?: string | null; unsavedNoteIds: string[]; externalNoteIds?: string[]; query: string; onQuery(query: string): void;
   mode: SaveMode; busy: boolean; captureDisabled: boolean; basketOpen: boolean;
   onNew(): void; onCapture(): void; onNotes(): void; onBasket(): void; onOpen(id: string): void; onDelete(id: string): void; onSettings(): void;
   onMore?: () => void; loadingMore?: boolean;
@@ -51,7 +51,8 @@ export function Sidebar({ notes, activeNoteId, unsavedNoteIds, query, onQuery, m
       {notes.map(note => <div className={`sidebar-note-row${organizing?' is-organizing':''}`} key={note.id} onContextMenu={catalog?event=>{event.preventDefault();if(!busy)setMembership([note]);}:undefined}>
         {organizing&&<label className="note-select-hit"><input aria-label={`选择笔记：${note.title}`} type="checkbox" disabled={busy||!selection.includes(note.id)&&selection.length>=200} checked={selection.includes(note.id)} onChange={event=>setSelection(old=>event.target.checked?[...old,note.id]:old.filter(id=>id!==note.id))}/></label>}
         <button className={`list-item sidebar-note ${activeNoteId === note.id && !basketOpen ? 'selected' : ''}`} disabled={busy} onClick={() => onOpen(note.id)} title={note.title}>
-        <span className="sidebar-note-icon"><Icon name="notes" /></span><span className="sidebar-note-copy"><strong>{note.title}</strong><small>{new Date(note.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</small></span>
+        <span className="sidebar-note-icon"><Icon name="notes" /></span><span className="sidebar-note-copy"><strong>{note.title}</strong><small>{new Date(note.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}{note.availability === 'missing' && <span className="missing-note-label"> · 文件缺失</span>}</small></span>
+        {externalNoteIds.includes(note.id) && <span className="sidebar-note-external" aria-label="外部修改待处理" title="外部修改待处理">!</span>}
         {unsavedNoteIds.includes(note.id) && <span className="sidebar-note-dirty" aria-label="未保存" title="未保存">●</span>}
       </button>{catalog&&!organizing&&<IconButton className="note-collection-action" icon="folder" label={`设置笔记集：${note.title}`} title="设置笔记集" disabled={busy} onClick={()=>setMembership([note])}/>}<button className="sidebar-note-delete" aria-label={`删除笔记：${note.title}`} title="删除笔记" disabled={busy} onClick={() => onDelete(note.id)}><Icon name="trash" /></button></div>)}
       {onMore && <button className="quiet sidebar-load-more" disabled={busy || loadingMore} onClick={onMore}>{loadingMore ? '正在加载…' : '加载更多笔记'}</button>}

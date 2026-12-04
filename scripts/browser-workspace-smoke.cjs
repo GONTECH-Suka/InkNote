@@ -4,7 +4,7 @@ const { chromium } = require('playwright');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
-const { mkdir, mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, readdir, writeFile, rm } = require('node:fs/promises');
 const { join, resolve, extname } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
@@ -59,12 +59,65 @@ const assert = require('node:assert/strict');
       window.inknote = { preferences: { get: async () => ({ ok: true, value: { saveMode: 'manual' } }) }, runtime: {
         getState: () => call('state'), backupLibrary: () => call('backup'), importLibrary: () => call('import'), onStateChanged: noop, onCloseRequested: noop,
       } };
-      for (const [module, methods] of Object.entries({ collections: ['list'], notes: ['search', 'read', 'save'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {
+      for (const [module, methods] of Object.entries({ collections: ['list'], notes: ['search', 'read', 'save', 'getExternalState', 'resolveExternalChange', 'rememberExternalMerge', 'getExternalRecovery'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {
         window.inknote[module] = Object.fromEntries(methods.map(method => [method, input => call(`${module}.${method}`, input)]));
       }
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.locator('.list-item').first().click();
+    if (process.env.INKNOTE_EXTERNAL_CHANGES === '1') {
+      const path = join(root, 'notes', (await readdir(join(root, 'notes')))[0]);
+      const editor = page.locator('.pane .cm-content').first();
+      const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await writeFile(path, '# 工作区备份验收\n\nAgent first change'); await focus();
+      await editor.filter({ hasText: 'Agent first change' }).waitFor();
+      await editor.fill('# 工作区备份验收\n\nLocal work');
+      await writeFile(path, '# 工作区备份验收\n\nAgent second change'); await focus();
+      await page.getByText('文件已在外部修改', { exact: true }).waitFor();
+      const row = page.locator('.sidebar-note-row').first();
+      const warning = await row.getByLabel('外部修改待处理').boundingBox();
+      const collection = await row.getByRole('button', { name: /^设置笔记集：/ }).boundingBox();
+      const deletion = await row.getByRole('button', { name: /^删除笔记：/ }).boundingBox();
+      assert.ok(warning && collection && deletion);
+      assert.ok(warning.y + warning.height <= Math.min(collection.y, deletion.y), 'external warning must be above both note actions');
+      assert.ok(Math.abs(warning.x + warning.width / 2 - deletion.x - deletion.width / 2) <= 2, 'external warning must align to the top-right corner');
+      await page.screenshot({ path: '.cache/external-sidebar-warning.png' });
+      await page.getByRole('button', { name: '查看差异', exact: true }).click();
+      const comparison = page.getByRole('dialog', { name: '处理外部修改', exact: true });
+      await comparison.waitFor();
+      for (const width of [1280, 940, 640]) {
+        await page.setViewportSize({ width, height: 740 });
+        assert.ok(await comparison.evaluate(node => node.scrollWidth <= node.clientWidth), `comparison overflow at ${width}`);
+        if (width < 760) {
+          assert.equal(await comparison.locator('.cm-mergeViewEditor').evaluateAll(nodes => nodes.filter(node => getComputedStyle(node).display !== 'none').length), 1);
+          await comparison.getByRole('button', { name: '外部修改', exact: true }).click();
+          assert.ok(await comparison.locator('.cm-merge-b').isVisible());
+          await comparison.getByRole('button', { name: '软件内修改', exact: true }).click();
+          assert.ok(await comparison.locator('.cm-merge-a').isVisible());
+        }
+        await page.screenshot({ path: `.cache/external-comparison-${width}.png` });
+      }
+      await page.setViewportSize({ width: 1280, height: 860 });
+      const software = comparison.locator('[aria-label="软件内修改"]');
+      await software.click(); await software.press('ControlOrMeta+a');
+      await software.press('Backspace');
+      await page.keyboard.insertText('# Merged work');
+      await software.press('Enter'); await software.press('Enter');
+      await page.keyboard.insertText('Keep both versions');
+      await page.getByRole('button', { name: '暂不处理外部修改', exact: true }).click(); await comparison.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: '查看差异', exact: true }).click(); await comparison.waitFor();
+      await comparison.locator('[aria-label="软件内修改"]').filter({ hasText: 'Merged work' }).waitFor();
+      const softwareLines = await comparison.locator('[aria-label="软件内修改"] .cm-line').allTextContents();
+      await writeFile(path, '# Agent third change'); await focus();
+      await comparison.locator('[aria-label="外部修改（只读）"]').filter({ hasText: 'Agent third change' }).waitFor();
+      assert.deepEqual(await comparison.locator('[aria-label="软件内修改"] .cm-line').allTextContents(), softwareLines);
+      assert.equal(await comparison.getByRole('button', { name: '更新对比', exact: true }).count(), 0);
+      await comparison.getByRole('button', { name: '保存合并结果', exact: true }).click(); await comparison.waitFor({ state: 'hidden' });
+      assert.equal(await readFile(path, 'utf8'), '# Merged work\n\nKeep both versions');
+      assert.deepEqual(errors, []);
+      console.log('EXTERNAL_NOTES_PASS: real worker, clean refresh, local protection, live external comparison, software-left/external-right panes, top-right warning, merge persistence and verified save');
+      return;
+    }
     await page.locator('.cm-content').fill('# 工作区备份验收\n\n备份前手动编辑的内容');
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '工作区数据', exact: true }).click();

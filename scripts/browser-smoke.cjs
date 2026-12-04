@@ -10,6 +10,7 @@ const scenarios = [
   ['notes', { INKNOTE_CROSS_FEATURE: '1' }], ['notes', { INKNOTE_NOTE_CATALOG: '1' }], ['capture', {}], ['capture', { INKNOTE_CAPTURE_QUESTIONS: '1' }], ['generation', {}], ['generation', { INKNOTE_RESIZE_PROBE: '1' }],
   ['generation', { INKNOTE_TEXT_ASSISTANT: '1' }],
   ['workspace', {}],
+  ['workspace', { INKNOTE_EXTERNAL_CHANGES: '1' }],
 ];
 (async () => {
   for (const [name, flags] of scenarios) {

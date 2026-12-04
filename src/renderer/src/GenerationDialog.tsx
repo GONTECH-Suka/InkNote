@@ -20,7 +20,7 @@ function PreviewImage({ previewId, imageId }: { previewId: string; imageId: stri
   useEffect(() => { let active = true; void window.inknote.runtime.getGenerationImageUrl?.({ previewId, imageId }).then(result => { if (active) { try { setUrl(modelValue(result).url); } catch (cause) { setError(errorMessage(cause, 'AI 助手暂时无法完成这次操作，请稍后重试。')); } } }).catch(() => { if (active) setError('发送图片不可读，请重新准备。'); }); return () => { active = false; }; }, [previewId, imageId]);
   return url ? <img src={url} alt={`发送图片 ${imageId}`} /> : <span>{error || '正在读取发送图片…'}</span>;
 }
-export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId, expectedDraftSeq, initialMarkdown, currentMarkdown, onClose, onAppend, onInsert, onReplace, onTitle, onPrepare, adoptionVersion, lastAdoption, editingDisabled, onSettings, onBeforeAction, placementJobId, onCancelPlacement, settingsOpen = false }: {
+export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId, expectedDraftSeq, initialMarkdown, currentMarkdown, onClose, onAppend, onInsert, onReplace, onTitle, onPrepare, adoptionVersion, lastAdoption, editingDisabled, onSettings, onBeforeAction, placementJobId, onCancelPlacement, settingsOpen = false, sourceChanged = false }: {
   ref?: Ref<GenerationDialogHandle>; sourceTarget?: HTMLElement | null; onInputLockChange?(locked: boolean): void;
   draftId: string; expectedDraftSeq: number; initialMarkdown: string; onClose(): void; onAppend(input: CandidateInsertion): void; onSettings(): void;
   onInsert(input: CandidateInsertion): void; onTitle(title: string, jobId: string): void;
@@ -29,7 +29,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
   lastAdoption: { jobId: string; blockIds: string[]; clearSelection?: boolean } | null;
   onBeforeAction(action: () => void): void;
   placementJobId?: string; onCancelPlacement(): void;
-  settingsOpen?: boolean;
+  settingsOpen?: boolean; sourceChanged?: boolean;
 }) {
   const api = window.inknote;
   const [configuration, setConfiguration] = useState<PublicModelConfiguration | null>(null), [preview, setPreview] = useState<GenerationPreview | null>(null);
@@ -45,6 +45,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
   const [actionBusy, setBusy] = useState(true), [error, setError] = useState('');
   const [checkingConfiguration, setCheckingConfiguration] = useState(false);
   const busy = actionBusy || checkingConfiguration;
+  const sourceStale = !job && (sourceChanged || currentMarkdown !== source.markdown);
   const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null);
   const lastPreview = useRef<string | null>(null);
   const previousSettingsOpen = useRef(settingsOpen);
@@ -118,8 +119,8 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
     .map(generationWarningMessage);
   const sendActions = <div className="generation-send-footer"><p className="generation-consent">仅发送预览中的文字、所选图片与内置规则，可能产生服务费用。生成后由你决定采用。</p>
     <div className="actions generation-send-action">{preview ?
-      <button className="primary" disabled={busy} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>发送并生成</button> :
-      <button className="primary" disabled={busy || !configuration || Boolean(inputError) || Boolean(limitHint)} onClick={() => void run(prepare)}>预览发送内容</button>}</div></div>;
+      <button className="primary" disabled={busy || sourceStale} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>发送并生成</button> :
+      <button className="primary" disabled={busy || sourceStale || !configuration || Boolean(inputError) || Boolean(limitHint)} onClick={() => void run(prepare)}>预览发送内容</button>}</div></div>;
   const picker = <SourceSelection markdown={source.markdown} blocks={document.blocks} selected={blockIds} disabled={busy || Boolean(preview)} onChange={ids => { setBlockIds(ids); invalidatePreview(); }}
     onAll={() => { setBlockIds(document.blocks.map(block => block.id)); setImageChoices(Object.fromEntries(available.map(image => [image.asset.assetId, true]))); invalidatePreview(); }}
     onClear={() => { setBlockIds([]); setImageChoices({}); invalidatePreview(); }} />;
@@ -132,6 +133,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
       {!candidate && <IconButton icon="settings" label="模型设置" disabled={busy} onClick={onSettings} />}
       <IconButton icon="close" label={running ? '后台继续' : '关闭'} title={running ? '关闭侧栏，后台继续生成' : '关闭 AI 助手'} disabled={busy} onClick={onClose} /></div></header>
     <div className="generation-panel-scroll">
+    {sourceStale && <div className="generation-source-warning" role="alert">笔记已变化，请重新核对发送内容。{!sourceChanged && <button disabled={busy} onClick={() => void run(loadSource)}>更新内容</button>}</div>}
     {error && <p role="alert" className="form-error">{error}</p>}
     {!job && <><fieldset className="generation-purposes"><legend>本次用途</legend>{generationPurposeSchema.options.map(id => <label key={id} className={`generation-purpose-option${purpose === id ? ' is-selected' : ''}${id === 'screenshot' && !selected?.length ? ' is-disabled' : ''}`}>
       <input type="radio" name="generation-purpose" value={id} aria-label={generationPurposes[id].label} aria-describedby={`${taskHintId}-${id}`} checked={purpose === id} disabled={busy || id === 'screenshot' && !selected?.length} title={id === 'screenshot' && !selected.length ? '先选择一张图片' : generationPurposes[id].description} onChange={() => choosePurpose(id)} /><span><strong>{generationPurposes[id].label}</strong><span className="sr-only" id={`${taskHintId}-${id}`}>{generationPurposes[id].description}{id === 'screenshot' && !selected.length ? '（需要图片）' : ''}</span></span></label>)}<p className="generation-purpose-description">{generationPurposes[purpose].description}</p></fieldset>

@@ -100,7 +100,7 @@ export async function openWorkspaceStorage(options: { root: string; dataRoot: st
       const legacy = new Database(await workspaceFiles.path('library.sqlite'), { readonly: true, fileMustExist: true });
       try {
         const version = legacy.pragma('user_version', { simple: true }) as number;
-        if (version > 10) throw Error('SCHEMA_TOO_NEW');
+        if (version > 11) throw Error('SCHEMA_TOO_NEW');
         if (legacy.pragma('application_id', { simple: true }) !== 0x494e4b4e || version < 1) throw Error('LIBRARY_NOT_COMPATIBLE');
         backupRoot = join(options.dataRoot, 'migration-backups', `${id}-${randomUUID()}`);
         await mkdir(backupRoot, { recursive: true });

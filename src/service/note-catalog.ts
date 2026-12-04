@@ -57,14 +57,14 @@ export function createNoteCatalog(db: Database.Database) {
       if([modifiedFrom,modifiedBefore].some(time=>time!==undefined&&(!Number.isSafeInteger(time)||time<0))||modifiedFrom!==undefined&&modifiedBefore!==undefined&&modifiedFrom>=modifiedBefore)throw new BusinessError('INVALID_SEARCH_FILTER');
       if(collectionId)requireCollection(collectionId);
       const size=Math.max(1,Math.min(200,limit)),pattern=`%${query.replace(/[\\%_]/g,'\\$&')}%`;
-      const rows=db.prepare(`SELECT id,title_cache,updated_at FROM notes n
+      const rows=db.prepare(`SELECT id,title_cache,updated_at,(SELECT status FROM note_files WHERE note_id=n.id) AS file_status FROM notes n
         WHERE (title_cache LIKE @pattern ESCAPE '\\' OR body_search_cache LIKE @pattern ESCAPE '\\')
         AND (@collection IS NULL OR EXISTS(SELECT 1 FROM note_collection_memberships m WHERE m.note_id=n.id AND m.collection_id=@collection))
         AND (@uncollected=0 OR NOT EXISTS(SELECT 1 FROM note_collection_memberships m WHERE m.note_id=n.id))
         AND (@from IS NULL OR updated_at>=@from) AND (@before IS NULL OR updated_at<@before)
         AND (@at IS NULL OR updated_at<@at OR (updated_at=@at AND id<@id))
-        ORDER BY updated_at DESC,id DESC LIMIT @limit`).all({pattern,collection:collectionId??null,uncollected:uncollected?1:0,from:modifiedFrom??null,before:modifiedBefore??null,at:cursor?.updatedAt??null,id:cursor?.id??'',limit:size+1}) as {id:string;title_cache:string;updated_at:number}[];
-      const items:NoteSummary[]=rows.slice(0,size).map(row=>({id:row.id,title:row.title_cache,updatedAt:row.updated_at,
+        ORDER BY updated_at DESC,id DESC LIMIT @limit`).all({pattern,collection:collectionId??null,uncollected:uncollected?1:0,from:modifiedFrom??null,before:modifiedBefore??null,at:cursor?.updatedAt??null,id:cursor?.id??'',limit:size+1}) as {id:string;title_cache:string;updated_at:number;file_status:string|null}[];
+      const items:NoteSummary[]=rows.slice(0,size).map(row=>({id:row.id,title:row.title_cache,updatedAt:row.updated_at,...(row.file_status==='missing'?{availability:'missing' as const}:{}),
         collectionIds:(db.prepare('SELECT collection_id FROM note_collection_memberships WHERE note_id=? ORDER BY collection_id').all(row.id) as {collection_id:string}[]).map(m=>m.collection_id)}));
       const last=items.at(-1);return {items,...(rows.length>size&&last?{nextCursor:{updatedAt:last.updatedAt,id:last.id}}:{})};
     },

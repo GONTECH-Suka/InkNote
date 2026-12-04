@@ -1,6 +1,8 @@
 appId: com.inknote.desktop
 productName: InkNote
 compression: maximum
+electronFuses:
+  runAsNode: false
 electronLanguages:
   - zh-CN
   - en-US

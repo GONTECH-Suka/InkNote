@@ -2,11 +2,14 @@ import { useRef, useState } from 'react';
 import type { DraftSnapshot, SaveView } from '../../shared/contracts';
 import { markdownMetadata } from '../../shared/markdown';
 import type { EditorSession } from './Editor';
+import type { ExternalNoteState } from '../../shared/external-notes';
 
 export interface FileBuffer {
   record: DraftSnapshot; leaseId: string; text: string; revision: number; savedRevision: number;
   operation?: SaveView; submittedRevision?: number; error?: string; editorSession: EditorSession;
   metadata: ReturnType<typeof markdownMetadata>;
+  external?: ExternalNoteState;
+  externalRecovery?: boolean;
 }
 export const changed = (file: FileBuffer) => file.record.targetNoteId ? file.revision !== file.savedRevision : Boolean(file.text.trim() || file.record.attachmentAssetIds.length);
 export const nameOf = (file: FileBuffer) => file.metadata.title;

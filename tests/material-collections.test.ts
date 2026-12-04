@@ -124,7 +124,7 @@ test('version-nine migration preserves material names, annotations, saved refere
     value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# 保留笔记\n\n![图片](../assets/${image.asset.assetId}.png)`, attachmentAssetIds: [] } }));
     const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
     const before = value(await api.materials.get({ materialId: image.materialId })), note = value(await api.notes.read({ noteId: saved.noteId! })); library.close();
-    const db = new Database(join(root, 'library.sqlite')); db.exec('DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; PRAGMA user_version=9;'); db.close();
+    const db = new Database(join(root, 'library.sqlite')); db.exec('DROP TABLE external_edits; DROP TABLE note_files; DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; PRAGMA user_version=9;'); db.close();
     library = await openLibrary({ selectedRoot: root, expectedExisting: true }); const next = library.connect('new');
     expect(value(await next.materials.get({ materialId: image.materialId }))).toEqual(before);
     expect(value(await next.notes.read({ noteId: note.id }))).toEqual(note);

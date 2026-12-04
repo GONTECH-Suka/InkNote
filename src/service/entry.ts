@@ -28,6 +28,9 @@ const modelRuntime: ModelRuntime = {
   recordTestResult: (revision, kind, result) => modelRequest<void>('recordTestResult', { revision, kind, result }),
 };
 const library = await openLibrary({ selectedRoot: root, dataRoot, expectedExisting: expectedExisting === '1', modelRuntime });
+let changeSequence = 0;
+library.onNotesChanged(noteIds => parent.postMessage({ type: 'notesChanged', epoch, sequence: ++changeSequence, noteIds }));
+await library.startWatchingNotes();
 const sessions = new Map<string, LibrarySession>();
 const tasks = new Set<Promise<void>>();
 parent.on('message', event => {

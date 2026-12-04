@@ -35,6 +35,11 @@ function requiredFiles(data: WorkspaceData): Set<string> {
     for (const id of JSON.parse(String(row.attachment_asset_ids)) as string[]) needed.add(id);
     for (const image of markdownImages(String(row.body_markdown))) needed.add(image.assetId);
   }
+  for (const row of data.external_edits) {
+    const journal = row.resolution_json ? JSON.parse(String(row.resolution_json)) : null;
+    for (const id of journal?.before?.attachmentAssetIds ?? []) needed.add(id);
+    for (const body of [row.base_body, journal?.before?.bodyMarkdown, journal?.disk, journal?.mergeBody]) if (typeof body === 'string') for (const image of markdownImages(body)) needed.add(image.assetId);
+  }
   for (const row of data.generation_jobs) for (const id of JSON.parse(String(row.asset_ids)) as string[]) needed.add(id);
   return new Set([...data.notes, ...data.assets.filter(row => needed.has(row.id))].map(row => String(row.relative_path)));
 }
@@ -50,6 +55,23 @@ function validateWorkspaceMetadata(data: WorkspaceData) {
       json(row, 'attachment_asset_ids', z.array(z.uuid()));
       json(row, 'input_material_seqs', z.array(z.object({ materialId: z.uuid(), editSeq: seq, stateSeq: seq })));
       json(row, 'decisions_json', z.array(decision));
+    }
+    for (const row of data.note_files) {
+      z.uuid().parse(row.note_id); z.enum(['present','missing']).parse(row.status);
+      z.number().int().nonnegative().parse(row.mtime);
+      z.string().regex(/^[a-f0-9]{64}$/).nullable().parse(row.content_hash);
+    }
+    for (const row of data.external_edits) {
+      z.uuid().parse(row.draft_id);
+      z.string().max(2_000_000).nullable().parse(row.base_body);
+      z.string().regex(/^[a-f0-9]{64}$/).nullable().parse(row.base_hash);
+      if (row.base_body !== null && hash(Buffer.from(String(row.base_body))) !== row.base_hash) fail('BACKUP_INVALID');
+      const copy = z.object({ id: z.uuid(), bodyMarkdown: z.string().max(2_000_000), attachmentAssetIds: z.array(z.uuid()).max(100) }).passthrough();
+      if (row.resolution_json !== null) json(row, 'resolution_json', z.object({ createdAt: z.number().finite().nonnegative(), id: z.uuid().optional(),
+        before: copy.optional(), disk: z.string().max(2_000_000).nullable().optional(), mergeBody: z.string().max(2_000_000).optional(),
+        copyBody: z.string().max(2_000_000).optional(), copyDraftId: z.uuid().optional(), comparedRevision: z.string().max(100).optional(),
+        pending: z.boolean().optional(), resolved: z.boolean().optional(), result: z.object({ draft: copy, saveAsNew: z.boolean().optional() }).passthrough().optional(),
+      }).passthrough());
     }
     for (const row of data.generation_jobs) { json(row, 'asset_ids', z.array(z.uuid())); json(row, 'applied_ids', z.array(z.string())); }
     for (const row of data.save_operations) {
@@ -84,9 +106,10 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
   data.generation_preview_files = []; data.generation_result_cleanup = [];
   validateWorkspaceMetadata(data);
   const digest = createHash('sha256');
+  const captured = new Map<string, string>();
   const encode = (record: unknown) => { const line = `${JSON.stringify(record)}\n`; digest.update(line); return line; };
   async function* records() {
-    yield encode({ type: 'header', format: 'InkNoteBackup', version: 1, schemaVersion: 10 });
+    yield encode({ type: 'header', format: 'InkNoteBackup', version: 1, schemaVersion: 11 });
     for (const table of workspaceTables) for (const row of data[table]) yield encode({ type: 'row', table, row });
     const paths = new Set<string>();
     for (const folder of ['notes', 'assets']) for await (const ref of filesIn(options.files, folder)) paths.add(ref);
@@ -95,6 +118,9 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
     for (const ref of paths) {
       if (!portableRef(ref)) fail('PATH_NOT_ALLOWED');
       const bytes = await options.files.read(ref); if (!bytes) fail('BACKUP_SOURCE_CHANGED');
+      const fingerprint = hash(bytes); captured.set(ref, fingerprint);
+      const indexed = data.note_files.find(row => data.notes.some(note => note.id === row.note_id && note.relative_path === ref));
+      if (indexed && indexed.content_hash !== fingerprint) fail('BACKUP_SOURCE_CHANGED');
       yield encode({ type: 'file', ref, sha256: hash(bytes), bytes: bytes.toString('base64') });
     }
     yield `${JSON.stringify({ type: 'end', sha256: digest.digest('hex') })}\n`;
@@ -102,6 +128,10 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
   const temporary = join(dirname(destination), `.inknote-backup-${randomUUID()}.tmp`);
   try {
     await pipeline(Readable.from(records()), createGzip(), createWriteStream(temporary, { flags: 'wx' }));
+    for (const [ref, fingerprint] of captured) {
+      const current = await options.files.read(ref);
+      if (!current || hash(current) !== fingerprint) fail('BACKUP_SOURCE_CHANGED');
+    }
     await rename(temporary, destination);
   } finally { await rm(temporary, { force: true }); }
   return { destination };
@@ -132,7 +162,7 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
       try { record = JSON.parse(line) as Record<string, unknown>; } catch { fail('BACKUP_INVALID'); }
       if (!record || typeof record !== 'object') fail('BACKUP_INVALID');
       if (!header) {
-        if (record.type !== 'header' || record.format !== 'InkNoteBackup' || record.version !== 1 || record.schemaVersion !== 10) fail('BACKUP_NOT_COMPATIBLE');
+        if (record.type !== 'header' || record.format !== 'InkNoteBackup' || record.version !== 1 || ![10,11].includes(Number(record.schemaVersion))) fail('BACKUP_NOT_COMPATIBLE');
         header = true;
       } else if (record.type === 'row') {
         if (typeof record.table !== 'string' || !workspaceTables.includes(record.table as typeof workspaceTables[number])) fail('BACKUP_INVALID');

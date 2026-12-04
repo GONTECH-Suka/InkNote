@@ -54,7 +54,7 @@ aborted → preparing      仅限用户显式 retry，attemptNo + 1
 2. 在事务外读取原目标原始字节并记录 baseExists/baseHash；构造 create/edit/append 完整内容。新增图片必须已发布且可读，既有缺失引用可绑定缺图清单和 submittedSeq 明确警告保留。
 3. 按第 7 节把显式附件序列化到最终 Markdown，再用 AST 得到最终 note_assets、标题和搜索文本。append 的完整结果包含旧正文/旧图。未知/外部路径保留禁用文本，不登记或访问。
 4. 将完整成品写 .staging/save/operationId/attemptNo/，完成 fsync/校验，短事务记录基线、expectedHash、stagePath、pendingEffects 并改 prepared。stage 只存新成品，不备份旧正文。
-5. 再核对目标未离开基线；未知内容停止、不合并。write-file-atomic 写入冻结成品，保留 stage 到 applied，不先删旧文件。Windows 文件语义待原型验证，不承诺外部并发编辑兼容。
+5. 再核对目标未离开保存基线；未知内容停止，交由外部差异处理。write-file-atomic 写入冻结成品，写后再次校验，保留 stage 到 applied，不先删旧文件。编辑期基线与恢复副本按外部文件同步增补执行；普通文件系统不提供任意外部程序之间的原子比较后交换保证。
 6. 一个短事务更新 notes 缓存、完整 note_assets，应用仍有效素材决定，调用 M05 finalize：加载完整成品、清空额外附件和已消费决定、同步 editSeq/savedSeq、推进保存 contextEpoch；保留生成任务/候选，清 activeOperationId 后仅在本地继续等待保存锁的结果落盘，标 applied 并存去重结果。删除目标等失效操作仍在提交后尽力终止网络。
 7. 第 6 步提交后才发正式成功，随后清理 stage 和大字段；清理失败不重写文件/决定，不把已保存改为失败。
 
@@ -112,7 +112,7 @@ notes.read 实际读取 Markdown 并解析本地图/缺失状态，附件已在�
 
 notes.search 仅查标题/正文派生缓存，参数绑定并转义 LIKE 的 `%`、`_` 和 escape；中文短词按子串匹配。query 初值上限 200 字，空查询分页列表，默认 50/最大 200，稳定 updatedAt+noteId 游标，不一次返回全库正文。
 
-缓存在正式保存事务同步，可按已登记 Markdown 重建；其余业务状态不能从文件全量重建。不提供实时外部编辑监听。重建低优先级分批，单文件读取失败单独报告，不删素材关系。
+缓存在正式保存事务以及稳定外部文件快照同步，可按已登记 Markdown 重建；其余业务状态不能从文件全量重建。外部监听、焦点补查、基线保护和差异处理见[外部文件同步增补](InkNote_外部文件同步与冲突处理_设计与实施计划_v0.1.md)。重建低优先级分批，单文件读取失败单独报告，不自动删除素材或图片文件。
 
 ## 9. 验证
 

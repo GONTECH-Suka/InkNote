@@ -20,7 +20,7 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
 export function initializeLibraryDatabase(db: Database.Database, exists: boolean, configureConnection = true) {
   const version = db.pragma('user_version', { simple: true }) as number;
   const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 10) { if (configureConnection) db.close(); throw new Error('SCHEMA_TOO_NEW'); }
+  if (version > 11) { if (configureConnection) db.close(); throw new Error('SCHEMA_TOO_NEW'); }
   if (exists && (applicationId !== 0x494e4b4e || version < 1)) { if (configureConnection) db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
   if (configureConnection) {
     db.pragma('foreign_keys = ON');
@@ -116,6 +116,13 @@ export function initializeLibraryDatabase(db: Database.Database, exists: boolean
       CREATE INDEX material_collection_members ON material_collection_memberships(collection_id,material_id);
       CREATE INDEX materials_created_order ON materials(created_at DESC,id DESC);
       PRAGMA user_version=10;`);
+  })();
+  if (version < 11) db.transaction(() => {
+    db.exec(`CREATE TABLE note_files(note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+      content_hash TEXT,mtime INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'present');
+      CREATE TABLE external_edits(draft_id TEXT PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
+        base_body TEXT,base_hash TEXT,resolution_json TEXT);
+      PRAGMA user_version=11;`);
   })();
   } catch (error) { if (configureConnection) db.close(); throw error; }
   return db;

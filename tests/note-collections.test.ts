@@ -35,7 +35,7 @@ test('upgrading a previous-version workspace preserves notes and starts with emp
   const root=await mkdtemp(join(tmpdir(),'inknote-catalog-migrate-'));let library=await openLibrary({selectedRoot:root});
   try{
     const note=await saveNote(library.connect('old'),'# 升级前的笔记\n\n正文保留');library.close();
-    const old=new Database(join(root,'library.sqlite'));old.exec('DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; ALTER TABLE materials DROP COLUMN name; DROP TABLE draft_collection_intents; DROP TABLE note_collection_memberships; DROP TABLE note_collections; DROP INDEX notes_modified_order; PRAGMA user_version=7;');old.close();
+    const old=new Database(join(root,'library.sqlite'));old.exec('DROP TABLE external_edits; DROP TABLE note_files; DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; ALTER TABLE materials DROP COLUMN name; DROP TABLE draft_collection_intents; DROP TABLE note_collection_memberships; DROP TABLE note_collections; DROP INDEX notes_modified_order; PRAGMA user_version=7;');old.close();
     library=await openLibrary({selectedRoot:root,expectedExisting:true});const api=library.connect('new');
     expect(value(await api.notes.read({noteId:note.id}))).toEqual(note);
     expect(value(await api.notes.search({query:'正文',uncollected:true})).items.map(n=>n.id)).toEqual([note.id]);

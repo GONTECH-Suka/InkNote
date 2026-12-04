@@ -1,0 +1,39 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ExternalNoteState } from '../../shared/external-notes';
+import { ConfirmDialog } from './ConfirmDialog';
+import { ExternalMergeEditor } from './ExternalMergeEditor';
+import { errorMessage } from './user-feedback';
+import './external-notes.css';
+
+export function ExternalChangeDialog({ local, state, onClose, onResolve, onRemember }: {
+  local: string; state: ExternalNoteState; onClose(): void;
+  onResolve(action: 'adopt' | 'copy' | 'merge', markdown: string, revision: string): Promise<void>;
+  onRemember(markdown: string, revision: string): Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [markdown, setMarkdown] = useState(state.mergeBody ?? local);
+  const revision = state.diskRevision, disk = state.diskBody ?? '';
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [confirmAdopt, setConfirmAdopt] = useState(false);
+  const remember = useRef(onRemember); remember.current = onRemember;
+  useEffect(() => { const node = dialog.current!; if (node.showModal) node.showModal(); else node.setAttribute('open', ''); }, []);
+  useEffect(() => { if (busy || markdown === local && !state.mergeBody) return;
+    const timer = setTimeout(() => { void remember.current(markdown, revision).catch(cause => setError(errorMessage(cause))); }, 300);
+    return () => clearTimeout(timer);
+  }, [markdown, revision, busy]);
+  async function close() { if (busy) return; setBusy(true); try { if (markdown !== local) await onRemember(markdown, revision); onClose(); } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); } }
+  async function resolve(action: 'adopt' | 'copy' | 'merge') {
+    if (busy) return; setBusy(true); setError('');
+    try { await onResolve(action, markdown, revision); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); setConfirmAdopt(false); }
+  }
+  return <><dialog ref={dialog} className="external-change-dialog" aria-label="处理外部修改" onCancel={event => { event.preventDefault(); void close(); }}>
+    <header><div><h2>处理外部修改</h2><p>在左侧编辑合并，右侧自动显示最新的外部修改。</p></div><button aria-label="暂不处理外部修改" disabled={busy} onClick={() => void close()}>×</button></header>
+    {state.kind === 'missing' && <p className="external-change-message">找不到原文件，你仍可以另存当前内容。</p>}
+    <ExternalMergeEditor disk={disk} value={markdown} disabled={busy} onChange={setMarkdown} />
+    {error && <p role="alert" className="form-error">{error}</p>}
+    <footer><button disabled={busy || state.diskBody === null} onClick={() => setConfirmAdopt(true)}>采用外部修改</button><div>
+      <button disabled={busy} onClick={() => void resolve('copy')}>另存为新笔记</button><button className="primary" disabled={busy || state.diskBody === null} onClick={() => void resolve('merge')}>{busy ? '正在处理…' : '保存合并结果'}</button></div></footer>
+  </dialog>{confirmAdopt && <ConfirmDialog title="采用外部修改？" confirmLabel="确认采用" busy={busy} error="" onCancel={() => setConfirmAdopt(false)} onConfirm={() => void resolve('adopt')}><p>将用外部版本<strong>替换软件内的内容</strong>。本地修改会保留恢复副本。</p></ConfirmDialog>}</>;
+}

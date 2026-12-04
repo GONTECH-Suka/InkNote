@@ -60,6 +60,11 @@ const bridge: InkNoteBridge = {
     close: input => invoke('drafts.close', input),
   },
   notes: {
+    getExternalState: input => invoke('notes.getExternalState', input),
+    reassociate: input => invoke('notes.reassociate', input),
+    getExternalRecovery: input => invoke('notes.getExternalRecovery', input),
+    rememberExternalMerge: input => invoke('notes.rememberExternalMerge', input),
+    resolveExternalChange: input => invoke('notes.resolveExternalChange', input),
     remove: input => invoke('notes.remove', input),
     read: input => invoke('notes.read', input), search: input => invoke('notes.search', input),
     save: input => invoke('notes.save', input), getOperation: input => invoke('notes.getOperation', input),
@@ -71,6 +76,7 @@ const bridge: InkNoteBridge = {
     updateMemberships:input=>invoke('collections.updateMemberships',input),
   },
   runtime: {
+    chooseNoteFile: () => ipcRenderer.invoke('inknote:runtime:chooseNoteFile'),
     backupLibrary: () => ipcRenderer.invoke('inknote:runtime:backupLibrary'),
     async importLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:importLibrary'); if (response.ok) epoch = response.value.libraryEpoch; return response; },
     async getState() { const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState'); epoch = state.libraryEpoch; return state; },
@@ -90,6 +96,11 @@ const bridge: InkNoteBridge = {
       const listener = (_event: unknown, state: RuntimeState) => { epoch = state.libraryEpoch; callback(state); };
       ipcRenderer.on('inknote:runtime:stateChanged', listener);
       return () => ipcRenderer.removeListener('inknote:runtime:stateChanged', listener);
+    },
+    onNotesChanged(callback) {
+      const listener = (_event: unknown, update: { epoch: string; noteIds: string[] }) => { if (update.epoch === epoch) callback(update.noteIds); };
+      ipcRenderer.on('inknote:notes:changed', listener);
+      return () => ipcRenderer.removeListener('inknote:notes:changed', listener);
     },
   },
 };
