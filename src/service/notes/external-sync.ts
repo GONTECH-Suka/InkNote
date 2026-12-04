@@ -3,7 +3,8 @@ import { hash, type LibraryFiles } from '../storage/files';
 import { BusinessError } from '../errors';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, relative, sep } from 'node:path';
-import { markdownImages, markdownTitle } from '../../shared/markdown';
+import { markdownImages } from '../../shared/markdown';
+import { projectNote } from './projection';
 import type { DraftSnapshot } from '../../shared/contracts';
 import type { ExternalNoteState } from '../../shared/external-notes';
 import { watch, type FSWatcher } from 'chokidar';
@@ -25,6 +26,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
       ON CONFLICT(draft_id) DO UPDATE SET resolution_json=excluded.resolution_json`).run(draftId, serialized);
   }
   const listeners = new Set<(ids: string[]) => void>();
+  const reloads = new Map<string, number>();
   let scanning: Promise<string[]> | undefined;
   let closed = false;
   let watcher: FSWatcher | undefined, debounce: ReturnType<typeof setTimeout> | undefined;
@@ -43,54 +45,62 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
       ON CONFLICT(draft_id) DO UPDATE SET base_body=excluded.base_body,base_hash=excluded.base_hash`)
       .run(draftId, body, hash(Buffer.from(body)));
   }
-  function record(noteId: string, body: string, mtime = Date.now()) {
+  function record(noteId: string, revision: string, mtime = Date.now()) {
     db.prepare(`INSERT INTO note_files VALUES (?,?,?,'present') ON CONFLICT(note_id) DO UPDATE SET
-      content_hash=excluded.content_hash,mtime=excluded.mtime,status='present'`).run(noteId, hash(Buffer.from(body)), Math.trunc(mtime));
+      content_hash=excluded.content_hash,mtime=excluded.mtime,status='present'`).run(noteId, revision, Math.trunc(mtime));
   }
-  async function inspect(draft: DraftSnapshot): Promise<ExternalNoteState> {
+  const activeSave = db.prepare("SELECT 1 FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')");
+  const activeDeletion = db.prepare('SELECT 1 FROM note_deletions WHERE note_id=?');
+  const isChanging = (noteId: string) => Boolean(activeSave.get(noteId) || activeDeletion.get(noteId));
+  async function inspect(draft: DraftSnapshot, requireIndexed = false): Promise<ExternalNoteState> {
     const baseline = db.prepare('SELECT base_body,base_hash,resolution_json FROM external_edits WHERE draft_id=?').get(draft.id) as { base_body: string; base_hash: string; resolution_json: string | null } | undefined;
     if (!draft.targetNoteId) return { kind: 'unchanged', diskRevision: 'new', diskBody: null, baseBody: null };
     const row = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(draft.targetNoteId) as { relative_path: string } | undefined;
     if (!row) throw new BusinessError('NOTE_NOT_FOUND');
+    const unreadable = { kind: 'unreadable', diskRevision: 'unreadable', diskBody: null, baseBody: baseline?.base_body ?? null } as const;
+    const currentRef = () => (db.prepare('SELECT relative_path FROM notes WHERE id=?').get(draft.targetNoteId) as typeof row | undefined)?.relative_path;
+    const hasOperation = () => isChanging(draft.targetNoteId!);
     let bytes: Buffer | null;
     try {
-      bytes = await files.read(row.relative_path);
-      const check = await files.read(row.relative_path);
-      if (bytes && (!check || !check.equals(bytes))) throw new Error('CHANGING');
-    } catch { return { kind: 'unreadable', diskRevision: 'unreadable', diskBody: null, baseBody: baseline?.base_body ?? null }; }
+      bytes = await files.read(row.relative_path, 'notes');
+    } catch { return unreadable; }
     const revision = bytes ? hash(bytes) : 'missing';
     if (closed) throw new BusinessError('LIBRARY_EPOCH_CHANGED');
+    if (currentRef() !== row.relative_path || requireIndexed && hasOperation()) return unreadable;
+    const indexed = db.prepare('SELECT content_hash,status FROM note_files WHERE note_id=?').get(draft.targetNoteId) as { content_hash: string | null; status: string } | undefined;
     if (!bytes) {
-      db.prepare(`INSERT INTO note_files VALUES (?,NULL,0,'missing') ON CONFLICT(note_id) DO UPDATE SET status='missing'`).run(draft.targetNoteId);
+      if (indexed?.status !== 'missing' && !hasOperation()) db.prepare(`INSERT INTO note_files VALUES (?,NULL,0,'missing') ON CONFLICT(note_id) DO UPDATE SET status='missing'`).run(draft.targetNoteId);
       return { kind: 'missing', diskRevision: revision, diskBody: null, baseBody: baseline?.base_body ?? null };
     }
     const body = bytes.toString('utf8');
     // Index disk contents without touching the active editing buffer.
-    if (!db.prepare("SELECT 1 FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')").get(draft.targetNoteId)) {
-      const info = await stat(await files.path(row.relative_path));
-      const confirmed = await files.read(row.relative_path);
+    if (!hasOperation() && (indexed?.status !== 'present' || indexed?.content_hash !== revision)) {
+      let mtime: number;
+      try {
+        mtime = Math.trunc((await stat(await files.path(row.relative_path, 'notes'))).mtimeMs);
+        const confirmed = await files.read(row.relative_path, 'notes');
+        if (!confirmed?.equals(bytes)) return unreadable;
+      } catch { return unreadable; }
       if (closed) throw new BusinessError('LIBRARY_EPOCH_CHANGED');
-      if (!confirmed || !confirmed.equals(bytes)) return { kind: 'unreadable', diskRevision: 'unreadable', diskBody: null, baseBody: baseline?.base_body ?? null };
-      if (db.prepare("SELECT 1 FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')").get(draft.targetNoteId)) return { kind: 'unreadable', diskRevision: 'unreadable', diskBody: null, baseBody: baseline?.base_body ?? null };
+      if (currentRef() !== row.relative_path || hasOperation()) return unreadable;
       db.transaction(() => {
-        db.prepare('UPDATE notes SET title_cache=?,body_search_cache=?,updated_at=? WHERE id=?').run(markdownTitle(body), body, Math.trunc(info.mtimeMs), draft.targetNoteId);
-        db.prepare('DELETE FROM note_assets WHERE note_id=?').run(draft.targetNoteId);
-        for (const { assetId } of markdownImages(body)) if (db.prepare('SELECT 1 FROM assets WHERE id=?').get(assetId)) db.prepare('INSERT OR IGNORE INTO note_assets VALUES (?,?)').run(draft.targetNoteId, assetId);
-        record(draft.targetNoteId!, body, info.mtimeMs);
+        if (indexed?.content_hash !== revision) projectNote(db, { id: draft.targetNoteId!, ref: row.relative_path, body, updatedAt: mtime });
+        record(draft.targetNoteId!, revision, mtime);
       })();
     }
     const journal = baseline?.resolution_json ? JSON.parse(baseline.resolution_json) : null;
     return { kind: baseline?.base_hash === revision && !journal?.pending ? 'unchanged' : 'changed', diskRevision: revision, diskBody: body, baseBody: baseline?.base_body ?? null,
-      ...(typeof journal?.mergeBody === 'string' ? { mergeBody: journal.mergeBody } : {}), recoveryAvailable: Boolean(recovery(draft.id)) };
+      ...(typeof journal?.mergeBody === 'string' ? { mergeBody: journal.mergeBody } : {}), recoveryAvailable: Boolean(draft.id && recovery(draft.id)) };
   }
-  async function assertBaseline(draftId: string, ref: string, local: string) {
+  async function assertBaseline(draftId: string, ref: string, local?: string) {
     const row = db.prepare('SELECT base_hash FROM external_edits WHERE draft_id=?').get(draftId) as { base_hash: string | null } | undefined;
-    const bytes = await files.read(ref);
+    const bytes = await files.read(ref, 'notes');
     if (!bytes) throw new BusinessError('NOTE_FILE_MISSING');
-    if (!row?.base_hash || hash(bytes) !== row.base_hash && hash(bytes) !== hash(Buffer.from(local))) throw new BusinessError('EXTERNAL_CHANGE');
+    const revision = hash(bytes);
+    if (!row?.base_hash || revision !== row.base_hash && (local === undefined || revision !== hash(Buffer.from(local)))) throw new BusinessError('EXTERNAL_CHANGE');
   }
   async function findPaths(ref = 'notes'): Promise<string[]> {
-    const entries = await readdir(await files.path(ref), { withFileTypes: true });
+    const entries = await readdir(await files.path(ref, 'notes'), { withFileTypes: true });
     const paths: string[] = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
@@ -100,8 +110,8 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     }
     return paths;
   }
-  function reconcile(noteIds?: string[]): Promise<string[]> {
-    if (scanning) return scanning.then(() => reconcile(noteIds));
+  function reconcile(noteIds?: string[], requireIndexed = false): Promise<string[]> {
+    if (scanning) return scanning.catch(() => []).then(() => reconcile(noteIds, requireIndexed));
     scanning = (async () => {
       const changed: string[] = [];
       let candidates: string[] | undefined;
@@ -112,17 +122,18 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
         const before = db.prepare('SELECT * FROM note_files WHERE note_id=?').get(note.id);
         let renamed = false;
         try {
-          let absent = false;
-          try { absent = !await files.read(note.relative_path); } catch (cause) { if ((cause as NodeJS.ErrnoException).code === 'ENOENT') absent = true; else throw cause; }
-          if (absent) {
+          const draft = { id: '', targetNoteId: note.id } as DraftSnapshot;
+          let state = await inspect(draft, requireIndexed);
+          if (state.kind === 'missing') {
             candidates ??= await findPaths();
             const matches = candidates.filter(ref => basename(ref).toLowerCase().endsWith(`--${note.id.toLowerCase()}.md`));
-            if (matches.length === 1 && !db.prepare('SELECT 1 FROM notes WHERE relative_path=? AND id<>?').get(matches[0], note.id)) {
+            if (matches.length === 1 && !isChanging(note.id) && !db.prepare('SELECT 1 FROM notes WHERE relative_path=? AND id<>?').get(matches[0], note.id)) {
               db.prepare('UPDATE notes SET relative_path=? WHERE id=? AND relative_path=?').run(matches[0], note.id, note.relative_path); renamed = true;
+              state = await inspect(draft, requireIndexed);
             }
           }
-          await inspect({ id: '', targetNoteId: note.id } as DraftSnapshot);
-        } catch { continue; }
+          if (requireIndexed && state.kind === 'unreadable') throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE');
+        } catch { if (requireIndexed) throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE'); continue; }
         if (!closed && (renamed || JSON.stringify(before) !== JSON.stringify(db.prepare('SELECT * FROM note_files WHERE note_id=?').get(note.id)))) changed.push(note.id);
       }
       if (!closed && changed.length) for (const listener of listeners) listener(changed);
@@ -139,7 +150,9 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
         writeJournal(draft.id, { ...journal, pending: false, result: { draft }, createdAt: Date.now() });
       }
     },
+    reloaded(draftId: string) { reloads.set(draftId, (reloads.get(draftId) ?? 0) + 1); },
     release(draftId: string) {
+      reloads.delete(draftId);
       db.prepare('UPDATE external_edits SET base_body=NULL,base_hash=NULL WHERE draft_id=?').run(draftId);
       const row = db.prepare('SELECT resolution_json FROM external_edits WHERE draft_id=?').get(draftId) as { resolution_json: string | null } | undefined;
       const journal = row?.resolution_json ? JSON.parse(row.resolution_json) : null;
@@ -147,7 +160,8 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     },
     revision(draftId: string): string {
       const row = db.prepare('SELECT resolution_json FROM external_edits WHERE draft_id=?').get(draftId) as { resolution_json: string | null } | undefined;
-      return row?.resolution_json ? JSON.parse(row.resolution_json).id ?? 'initial' : 'initial';
+      const journalId = row?.resolution_json ? JSON.parse(row.resolution_json).id : null;
+      return `${reloads.get(draftId) ?? 0}:${journalId ?? ''}`;
     },
     startWatching(check: (noteIds?: string[]) => Promise<unknown> = reconcile) {
       if (starting) return starting;

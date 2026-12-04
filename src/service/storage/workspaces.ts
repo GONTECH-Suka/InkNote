@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { LibraryFiles, type FileSystem } from './files';
-import { initializeLibraryDatabase } from './database';
+import { initializeLibraryDatabase, LIBRARY_SCHEMA_VERSION } from './database';
 import { z } from 'zod';
 import { copyWorkspaceTree, readWorkspaceData, replaceWorkspaceData, workspaceTables, type WorkspaceData } from './workspace-data';
 
@@ -100,7 +100,7 @@ export async function openWorkspaceStorage(options: { root: string; dataRoot: st
       const legacy = new Database(await workspaceFiles.path('library.sqlite'), { readonly: true, fileMustExist: true });
       try {
         const version = legacy.pragma('user_version', { simple: true }) as number;
-        if (version > 11) throw Error('SCHEMA_TOO_NEW');
+        if (version > LIBRARY_SCHEMA_VERSION) throw Error('SCHEMA_TOO_NEW');
         if (legacy.pragma('application_id', { simple: true }) !== 0x494e4b4e || version < 1) throw Error('LIBRARY_NOT_COMPATIBLE');
         backupRoot = join(options.dataRoot, 'migration-backups', `${id}-${randomUUID()}`);
         await mkdir(backupRoot, { recursive: true });

@@ -1,16 +1,17 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readdir, realpath, rename, rm, rmdir } from 'node:fs/promises';
+import { createReadStream, createWriteStream, mkdirSync, renameSync, rmdirSync } from 'node:fs';
+import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGzip, createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { z } from 'zod';
 import { LibraryFiles, hash, type FileSystem } from './files';
 import { BusinessError } from '../errors';
 import { discardWorkspaceStorage, openWorkspaceStorage } from './workspaces';
+import { LIBRARY_SCHEMA_VERSION } from './database';
 import { readWorkspaceData, workspaceTables, type WorkspaceData } from './workspace-data';
 import { annotationSchema, sourceSchema } from '../../shared/annotations';
 import { markdownImages } from '../../shared/markdown';
@@ -21,6 +22,13 @@ const portableRef = (ref: string) => !ref.includes('\\') && !ref.includes(':') &
   !ref.split('/').some(part => !part || part === '.' || part === '..') &&
   (/^(notes|assets)\/.+/.test(ref) || /^\.staging\/generation-results\/[a-f0-9-]{36}\.json$/.test(ref));
 const rowSchema = z.record(z.string(), z.union([z.string(), z.number().finite(), z.null()]));
+const fileScope = (ref: string) => {
+  const folder = ref.split('/')[0];
+  return folder === 'notes' || folder === 'assets' ? folder : undefined;
+};
+function assertUnregistered(db: Database.Database, target: string) {
+  if (db.prepare('SELECT 1 FROM inknote_workspaces WHERE root=? COLLATE NOCASE').get(target)) fail('WORKSPACE_TARGET_REGISTERED');
+}
 
 // Deleting a material intentionally keeps tombstones for old draft decisions,
 // while its unreferenced image files are cleaned up. Those files are not part
@@ -84,7 +92,7 @@ function validateWorkspaceMetadata(data: WorkspaceData) {
 
 async function* filesIn(files: LibraryFiles, ref: string): AsyncGenerator<string> {
   let entries;
-  try { entries = await readdir(await files.path(ref), { withFileTypes: true }); }
+  try { entries = await readdir(await files.path(ref, fileScope(ref)), { withFileTypes: true }); }
   catch (cause) { if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return; throw cause; }
   for (const entry of entries) {
     if (entry.isSymbolicLink()) fail('PATH_NOT_ALLOWED');
@@ -100,16 +108,20 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
   const protectedRoots = await Promise.all([options.dataRoot, join(options.files.root, 'notes'), join(options.files.root, 'assets')].map(path => realpath(path)));
   if (protectedRoots.some(root => isInside(root, destination))) fail('BACKUP_DESTINATION_INVALID');
   if (options.db.prepare("SELECT 1 FROM save_operations WHERE phase IN ('preparing','prepared')").get() ||
-    options.db.prepare("SELECT 1 FROM generation_jobs WHERE state IN ('queued','running','persistencePending')").get()) fail('WORKSPACE_BUSY');
+    options.db.prepare("SELECT 1 FROM generation_jobs WHERE state IN ('queued','running','persistencePending')").get() ||
+    options.db.prepare('SELECT 1 FROM note_deletions LIMIT 1').get() ||
+    options.db.prepare('SELECT 1 FROM pending_captures LIMIT 1').get()) fail('WORKSPACE_BUSY');
   const data = readWorkspaceData(options.db);
   data.generation_jobs = data.generation_jobs.filter(row => row.state === 'completed' && row.candidate_ref !== null && row.test_kind === null);
   data.generation_preview_files = []; data.generation_result_cleanup = [];
   validateWorkspaceMetadata(data);
   const digest = createHash('sha256');
   const captured = new Map<string, string>();
+  const notePaths = new Map(data.notes.map(note => [note.id, note.relative_path]));
+  const noteHashes = new Map(data.note_files.map(row => [notePaths.get(row.note_id), row.content_hash]));
   const encode = (record: unknown) => { const line = `${JSON.stringify(record)}\n`; digest.update(line); return line; };
   async function* records() {
-    yield encode({ type: 'header', format: 'InkNoteBackup', version: 1, schemaVersion: 11 });
+    yield encode({ type: 'header', format: 'InkNoteBackup', version: 1, schemaVersion: LIBRARY_SCHEMA_VERSION });
     for (const table of workspaceTables) for (const row of data[table]) yield encode({ type: 'row', table, row });
     const paths = new Set<string>();
     for (const folder of ['notes', 'assets']) for await (const ref of filesIn(options.files, folder)) paths.add(ref);
@@ -117,11 +129,10 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
     for (const job of data.generation_jobs) if (typeof job.candidate_ref === 'string') paths.add(job.candidate_ref);
     for (const ref of paths) {
       if (!portableRef(ref)) fail('PATH_NOT_ALLOWED');
-      const bytes = await options.files.read(ref); if (!bytes) fail('BACKUP_SOURCE_CHANGED');
+      const bytes = await options.files.read(ref, fileScope(ref)); if (!bytes) fail('BACKUP_SOURCE_CHANGED');
       const fingerprint = hash(bytes); captured.set(ref, fingerprint);
-      const indexed = data.note_files.find(row => data.notes.some(note => note.id === row.note_id && note.relative_path === ref));
-      if (indexed && indexed.content_hash !== fingerprint) fail('BACKUP_SOURCE_CHANGED');
-      yield encode({ type: 'file', ref, sha256: hash(bytes), bytes: bytes.toString('base64') });
+      if (noteHashes.has(ref) && noteHashes.get(ref) !== fingerprint) fail('BACKUP_SOURCE_CHANGED');
+      yield encode({ type: 'file', ref, sha256: fingerprint, bytes: bytes.toString('base64') });
     }
     yield `${JSON.stringify({ type: 'end', sha256: digest.digest('hex') })}\n`;
   }
@@ -129,7 +140,7 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
   try {
     await pipeline(Readable.from(records()), createGzip(), createWriteStream(temporary, { flags: 'wx' }));
     for (const [ref, fingerprint] of captured) {
-      const current = await options.files.read(ref);
+      const current = await options.files.read(ref, fileScope(ref));
       if (!current || hash(current) !== fingerprint) fail('BACKUP_SOURCE_CHANGED');
     }
     await rename(temporary, destination);
@@ -141,6 +152,16 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
   const target = await realpath(options.targetRoot);
   if ((await readdir(target)).length) fail('WORKSPACE_TARGET_NOT_EMPTY');
   if (isInside(target, resolve(options.dataRoot))) fail('WORKSPACE_LOCATION_INVALID');
+  const databasePath = join(options.dataRoot, 'library.sqlite');
+  const databaseExists = await stat(databasePath).then(() => true, cause => {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw cause;
+  });
+  if (databaseExists) {
+    const db = new Database(databasePath, { readonly: true, fileMustExist: true });
+    try { assertUnregistered(db, target); }
+    finally { db.close(); }
+  }
   const importRoot = join(options.dataRoot, 'imports', randomUUID());
   // Publish by rename on the target drive; AppData may live on C: while the
   // selected workspace lives on D:. Recovery files still belong to AppData.
@@ -162,7 +183,8 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
       try { record = JSON.parse(line) as Record<string, unknown>; } catch { fail('BACKUP_INVALID'); }
       if (!record || typeof record !== 'object') fail('BACKUP_INVALID');
       if (!header) {
-        if (record.type !== 'header' || record.format !== 'InkNoteBackup' || record.version !== 1 || ![10,11].includes(Number(record.schemaVersion))) fail('BACKUP_NOT_COMPATIBLE');
+        if (record.type !== 'header' || record.format !== 'InkNoteBackup' || record.version !== 1 ||
+          ![10, 11, LIBRARY_SCHEMA_VERSION].includes(Number(record.schemaVersion))) fail('BACKUP_NOT_COMPATIBLE');
         header = true;
       } else if (record.type === 'row') {
         if (typeof record.table !== 'string' || !workspaceTables.includes(record.table as typeof workspaceTables[number])) fail('BACKUP_INVALID');
@@ -172,7 +194,7 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
         if (typeof record.ref !== 'string' || !portableRef(record.ref) || refs.has(record.ref) || typeof record.bytes !== 'string') fail('BACKUP_INVALID');
         const bytes = Buffer.from(record.bytes, 'base64');
         if (bytes.toString('base64') !== record.bytes || hash(bytes) !== record.sha256) fail('BACKUP_INVALID');
-        refs.add(record.ref); await files.ensureDirectory(dirname(record.ref).split(sep).join('/')); await files.write(record.ref, bytes);
+        refs.add(record.ref); await files.ensureDirectory(dirname(record.ref).split(sep).join('/')); await files.write(record.ref, bytes, fileScope(record.ref));
       } else if (record.type === 'end') {
         if (record.sha256 !== digest.digest('hex')) fail('BACKUP_INVALID'); ended = true; continue;
       } else fail('BACKUP_INVALID');
@@ -181,25 +203,36 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
     await pumping;
     if (!header || !ended) fail('BACKUP_INVALID');
     validateWorkspaceMetadata(data);
-    for (const row of [...data.notes, ...data.assets]) if (typeof row.relative_path !== 'string' || !portableRef(row.relative_path)) fail('BACKUP_INVALID');
+    for (const [scope, rows] of [['notes', data.notes], ['assets', data.assets]] as const) {
+      for (const row of rows) if (typeof row.relative_path !== 'string' || !portableRef(row.relative_path) || fileScope(row.relative_path) !== scope) fail('BACKUP_INVALID');
+    }
     for (const ref of requiredFiles(data)) if (!refs.has(ref)) fail('BACKUP_INCOMPLETE');
     for (const row of data.generation_jobs) if (row.state !== 'completed' || typeof row.candidate_ref !== 'string' || !refs.has(row.candidate_ref)) fail('BACKUP_INVALID');
-    if (data.generation_preview_files.length || data.generation_result_cleanup.length || data.save_operations.some(row => ['preparing','prepared'].includes(String(row.phase)))) fail('BACKUP_INVALID');
+    if (data.generation_preview_files.length || data.generation_result_cleanup.length || data.note_deletions.length || data.pending_captures.length ||
+      data.save_operations.some(row => ['preparing','prepared'].includes(String(row.phase)))) fail('BACKUP_INVALID');
     storage = await openWorkspaceStorage({ root: staging, dataRoot: options.dataRoot, restoreData: data, fileSystem: options.fileSystem });
     for (const ref of refs) if (ref.startsWith('.staging/')) {
       const bytes = await files.read(ref); await storage.files.ensureDirectory('.staging/generation-results'); await storage.files.write(ref, bytes!);
     }
-    storage.db.close();
     if ((await readdir(target)).length) fail('WORKSPACE_TARGET_NOT_EMPTY');
-    await rmdir(target); // Only an empty selected directory can be replaced.
-    try { await rename(staging, target); published = true; }
-    catch (cause) { await mkdir(target, { recursive: true }); throw cause; }
-    const moved = await openWorkspaceStorage({ root: target, dataRoot: options.dataRoot, expectedExisting: true }); moved.db.close();
+    const { db, id } = storage;
+    db.transaction(() => {
+      assertUnregistered(db, target);
+      db.prepare('UPDATE inknote_workspaces SET root=? WHERE id=?').run(target, id);
+      try { rmdirSync(target); }
+      catch (cause) {
+        if (['ENOTEMPTY', 'EEXIST'].includes((cause as NodeJS.ErrnoException).code ?? '')) fail('WORKSPACE_TARGET_NOT_EMPTY');
+        throw cause;
+      }
+      try { renameSync(staging, target); published = true; }
+      catch (cause) { mkdirSync(target, { recursive: true }); throw cause; }
+    }).immediate();
+    db.close();
     return { selectedRoot: target };
   } catch (cause) {
-    if (storage && !published) {
+    if (storage) {
       if (storage.db.open) storage.db.close();
-      await discardWorkspaceStorage(options.dataRoot, storage.id);
+      if (!published) await discardWorkspaceStorage(options.dataRoot, storage.id);
     }
     if (cause instanceof BusinessError) throw cause;
     const code = (cause as NodeJS.ErrnoException)?.code;
@@ -207,7 +240,9 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
     throw new BusinessError('BACKUP_INVALID');
   } finally {
     lines.close(); unpacked.destroy(); compressed.destroy(); await pumping.catch(() => {});
-    await rm(importRoot, { recursive: true, force: true });
+    // Owned scratch files can be left after a disk error. Their cleanup must
+    // not turn a published, usable workspace into a reported import failure.
+    await rm(importRoot, { recursive: true, force: true }).catch(() => {});
     if (!published) await rm(staging, { recursive: true, force: true });
   }
 }

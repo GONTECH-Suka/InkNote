@@ -6,6 +6,7 @@ import type { GenerationJob } from './generation';
 import type { DesktopBridge } from './desktop';
 
 export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; libraryPath?: string; workspaceChanged?: boolean; errorCode?: string }
+export type NoteMenuAction = 'collections' | 'dismissed';
 export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: {
   getConfiguration(): Promise<Result<PublicModelConfiguration>>;
   configure(input: ModelConfigurationInput): Promise<Result<PublicModelConfiguration>>;
@@ -19,6 +20,7 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: 
 }; runtime: {
   getState(): Promise<RuntimeState>;
   chooseNoteFile?(): Promise<Result<{ relativePath: string }>>;
+  showNoteMenu?(input: { noteId: string }): Promise<Result<NoteMenuAction>>;
   chooseLibrary(): Promise<Result<RuntimeState>>;
   backupLibrary?(): Promise<Result<{ destination: string }>>;
   importLibrary?(): Promise<Result<RuntimeState>>;

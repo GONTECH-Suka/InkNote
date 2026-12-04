@@ -2,7 +2,7 @@ import { openLibraryDatabase } from './storage/database';
 import { openWorkspaceStorage } from './storage/workspaces';
 import { backupWorkspace } from './storage/backup';
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, LibraryFiles, type FileSystem } from './storage/files';
 import { markdownImages, markdownTitle } from '../shared/markdown';
@@ -11,6 +11,7 @@ import { createMaterials } from './materials';
 import { createNoteCatalog } from './note-catalog';
 import { createMaterialCatalog } from './material-catalog';
 import { createExternalSync } from './notes/external-sync';
+import { projectNote } from './notes/projection';
 import type { ResolveExternalInput, ExternalResolution } from '../shared/external-notes';
 import { BusinessError as DomainError } from './errors';
 import { sourceSchema, type MaterialSource } from '../shared/annotations';
@@ -60,7 +61,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const materialCatalog = createMaterialCatalog(db);
   const external = createExternalSync(db, files);
   const outputs = createImageOutputs(db, images);
-  const seeds = new Map<string, { owner: string; attachments: string[]; body: string; inputs: MaterialStamp[]; draftId?: string; expires: number }>();
+  const seeds = new Map<string, { owner: string; attachments: string[]; body: string; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
     if (noteId && db.prepare('SELECT note_id FROM note_deletions WHERE note_id=?').get(noteId)) fail('NOTE_DELETE_PENDING');
   };
@@ -86,7 +87,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     assertAvailable(id);
     const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as { relative_path: string; updated_at: number } | undefined;
     if (!row) return fail('NOTE_NOT_FOUND');
-    const bytes = await files.read(row.relative_path);
+    const bytes = await files.read(row.relative_path, 'notes');
     assertAvailable(id);
     if (!db.prepare('SELECT id FROM notes WHERE id=?').get(id)) return fail('NOTE_NOT_FOUND');
     if (!bytes) return fail('NOTE_FILE_MISSING');
@@ -94,16 +95,18 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     const assetIds = [...new Set(markdownImages(bodyMarkdown).map(image => image.assetId))]
       .filter(assetId => db.prepare('SELECT id FROM assets WHERE id=?').get(assetId));
     const noteImages = await Promise.all(assetIds.map(assetId => images.inspect(assetId)));
-    return { id, title: titleOf(bodyMarkdown), bodyMarkdown, updatedAt: row.updated_at, images: noteImages };
+    return { id, title: titleOf(bodyMarkdown), bodyMarkdown, updatedAt: row.updated_at, images: noteImages, fileRevision: hash(bytes) };
   };
   const generation = createGeneration({ db, files, images, getDraft, runtime: options.modelRuntime, transport: options.modelTransport,
     externalRevision: external.revision,
     async assertFileCurrent(draftId) {
       const draft = getDraft(draftId);
       if (draft.targetNoteId) {
+        assertAvailable(draft.targetNoteId);
         const target = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(draft.targetNoteId) as { relative_path: string } | undefined;
         if (!target) return fail('NOTE_NOT_FOUND');
-        await external.assertBaseline(draftId, target.relative_path, draft.bodyMarkdown);
+        await external.assertBaseline(draftId, target.relative_path);
+        assertAvailable(draft.targetNoteId);
       }
     }, assertOwner(owner, draftId) {
     const lease = leases.get(draftId); if (!lease || lease.owner !== owner) fail('DRAFT_OWNER_CHANGED');
@@ -127,17 +130,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     const draft = getDraft(op.draft_id);
     const prior = db.prepare('SELECT updated_at FROM notes WHERE id=?').get(op.note_id) as { updated_at: number } | undefined;
     const now = Math.max(Date.now(), (prior?.updated_at ?? 0) + 1);
-    db.prepare(`INSERT INTO notes VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-      title_cache=excluded.title_cache, body_search_cache=excluded.body_search_cache, updated_at=excluded.updated_at`)
-      .run(op.note_id, op.target_ref, titleOf(body), body, now);
+    projectNote(db, { id: op.note_id, ref: op.target_ref, body, updatedAt: now });
     catalog.applyDraft(op.draft_id,op.note_id);
     external.loaded(op.draft_id, body);
-    external.record(op.note_id, body);
-    db.prepare('DELETE FROM note_assets WHERE note_id=?').run(op.note_id);
-    for (const { assetId } of markdownImages(body)) {
-      if (db.prepare('SELECT id FROM assets WHERE id=?').get(assetId))
-        db.prepare('INSERT OR IGNORE INTO note_assets VALUES (?,?)').run(op.note_id, assetId);
-    }
+    external.record(op.note_id, op.expected_hash!);
     const decisionWarnings = materials.applyDecisions(op.pending_effects_json ? JSON.parse(op.pending_effects_json) as FrozenDecision[] : []);
     db.prepare(`UPDATE drafts SET intent='edit',target_note_id=?,body_markdown=?,attachment_asset_ids='[]',input_material_seqs='[]',decisions_json='[]',
       edit_seq=edit_seq+1,saved_seq=edit_seq+1,context_epoch=context_epoch+1,active_operation_id=NULL,
@@ -156,7 +152,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const execute = async (op: Operation): Promise<SaveView> => {
     try {
       const draft = getDraft(op.draft_id);
-      const base = await files.read(op.target_ref);
+      const base = await files.read(op.target_ref, 'notes');
       if (op.intent !== 'create' && !base) return fail('NOTE_FILE_MISSING');
       if (op.intent !== 'create') await external.assertBaseline(draft.id, op.target_ref, draft.bodyMarkdown);
       else if (base) return fail('EXTERNAL_CHANGE');
@@ -188,10 +184,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         WHERE operation_id=? AND attempt_no=? AND phase='preparing'`)
         .run(base ? hash(base) : null, hash(bytes), stageRef, hasMissingOldImage ? '["EXISTING_IMAGE_NOT_READY"]' : null, op.operation_id, op.attempt_no);
       op = getOperation(op.operation_id);
-      const check = await files.read(op.target_ref);
+      const check = await files.read(op.target_ref, 'notes');
       if ((check ? hash(check) : null) !== op.base_hash) return operationView(op);
-      await files.write(op.target_ref, bytes);
-      const written = await files.read(op.target_ref);
+      await files.write(op.target_ref, bytes, 'notes');
+      const written = await files.read(op.target_ref, 'notes');
       if (!written || hash(written) !== op.expected_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
       const saved = finish(op, body);
       await files.cleanStage(stageRef).catch(() => {});
@@ -222,18 +218,24 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   });
   const continuePrepared = async (op: Operation): Promise<SaveView> => {
     try {
-      const target = await files.read(op.target_ref);
+      const target = await files.read(op.target_ref, 'notes');
       const currentHash = target ? hash(target) : null;
-      if (target && currentHash === op.expected_hash) return finish(op, target.toString('utf8'));
+      const commit = async (bytes: Buffer) => {
+        const saved = finish(op, bytes.toString('utf8'));
+        if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
+        return saved;
+      };
+      if (target && currentHash === op.expected_hash) return commit(target);
       if (currentHash !== op.base_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
       const stage = op.stage_ref ? await files.read(op.stage_ref) : null;
       if (!stage || hash(stage) !== op.expected_hash) return { ...operationView(op), errorCode: 'STAGE_NOT_AVAILABLE' };
-      await files.write(op.target_ref, stage);
-      const written = await files.read(op.target_ref);
+      const latest = await files.read(op.target_ref, 'notes');
+      if (latest && hash(latest) === op.expected_hash) return commit(latest);
+      if ((latest ? hash(latest) : null) !== op.base_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
+      await files.write(op.target_ref, stage, 'notes');
+      const written = await files.read(op.target_ref, 'notes');
       if (!written || hash(written) !== op.expected_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
-      const saved = finish(op, stage.toString('utf8'));
-      await files.cleanStage(op.stage_ref!).catch(() => {});
-      return saved;
+      return commit(written);
     } catch { return { ...operationView(getOperation(op.operation_id)), errorCode: 'SAVE_RETRY_FAILED' }; }
   };
   // A preparing operation has never been allowed to write its target.
@@ -244,18 +246,24 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const pending = db.prepare("SELECT * FROM save_operations WHERE phase='prepared'").all() as Operation[];
   for (const op of pending) {
     try {
-      const target = await files.read(op.target_ref);
+      const target = await files.read(op.target_ref, 'notes');
       if (target && hash(target) === op.expected_hash) {
         finish(op, target.toString('utf8'));
         if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
       }
     } catch { /* Retain the operation and its lock when a file cannot be inspected. */ }
   }
-  async function completeDeletion(noteId: string, ref: string) {
-    try { await files.removeNote(ref); }
+  async function completeDeletion(noteId: string, ref: string, expectedHash: string | null) {
+    let bytes: Buffer | null;
+    try { bytes = await files.read(ref, 'notes'); } catch { return fail('NOTE_DELETE_PENDING'); }
+    if (bytes && hash(bytes) !== expectedHash) {
+      db.prepare('DELETE FROM note_deletions WHERE note_id=?').run(noteId);
+      return fail('EXTERNAL_CHANGE');
+    }
+    try { if (bytes) await files.removeNote(ref); }
     catch {
       let existing: Buffer | null;
-      try { existing = await files.read(ref); } catch { return fail('NOTE_DELETE_PENDING'); }
+      try { existing = await files.read(ref, 'notes'); } catch { return fail('NOTE_DELETE_PENDING'); }
       if (existing) {
         db.prepare('DELETE FROM note_deletions WHERE note_id=?').run(noteId);
         return fail('NOTE_DELETE_FAILED');
@@ -274,18 +282,33 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     return { noteId };
   }
   // The intent is durable before unlink: interruption cannot resurrect a deleted note.
-  for (const entry of db.prepare('SELECT * FROM note_deletions').all() as { note_id: string; relative_path: string }[]) {
-    await completeDeletion(entry.note_id, entry.relative_path).catch(() => {});
+  for (const entry of db.prepare('SELECT * FROM note_deletions').all() as { note_id: string; relative_path: string; expected_hash: string | null }[]) {
+    await completeDeletion(entry.note_id, entry.relative_path, entry.expected_hash).catch(() => {});
   }
   const deleting = new Map<string, Promise<{ noteId: string }>>();
+  function queueMaterialRemoval(id: string) {
+    db.prepare('UPDATE materials SET deleted_at=?,in_basket=0 WHERE id=?').run(Date.now(), id);
+    db.prepare('DELETE FROM material_collection_memberships WHERE material_id=?').run(id);
+    db.prepare('INSERT OR IGNORE INTO material_cleanup SELECT id,relative_path FROM assets WHERE material_id=? OR id=(SELECT original_asset_id FROM materials WHERE id=?)').run(id, id);
+    db.prepare('DELETE FROM pending_captures WHERE material_id=?').run(id);
+  }
+  async function discardUnindexedCapture(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id) || db.prepare('SELECT id FROM assets WHERE id=?').get(id)) return fail('INVALID_CAPTURE');
+    for (const extension of ['png', 'jpg']) await files.removeAsset(`assets/${id}.${extension}`);
+    db.prepare('DELETE FROM pending_captures WHERE material_id=?').run(id);
+  }
   async function cleanupMaterials(retained: string[] = []) {
+    const queued = db.prepare('SELECT * FROM material_cleanup').all() as { asset_id: string; relative_path: string }[];
+    if (!queued.length) return { retainedCount: 0, pendingCount: 0 };
+    try { await external.reconcile(undefined, true); }
+    catch { return { retainedCount: 0, pendingCount: queued.length }; }
     const protectedIds = new Set([...retained, ...generation.retainedAssetIds(), ...external.retainedAssetIds()]);
     for (const row of db.prepare("SELECT body_markdown,attachment_asset_ids FROM drafts WHERE lifecycle IN ('active','retained')").all() as { body_markdown: string; attachment_asset_ids: string }[]) {
       for (const image of markdownImages(row.body_markdown)) protectedIds.add(image.assetId);
       for (const id of JSON.parse(row.attachment_asset_ids) as string[]) protectedIds.add(id);
     }
     let retainedCount = 0, pendingCount = 0;
-    for (const row of db.prepare('SELECT * FROM material_cleanup').all() as { asset_id: string; relative_path: string }[]) {
+    for (const row of queued) {
       if (protectedIds.has(row.asset_id) || db.prepare('SELECT 1 FROM note_assets WHERE asset_id=? LIMIT 1').get(row.asset_id)) {
         db.prepare('DELETE FROM material_cleanup WHERE asset_id=?').run(row.asset_id); retainedCount++; continue;
       }
@@ -294,9 +317,33 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     }
     return { retainedCount, pendingCount };
   }
+  for (const { material_id: id } of db.prepare('SELECT material_id FROM pending_captures').all() as { material_id: string }[]) {
+    if (db.prepare('SELECT 1 FROM materials WHERE id=?').get(id)) db.transaction(() => queueMaterialRemoval(id))();
+    else await discardUnindexedCapture(id).catch(() => {});
+  }
   await cleanupMaterials();
   const library = {
     reconcileNotes: (noteIds?: string[]) => result(() => external.reconcile(noteIds)),
+    locateNoteFile: ({ noteId }: { noteId: string }) => result(async () => {
+      async function findFile() {
+        assertAvailable(noteId);
+        const note = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(noteId) as { relative_path: string } | undefined;
+        if (!note) return fail('NOTE_NOT_FOUND');
+        if (!/^notes\/.+\.md$/i.test(note.relative_path)) return fail('NOTE_LOCATION_UNAVAILABLE');
+        try {
+          const path = await files.path(note.relative_path, 'notes');
+          return (await stat(path)).isFile() ? path : null;
+        } catch (cause) {
+          if (['ENOENT', 'ENOTDIR'].includes((cause as NodeJS.ErrnoException).code ?? '')) return null;
+          return fail('NOTE_LOCATION_UNAVAILABLE');
+        }
+      }
+      const existing = await findFile();
+      if (existing) return { path: existing };
+      await external.reconcile([noteId]);
+      const relocated = await findFile();
+      return relocated ? { path: relocated } : fail('NOTE_FILE_MISSING');
+    }),
     startWatchingNotes: (): Promise<void> => external.startWatching(ids => library.reconcileNotes(ids)),
     onNotesChanged: (listener: (ids: string[]) => void) => external.subscribe(listener),
     discardCaptured: (input: { materialId: string }): Promise<Result<void>> => {
@@ -306,11 +353,15 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         await Promise.all(pending);
         const row = db.prepare('SELECT in_basket,deleted_at FROM materials WHERE id=?').get(input.materialId) as {in_basket: number; deleted_at: number | null} | undefined;
         if (!row) {
-          if (!/^[a-f0-9-]{36}$/.test(input.materialId) || db.prepare('SELECT id FROM assets WHERE id=?').get(input.materialId)) return fail('INVALID_CAPTURE');
-          for (const extension of ['png', 'jpg']) await files.removeAsset(`assets/${input.materialId}.${extension}`);
+          await discardUnindexedCapture(input.materialId);
           return;
         }
         if (row.in_basket) return fail('CAPTURE_ALREADY_SAVED');
+        if (db.prepare('SELECT 1 FROM pending_captures WHERE material_id=?').get(input.materialId)) {
+          db.transaction(() => queueMaterialRemoval(input.materialId))();
+          await cleanupMaterials();
+          return;
+        }
         if (row.deleted_at === null) {
           const page = materials.list({ usage: 'all', limit: 1 });
           const removed = await library.connect('capture-discard').materials.remove({ materialIds: [input.materialId], expectedBasketRevision: page.basketRevision });
@@ -336,12 +387,15 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     close() { if (!closed) { external.close(); generation.close(); db.close(); closed = true; } },
     readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
     disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); },
-    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard' }) => result(async () => {
+    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard'; pendingCapture?: boolean }) => result(async () => {
       const old = db.prepare('SELECT original_asset_id,deleted_at FROM materials WHERE id=?').get(input.importId) as { original_asset_id: string; deleted_at: number | null } | undefined;
       if (old?.deleted_at) return fail('MATERIAL_NOT_FOUND');
       if (old) return { materialId: input.importId, asset: await images.inspect(old.original_asset_id) };
       const source = sourceSchema.parse(input.source ?? {});
       const bytes = input.selection ? await images.cropCaptured(input.bytes, input.selection) : input.bytes;
+      // Write the intent before publishing the image so startup also recovers a
+      // crash between the atomic file write and the material transaction.
+      if (input.pendingCapture) db.prepare('INSERT OR IGNORE INTO pending_captures VALUES (?)').run(input.importId);
       const published = await images.publishOriginal(input.importId, bytes);
       db.transaction(() => {
         if (db.prepare('SELECT id FROM materials WHERE id=?').get(input.importId)) return;
@@ -394,16 +448,13 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         },
         materials: {
           remove: (input: { materialIds: string[]; expectedBasketRevision: number; retainedAssetIds?: string[] }) => result(async () => {
+            if (!input.materialIds.length || new Set(input.materialIds).size !== input.materialIds.length) return fail('INVALID_SELECTION');
+            await external.reconcile(undefined, true);
             const page = materials.list({ usage: 'all', limit: 1 });
             if (page.basketRevision !== input.expectedBasketRevision) return fail('BASKET_STALE');
-            if (!input.materialIds.length || new Set(input.materialIds).size !== input.materialIds.length) return fail('INVALID_SELECTION');
             for (const id of input.materialIds) if (materials.get({ materialId: id }).used) return fail('MATERIAL_IN_USE');
             db.transaction(() => {
-              for (const id of input.materialIds) {
-                db.prepare('UPDATE materials SET deleted_at=?,in_basket=0 WHERE id=?').run(Date.now(), id);
-                db.prepare('DELETE FROM material_collection_memberships WHERE material_id=?').run(id);
-                db.prepare('INSERT OR IGNORE INTO material_cleanup SELECT id,relative_path FROM assets WHERE material_id=? OR id=(SELECT original_asset_id FROM materials WHERE id=?)').run(id, id);
-              }
+              for (const id of input.materialIds) queueMaterialRemoval(id);
               db.prepare("UPDATE library_meta SET value=value+1 WHERE key='basket_revision'").run();
             })();
             return { removed: input.materialIds.length, ...await cleanupMaterials(input.retainedAssetIds) };
@@ -418,7 +469,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             for (const assetId of frozen.attachments) if ((await images.inspect(assetId)).availability !== 'ready') return fail('IMAGE_NOT_READY');
             for (const [id, seed] of seeds) if (seed.expires < Date.now()) seeds.delete(id);
             const seedId = randomUUID();
-            seeds.set(seedId, { owner, ...frozen, ...(input.trackUsageOnly ? { inputs: [] } : {}), expires: Date.now() + 1_800_000 });
+            seeds.set(seedId, { owner, ...frozen, ...(input.trackUsageOnly ? { inputs: [] } : {}), materialIds: input.orderedMaterialIds, expires: Date.now() + 1_800_000 });
             return { seedId, insertionMarkdown: frozen.insertionMarkdown };
           }),
         },
@@ -471,6 +522,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               VALUES (@id,@intent,@targetNoteId,@lifecycle,@bodyMarkdown,@attachments,@editSeq,@savedSeq,@contextEpoch,@activeOperationId,@updatedAt,@inputs,'[]')`)
               .run({ ...draft, attachments: JSON.stringify(draft.attachmentAssetIds), inputs: JSON.stringify(draft.inputMaterialSeqs) });
               if(input.collectionId){if(input.intent!=='create')return fail('INVALID_TARGET');catalog.bindDraft(draft.id,input.collectionId);}
+              if (seed) {
+                const promote = db.prepare('DELETE FROM pending_captures WHERE material_id=?');
+                for (const id of seed.materialIds) { materials.get({ materialId: id }); promote.run(id); }
+              }
             })();
             if (seed) seed.draftId = draft.id;
             if (note) external.loaded(draft.id, note.bodyMarkdown);
@@ -550,10 +605,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             if (!draft.targetNoteId || draft.activeOperationId || !/^notes\/.+\.md$/i.test(input.relativePath)) return fail('INVALID_TARGET');
             await files.path(input.relativePath, 'notes');
             const row = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(draft.targetNoteId) as { relative_path: string };
-            let old: Buffer | null; try { old = await files.read(row.relative_path); } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; old = null; }
+            let old: Buffer | null; try { old = await files.read(row.relative_path, 'notes'); } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; old = null; }
             if (old) return fail('NOTE_ALREADY_AVAILABLE');
             if (db.prepare('SELECT 1 FROM notes WHERE relative_path=? AND id<>?').get(input.relativePath, draft.targetNoteId)) return fail('NOTE_FILE_IN_USE');
-            if (!await files.read(input.relativePath)) return fail('NOTE_FILE_MISSING');
+            if (!await files.read(input.relativePath, 'notes')) return fail('NOTE_FILE_MISSING');
             own(input.draftId);
             if (getDraft(draft.id).editSeq !== draft.editSeq) return fail('STALE_DRAFT');
             db.prepare('UPDATE notes SET relative_path=? WHERE id=? AND relative_path=?').run(input.relativePath, draft.targetNoteId, row.relative_path);
@@ -580,7 +635,8 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             if (draft.editSeq !== input.expectedEditSeq || draft.activeOperationId) return fail('STALE_DRAFT');
             const state = await external.inspect(draft);
             own(input.draftId);
-            if (state.diskRevision !== input.diskRevision || getDraft(draft.id).editSeq !== input.expectedEditSeq) return fail('EXTERNAL_CHANGE');
+            const latest = getDraft(draft.id);
+            if (state.diskRevision !== input.diskRevision || latest.editSeq !== input.expectedEditSeq || latest.activeOperationId) return fail('EXTERNAL_CHANGE');
             if (input.action === 'copy') {
               const copyApi = library.connect(owner);
               const opened = journal?.id === input.resolutionId && journal.copyDraftId
@@ -603,16 +659,22 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               return output;
             }
             if (state.diskBody === null) return fail('NOTE_FILE_MISSING');
+            if (input.action === 'reload') {
+              const recovery = db.prepare('SELECT resolution_json FROM external_edits WHERE draft_id=?').get(draft.id) as typeof old;
+              if (journal?.pending || recovery?.resolution_json !== old?.resolution_json || latest.editSeq !== latest.savedSeq &&
+                (latest.bodyMarkdown !== state.diskBody || latest.attachmentAssetIds.length || latest.decisions.length)) return fail('EXTERNAL_CHANGE');
+            }
             if (input.action === 'merge' && typeof input.bodyMarkdown !== 'string') return fail('INVALID_COMMAND');
             const output = db.transaction(() => {
               external.loaded(draft.id, state.diskBody!);
               db.prepare(`UPDATE drafts SET body_markdown=?,intent='edit',attachment_asset_ids='[]',decisions_json='[]',input_material_seqs='[]',
                 edit_seq=edit_seq+1,saved_seq=CASE WHEN ? THEN edit_seq+1 ELSE saved_seq END,context_epoch=context_epoch+1,updated_at=? WHERE id=?`)
-                .run(input.action === 'merge' ? input.bodyMarkdown : state.diskBody, input.action === 'adopt' ? 1 : 0, Date.now(), draft.id);
+                .run(input.action === 'merge' ? input.bodyMarkdown : state.diskBody, input.action !== 'merge' ? 1 : 0, Date.now(), draft.id);
               const output = { draft: getDraft(draft.id) };
-              external.writeJournal(draft.id, { id: input.resolutionId, before: draft, disk: state.diskBody, createdAt: Date.now(), ...(input.action === 'adopt' ? { result: output } : { pending: true, mergeBody: input.bodyMarkdown }) });
+              if (input.action !== 'reload') external.writeJournal(draft.id, { id: input.resolutionId, before: draft, disk: state.diskBody, createdAt: Date.now(), ...(input.action === 'adopt' ? { result: output } : { pending: true, mergeBody: input.bodyMarkdown }) });
               return output;
             })();
+            if (input.action === 'reload') external.reloaded(draft.id);
             if (input.action === 'merge') {
               const saved = await library.connect(owner).notes.save({ draftId: draft.id, expectedEditSeq: output.draft.editSeq });
               if (!saved.ok) return fail(saved.error.code);
@@ -626,21 +688,28 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             void task.finally(() => { resolutions.delete(input.draftId); });
             return task;
           },
-          remove: ({ noteId, expectedUpdatedAt }: { noteId: string; expectedUpdatedAt: number }) => result(async () => {
+          remove: ({ noteId, expectedUpdatedAt, expectedFileRevision }: { noteId: string; expectedUpdatedAt: number; expectedFileRevision?: string | null }) => result(async () => {
+            const assertCanDelete = () => {
+              if (db.prepare("SELECT 1 FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')").get(noteId)) return fail('NOTE_SAVE_PENDING');
+              const drafts = db.prepare('SELECT id FROM drafts WHERE target_note_id=?').all(noteId) as { id: string }[];
+              if (drafts.some(({ id }) => leases.has(id) && leases.get(id)!.owner !== owner)) return fail('NOTE_IN_USE');
+            };
             const row = db.prepare('SELECT relative_path,updated_at,body_search_cache FROM notes WHERE id=?').get(noteId) as { relative_path: string; updated_at: number; body_search_cache: string } | undefined;
             if (!row) return { noteId };
             if (row.updated_at !== expectedUpdatedAt) return fail('NOTE_CHANGED');
-            if (db.prepare("SELECT operation_id FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')").get(noteId)) return fail('NOTE_SAVE_PENDING');
-            const drafts = db.prepare('SELECT id FROM drafts WHERE target_note_id=?').all(noteId) as { id: string }[];
-            if (drafts.some(({ id }) => leases.has(id) && leases.get(id)!.owner !== owner)) return fail('NOTE_IN_USE');
+            assertCanDelete();
             const active = deleting.get(noteId); if (active) return active;
-            const bytes = await files.read(row.relative_path);
+            const bytes = await files.read(row.relative_path, 'notes');
+            const concurrent = deleting.get(noteId); if (concurrent) return concurrent;
+            assertCanDelete();
+            const latest = db.prepare('SELECT updated_at,relative_path FROM notes WHERE id=?').get(noteId) as Pick<typeof row, 'updated_at' | 'relative_path'> | undefined;
+            if (!latest || latest.updated_at !== expectedUpdatedAt || latest.relative_path !== row.relative_path) return fail('NOTE_CHANGED');
             const known = db.prepare('SELECT content_hash FROM note_files WHERE note_id=?').get(noteId) as { content_hash: string | null } | undefined;
-            if (bytes && hash(bytes) !== (known?.content_hash ?? hash(Buffer.from(row.body_search_cache)))) return fail('EXTERNAL_CHANGE');
-            const latest = db.prepare('SELECT updated_at FROM notes WHERE id=?').get(noteId) as { updated_at: number } | undefined;
-            if (!latest || latest.updated_at !== expectedUpdatedAt) return fail('NOTE_CHANGED');
-            db.prepare('INSERT OR IGNORE INTO note_deletions VALUES (?,?)').run(noteId, row.relative_path);
-            const task = completeDeletion(noteId, row.relative_path).finally(() => deleting.delete(noteId));
+            const expectedHash = bytes ? hash(bytes) : null;
+            if (expectedFileRevision !== undefined && expectedFileRevision !== expectedHash) return fail('NOTE_CHANGED');
+            if (bytes && expectedHash !== (known?.content_hash ?? hash(Buffer.from(row.body_search_cache)))) return fail('EXTERNAL_CHANGE');
+            db.prepare('INSERT INTO note_deletions(note_id,relative_path,expected_hash) VALUES (?,?,?) ON CONFLICT(note_id) DO UPDATE SET relative_path=excluded.relative_path,expected_hash=excluded.expected_hash').run(noteId, row.relative_path, expectedHash);
+            const task = completeDeletion(noteId, row.relative_path, expectedHash).finally(() => deleting.delete(noteId));
             deleting.set(noteId, task); return task;
           }),
           read: ({ noteId }: { noteId: string }) => result(() => getNote(noteId)),
@@ -675,7 +744,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               }
               if (op.phase === 'prepared' && input.action === 'abortUnwritten') {
                 try {
-                  const target = await files.read(op.target_ref);
+                  const target = await files.read(op.target_ref, 'notes');
                   const currentHash = target ? hash(target) : null;
                   if (target && currentHash === op.expected_hash) return recoveryView(finish(op, target.toString('utf8')));
                   if (currentHash !== op.base_hash) return { ...recoveryView(operationView(op)), state: 'unresolved' };

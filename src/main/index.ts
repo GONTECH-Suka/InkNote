@@ -1,11 +1,11 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, safeStorage, session, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { commandSchemas, type Command } from '../shared/commands';
-import type { RuntimeState } from '../shared/bridge';
+import type { NoteMenuAction, RuntimeState } from '../shared/bridge';
 import type { AssetView, Result } from '../shared/contracts';
 import { createCaptureWindow, type ServiceCommand } from './capture-window';
 import { captureConfirmSchema, captureFinishSchema, captureIdSchema, captureContextSchema } from '../shared/capture';
@@ -93,7 +93,7 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
       worker = null;
       state = { state: 'unavailable', libraryEpoch: null, errorCode: state.errorCode ?? 'SERVICE_EXITED' };
       for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('SERVICE_UNAVAILABLE')); }
-      requests.clear(); notify();
+      requests.clear(); notify(); void captureWindows?.cancelIfStale();
       if (wasReady && restarts++ === 0 && root && !permitClose && !desktopShell?.isQuitting() && !choosingLibrary) void startService(root, true).catch(cause => {
         if (worker) return;
         state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) }; notify();
@@ -129,35 +129,41 @@ ipcMain.handle('inknote:preferences:setSaveMode', (event, input) => {
   return preferences.setSaveMode({ saveMode: mode.data });
 });
 const partition = session.fromPartition('persist:inknote');
-partition.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-partition.setPermissionCheckHandler(() => false);
-partition.on('will-download', event => event.preventDefault());
+const capturePartition = session.fromPartition('inknote-capture');
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
 const devOrigin = devUrl ? rendererOrigin(devUrl) : null;
 const uiRoot = await realpath(join(__dirname, '../renderer'));
-partition.webRequest.onBeforeRequest((details, callback) => {
+for (const [resourceSession, role] of [[partition, 'workbench'], [capturePartition, 'capture']] as const) {
+resourceSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+resourceSession.setPermissionCheckHandler(() => false);
+resourceSession.on('will-download', event => event.preventDefault());
+resourceSession.webRequest.onBeforeRequest((details, callback) => {
   const url = new URL(details.url);
   callback({ cancel: !(url.protocol === 'app:' && url.host === 'inknote') &&
     !(devOrigin && (url.origin === devOrigin || url.origin === devOrigin.replace('http:', 'ws:'))) });
 });
-await partition.protocol.handle('app', async request => {
+await resourceSession.protocol.handle('app', async request => {
   try {
     const url = new URL(request.url);
-    if (url.host === 'inknote' && request.method === 'GET') {
-      const captureResource = captureWindows?.resource(url); if (captureResource) return captureResource;
+    if (url.host === 'inknote' && request.method === 'GET' && url.pathname.startsWith('/capture/')) {
+      return role === 'capture' && captureWindows?.resource(url) || new Response('', { status: 403 });
     }
     if (url.host === 'inknote' && request.method === 'GET' && url.pathname.startsWith('/previews/')) {
-      const cap = previewCapabilities.get(url.searchParams.get('cap') ?? '');
-      if (!cap || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() || !window || cap.windowId !== window.webContents.id || url.pathname !== `/previews/${cap.previewId}/${cap.imageId}`) return new Response('', { status: 403 });
+      const token = url.searchParams.get('cap') ?? '';
+      const cap = previewCapabilities.get(token);
+      if (role !== 'workbench' || !cap || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() || !window || cap.windowId !== window.webContents.id || url.pathname !== `/previews/${cap.previewId}/${cap.imageId}`) return new Response('', { status: 403 });
       const image = await sendCommand('readPreviewImage', { previewId: cap.previewId, imageId: cap.imageId }, cap.windowId) as Result<{ bytes: Uint8Array; mime: string }>;
+      if (previewCapabilities.get(token) !== cap || cap.epoch !== state.libraryEpoch || cap.expires < Date.now()) return new Response('', { status: 403 });
       return image.ok ? new Response(new Uint8Array(image.value.bytes), { headers: imageHeaders(image.value.mime, devOrigin) }) : new Response('', { status: 404 });
     }
     if (url.host === 'inknote' && request.method === 'GET' && url.pathname.startsWith('/assets/')) {
       const assetId = url.pathname.slice(8);
-      const cap = capabilities.get(url.searchParams.get('cap') ?? '');
-      if (!cap || cap.assetId !== assetId || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() ||
-          (!window || window.webContents.id !== cap.windowId) && !captureWindows?.isOwnerId(cap.windowId)) return new Response('', { status: 403 });
-      const response = await sendCommand('readAsset', { assetId }) as Result<{ bytes: Uint8Array; mime: string }>;
+      const token = url.searchParams.get('cap') ?? '';
+      const cap = capabilities.get(token);
+      const hasOwner = (id: number) => role === 'capture' ? captureWindows?.isOwnerId(id) && captureWindows.isAssetAllowed(assetId) : window?.webContents.id === id;
+      if (!cap || cap.assetId !== assetId || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() || !hasOwner(cap.windowId)) return new Response('', { status: 403 });
+      const response = await sendCommand('readAsset', { assetId }, cap.windowId) as Result<{ bytes: Uint8Array; mime: string }>;
+      if (capabilities.get(token) !== cap || cap.epoch !== state.libraryEpoch || cap.expires < Date.now() || !hasOwner(cap.windowId)) return new Response('', { status: 403 });
       if (!response.ok) return new Response('', { status: 404 });
       return new Response(new Uint8Array(response.value.bytes), { headers: imageHeaders(response.value.mime, devOrigin) });
     }
@@ -173,7 +179,34 @@ await partition.protocol.handle('app', async request => {
     } });
   } catch { return new Response('', { status: 404 }); }
 });
+}
 ipcMain.handle('inknote:runtime:getState', event => { authorize(event, true); return state; });
+ipcMain.handle('inknote:runtime:showNoteMenu', async (event, epoch: unknown, input: unknown): Promise<Result<NoteMenuAction>> => {
+  authorize(event);
+  const owner = window!;
+  const parsed = commandSchemas['notes.read'].safeParse(input);
+  const workspaceCurrent = () => window === owner && !owner.isDestroyed() && state.state === 'ready' && state.libraryEpoch === epoch;
+  if (!parsed.success) return error('INVALID_COMMAND');
+  if (!workspaceCurrent()) return error('LIBRARY_EPOCH_CHANGED');
+  const action = await new Promise<NoteMenuAction | 'reveal'>(resolve => {
+    let selected: NoteMenuAction | 'reveal' = 'dismissed';
+    const menu = Menu.buildFromTemplate([
+      { label: '在资源管理器中显示', click: () => { selected = 'reveal'; } },
+      { type: 'separator' },
+      { label: '设置笔记集', click: () => { selected = 'collections'; } },
+    ]);
+    menu.popup({ window: owner, callback: () => resolve(selected) });
+  });
+  if (action === 'dismissed') return { ok: true, value: action };
+  if (!workspaceCurrent()) return error('LIBRARY_EPOCH_CHANGED');
+  if (action === 'collections') return { ok: true, value: action };
+  const location = await sendCommand('locateNoteFile', parsed.data, event.sender.id) as Result<{ path: string }>;
+  if (!workspaceCurrent()) return error('LIBRARY_EPOCH_CHANGED');
+  if (!location.ok) return location.error.code === 'NOTE_FILE_MISSING' ? error('NOTE_LOCATION_MISSING') : location;
+  try { shell.showItemInFolder(location.value.path); }
+  catch { return error('NOTE_LOCATION_UNAVAILABLE'); }
+  return { ok: true, value: 'dismissed' };
+});
 ipcMain.handle('inknote:desktop:getState', event => { authorize(event); return desktopShell!.getState(); });
 ipcMain.handle('inknote:desktop:showWindow', event => { authorize(event); desktopShell?.showWindow(); });
 ipcMain.handle('inknote:desktop:retryScreenshotShortcut', event => { authorize(event); return desktopShell!.retryScreenshotShortcut(); });
@@ -346,7 +379,7 @@ window = new BrowserWindow({ width: 1280, height: 860, minWidth: 940, minHeight:
 });
 window.setMenuBarVisibility(false);
 const uiUrl = devUrl ?? 'app://inknote/ui/index.html';
-captureWindows = createCaptureWindow({ session: partition, preload: join(__dirname, '../preload/index.js'), uiUrl,
+captureWindows = createCaptureWindow({ session: capturePartition, preload: join(__dirname, '../preload/index.js'), uiUrl,
   runtime: () => state, request: sendCommand,
   completed: event => window?.webContents.send('inknote:capture:completed', event),
   focusWorkbench: () => { window?.show(); window?.focus(); },

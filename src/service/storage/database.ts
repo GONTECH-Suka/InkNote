@@ -2,6 +2,8 @@ import Database from 'better-sqlite3';
 import { stat } from 'node:fs/promises';
 import type { LibraryFiles } from './files';
 
+export const LIBRARY_SCHEMA_VERSION = 12;
+
 export async function openLibraryDatabase(files: LibraryFiles, expectedExisting = false) {
   const databasePath = await files.path('library.sqlite');
   let exists = true;
@@ -20,7 +22,7 @@ export async function openLibraryDatabase(files: LibraryFiles, expectedExisting 
 export function initializeLibraryDatabase(db: Database.Database, exists: boolean, configureConnection = true) {
   const version = db.pragma('user_version', { simple: true }) as number;
   const applicationId = db.pragma('application_id', { simple: true }) as number;
-  if (version > 11) { if (configureConnection) db.close(); throw new Error('SCHEMA_TOO_NEW'); }
+  if (version > LIBRARY_SCHEMA_VERSION) { if (configureConnection) db.close(); throw new Error('SCHEMA_TOO_NEW'); }
   if (exists && (applicationId !== 0x494e4b4e || version < 1)) { if (configureConnection) db.close(); throw new Error('LIBRARY_NOT_COMPATIBLE'); }
   if (configureConnection) {
     db.pragma('foreign_keys = ON');
@@ -123,6 +125,11 @@ export function initializeLibraryDatabase(db: Database.Database, exists: boolean
       CREATE TABLE external_edits(draft_id TEXT PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
         base_body TEXT,base_hash TEXT,resolution_json TEXT);
       PRAGMA user_version=11;`);
+  })();
+  if (version < 12) db.transaction(() => {
+    db.exec(`ALTER TABLE note_deletions ADD COLUMN expected_hash TEXT;
+      CREATE TABLE pending_captures(material_id TEXT PRIMARY KEY);
+      PRAGMA user_version=12;`);
   })();
   } catch (error) { if (configureConnection) db.close(); throw error; }
   return db;

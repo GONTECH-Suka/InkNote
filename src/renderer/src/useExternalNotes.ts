@@ -32,8 +32,8 @@ export function useExternalNotes(options: {
             continue;
           }
           o.cancelTimer(id);
-          const matchesDisk = latest.text === state.diskBody && !latest.record.attachmentAssetIds.length && !latest.record.decisions.length && (!state.mergeBody || state.mergeBody === latest.text);
-          if (state.kind !== 'changed' || changed(latest) && !matchesDisk || composing || o.blocked()) {
+          const matchesDisk = latest.text === state.diskBody && !latest.record.attachmentAssetIds.length && !latest.record.decisions.length;
+          if (state.kind !== 'changed' || state.mergeBody !== undefined || changed(latest) && !matchesDisk || composing || o.blocked()) {
             if (changed(latest)) await o.stage(latest);
             if (disposed) continue;
             const protectedFile = o.get(id); if (!protectedFile) continue;
@@ -45,11 +45,11 @@ export function useExternalNotes(options: {
           flushSync(() => setReloading(id));
           const locked = o.get(id); if (!locked || changed(locked) && locked.text !== state.diskBody || o.blocked()) continue;
           const adopted = resultValue(await o.api.notes.resolveExternalChange({ draftId: id, expectedEditSeq: locked.record.editSeq,
-            diskRevision: state.diskRevision, action: 'adopt', resolutionId: crypto.randomUUID() }));
+            diskRevision: state.diskRevision, action: 'reload', resolutionId: crypto.randomUUID() }));
           if (disposed) continue;
           const after = o.get(id); if (!after) continue;
           o.put({ ...after, record: adopted.draft, text: adopted.draft.bodyMarkdown, revision: after.revision + 1,
-            savedRevision: after.revision + 1, external: undefined, externalRecovery: true, error: undefined });
+            savedRevision: after.revision + 1, external: undefined, externalRecovery: state.recoveryAvailable, error: undefined });
           await o.refresh();
         }
       } catch { /* Next event/focus rechecks; saving still checks its baseline. */ }

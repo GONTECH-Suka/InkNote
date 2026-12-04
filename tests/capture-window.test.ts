@@ -69,6 +69,13 @@ test.each(['ready', 'unavailable', 'saved'])('capture closes without retaining c
     if (stateAfterCapture === 'saved') expect(await manager.finish(event, { captureSessionId: id, expectedEditSeq: 0, action: 'basket' })).toMatchObject({ ok: true });
     else { runtimeState = stateAfterCapture; expect((await manager.cancel(event, { captureSessionId: id })).ok).toBe(true); }
     expect(manager.isActive()).toBe(false);
+    if (stateAfterCapture === 'unavailable') {
+      library.close(); const restarted = await openLibrary({ selectedRoot: folder });
+      try { expect((await restarted.readAsset({ assetId: captured.value.asset.assetId })).ok).toBe(false); }
+      finally { restarted.close(); }
+      expect(completed).not.toHaveBeenCalled();
+      return;
+    }
     expect((await library.readAsset({ assetId: captured.value.asset.assetId })).ok).toBe(stateAfterCapture === 'saved');
     if (stateAfterCapture !== 'saved') {
       expect((await library.connect('verify').materials.search({}))).toMatchObject({ ok: true, value: { items: [] } });

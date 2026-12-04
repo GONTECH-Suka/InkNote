@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLibrary } from '../src/service/library';
@@ -22,6 +22,136 @@ async function fixture(fileSystem?: FileSystem) {
   return { root, library, api, path, draftId: draft.id, leaseId, noteId: saved.noteId!,
     async edit(body: string) { const current = value(await api.drafts.get({ draftId: draft.id })); return value(await api.drafts.save({ draftId: draft.id, leaseId, editSeq: current.editSeq + 1, content: { bodyMarkdown: body, attachmentAssetIds: [] } })); } };
 }
+test('locating a saved note follows its moved file and reports when the file goes missing', async () => {
+  const f = await fixture();
+  expect(value(await f.library.locateNoteFile({ noteId: f.noteId })).path).toBe(f.path);
+  const moved = join(f.root, 'notes', `改名后的笔记--${f.noteId}.md`);
+  await rename(f.path, moved);
+  expect(value(await f.library.locateNoteFile({ noteId: f.noteId })).path).toBe(moved);
+  await rm(moved);
+  expect(await f.library.locateNoteFile({ noteId: f.noteId })).toMatchObject({ ok: false, error: { code: 'NOTE_FILE_MISSING' } });
+});
+test('retrying a prepared save preserves an external change made while the staged content is read', async () => {
+  let rejectWrite = false, changeDuringRetry = false, target = '';
+  const f = await fixture({
+    ...disk,
+    async read(path) {
+      const bytes = await disk.read(path);
+      if (changeDuringRetry && path.includes('.staging')) {
+        changeDuringRetry = false;
+        await writeFile(target, '# External during retry');
+      }
+      return bytes;
+    },
+    async writeAtomic(path, bytes) {
+      if (rejectWrite && path === target) throw Error('locked');
+      await disk.writeAtomic(path, bytes);
+    },
+  });
+  target = f.path;
+  const local = await f.edit('# Local');
+  rejectWrite = true;
+  const prepared = value(await f.api.notes.save({ draftId: f.draftId, expectedEditSeq: local.editSeq }));
+  expect(prepared.state).toBe('pendingRecovery');
+  rejectWrite = false; changeDuringRetry = true;
+  const outcome = value(await f.api.notes.recover({ operationId: prepared.operationId, expectedAttempt: prepared.attemptNo, action: 'retry' }));
+  expect(outcome.state).toBe('unresolved');
+  expect(await readFile(target, 'utf8')).toBe('# External during retry');
+});
+test('reopening after an interrupted delete preserves a file replaced by another editor', async () => {
+  let target = '', unlinkTried = false;
+  const f = await fixture({
+    ...disk,
+    async remove(path) { if (path === target) { unlinkTried = true; throw Error('locked'); } await disk.remove!(path); },
+    async read(path) { if (path === target && unlinkTried) throw Error('locked'); return disk.read(path); },
+  });
+  target = f.path;
+  const note = value(await f.api.notes.read({ noteId: f.noteId }));
+  expect(await f.api.notes.remove({ noteId: f.noteId, expectedUpdatedAt: note.updatedAt })).toMatchObject({ ok: false, error: { code: 'NOTE_DELETE_PENDING' } });
+  f.library.close();
+  await writeFile(target, '# External replacement');
+  const reopened = await openLibrary({ selectedRoot: f.root });
+  clean.push(async () => reopened.close());
+  expect(await readFile(target, 'utf8')).toBe('# External replacement');
+  expect(value(await reopened.connect('new').notes.read({ noteId: f.noteId })).bodyMarkdown).toBe('# External replacement');
+});
+test('a save started while deletion reads the note keeps its operation and file', async () => {
+  let target = '', delayRead = false, delayWrite = false;
+  let reportRead!: () => void, resumeRead!: () => void, reportWrite!: () => void, resumeWrite!: () => void;
+  const enteredRead = new Promise<void>(resolve => { reportRead = resolve; });
+  const allowRead = new Promise<void>(resolve => { resumeRead = resolve; });
+  const enteredWrite = new Promise<void>(resolve => { reportWrite = resolve; });
+  const allowWrite = new Promise<void>(resolve => { resumeWrite = resolve; });
+  const f = await fixture({
+    ...disk,
+    async read(path) {
+      const bytes = await disk.read(path);
+      if (delayRead && path === target) {
+        delayRead = false; reportRead(); await allowRead;
+      }
+      return bytes;
+    },
+    async writeAtomic(path, bytes) {
+      if (delayWrite && path.includes('.staging')) { reportWrite(); await allowWrite; }
+      await disk.writeAtomic(path, bytes);
+    },
+  });
+  target = f.path;
+  const note = value(await f.api.notes.read({ noteId: f.noteId }));
+  const local = await f.edit('# Saving now');
+  delayRead = true; delayWrite = true;
+  const deletion = f.api.notes.remove({ noteId: f.noteId, expectedUpdatedAt: note.updatedAt });
+  await enteredRead;
+  const saving = f.api.notes.save({ draftId: f.draftId, expectedEditSeq: local.editSeq });
+  try {
+    await enteredWrite;
+    resumeRead();
+    expect(await deletion).toMatchObject({ ok: false, error: { code: 'NOTE_SAVE_PENDING' } });
+  } finally { resumeRead(); resumeWrite(); await saving; }
+  expect(value(await saving).state).toBe('saved');
+  expect(await readFile(target, 'utf8')).toBe('# Saving now');
+});
+test('the deletion confirmation cannot delete revised content with the same file timestamp', async () => {
+  const f = await fixture();
+  const modified = new Date('2026-01-01T00:00:00Z');
+  await writeFile(f.path, '# Visible at confirmation');
+  await utimes(f.path, modified, modified);
+  value(await f.library.reconcileNotes([f.noteId]));
+  const confirmed = value(await f.api.notes.read({ noteId: f.noteId }));
+  await writeFile(f.path, '# Replaced after confirmation');
+  await utimes(f.path, modified, modified);
+  value(await f.library.reconcileNotes([f.noteId]));
+  expect(value(await f.api.notes.read({ noteId: f.noteId })).updatedAt).toBe(confirmed.updatedAt);
+  expect(await f.api.notes.remove({ noteId: f.noteId, expectedUpdatedAt: confirmed.updatedAt, expectedFileRevision: confirmed.fileRevision }))
+    .toMatchObject({ ok: false, error: { code: 'NOTE_CHANGED' } });
+  expect(await readFile(f.path, 'utf8')).toBe('# Replaced after confirmation');
+});
+test('removing material immediately after an external edit preserves the newly referenced image', async () => {
+  const f = await fixture();
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer();
+  const material = value(await f.library.importCaptured({ importId: crypto.randomUUID(), bytes }));
+  const { basketRevision } = value(await f.api.basket.list({ usage: 'all' }));
+  const original = material.asset.assetId;
+  await writeFile(f.path, `# External\n\n![Image](../assets/${original}.png)`);
+  expect(await f.api.materials.remove({ materialIds: [material.materialId], expectedBasketRevision: basketRevision }))
+    .toMatchObject({ ok: false, error: { code: 'MATERIAL_IN_USE' } });
+  expect((await f.library.readAsset({ assetId: original })).ok).toBe(true);
+  expect(value(await f.api.materials.get({ materialId: material.materialId })).used).toBe(true);
+});
+test('reloading a clean file preserves the recovery copy from an earlier explicit conflict decision', async () => {
+  const f = await fixture();
+  const local = await f.edit('# Recover this local edit');
+  await writeFile(f.path, '# External one');
+  const first = value(await f.api.notes.getExternalState({ draftId: f.draftId }));
+  const adopted = value(await f.api.notes.resolveExternalChange({ draftId: f.draftId, expectedEditSeq: local.editSeq,
+    action: 'adopt', diskRevision: first.diskRevision, resolutionId: crypto.randomUUID() }));
+  await writeFile(f.path, '# External two');
+  const next = value(await f.api.notes.getExternalState({ draftId: f.draftId }));
+  const reloaded = value(await f.api.notes.resolveExternalChange({ draftId: f.draftId, expectedEditSeq: adopted.draft.editSeq,
+    action: 'reload', diskRevision: next.diskRevision, resolutionId: crypto.randomUUID() }));
+  expect(reloaded.draft.bodyMarkdown).toBe('# External two');
+  expect(value(await f.api.notes.getExternalRecovery({ draftId: f.draftId }))?.bodyMarkdown).toBe('# Recover this local edit');
+});
 test('saving local edits refuses to overwrite changes made externally since the note was loaded', async () => {
   const f = await fixture();
   await writeFile(f.path, '# Agent'); const local = await f.edit('# Local');

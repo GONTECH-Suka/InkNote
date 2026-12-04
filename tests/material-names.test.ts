@@ -75,7 +75,7 @@ test('upgrading a version-eight library keeps material annotations, note referen
     value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: `# 旧笔记\n\n![图片](../assets/${image.asset.assetId}.png)`, attachmentAssetIds: [] } }));
     const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 })), before = value(await api.materials.get({ materialId: image.materialId }));
     const note = value(await api.notes.read({ noteId: saved.noteId! })); library.close();
-    const old = new Database(join(root, 'library.sqlite')); old.exec('DROP TABLE external_edits; DROP TABLE note_files; DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; ALTER TABLE materials DROP COLUMN name; PRAGMA user_version=8;'); old.close();
+    const old = new Database(join(root, 'library.sqlite')); old.exec('DROP TABLE pending_captures; ALTER TABLE note_deletions DROP COLUMN expected_hash; DROP TABLE external_edits; DROP TABLE note_files; DROP TABLE material_collection_memberships; DROP TABLE material_collections; DROP INDEX materials_created_order; ALTER TABLE materials DROP COLUMN name; PRAGMA user_version=8;'); old.close();
     library = await openLibrary({ selectedRoot: root, expectedExisting: true }); const next = library.connect('new');
     expect(value(await next.materials.get({ materialId: before.id }))).toEqual(before);
     expect(value(await next.notes.read({ noteId: note.id }))).toEqual(note);

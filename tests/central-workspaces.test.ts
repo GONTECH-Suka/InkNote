@@ -94,6 +94,22 @@ test('opening a moved directory keeps note and collection identity, while the ol
   expect(value(await other.connect('read').collections.list({}))).toEqual([]);
 });
 
+test('import into an empty path registered to a moved workspace leaves the target empty', async () => {
+  const { a, b, folder, dataRoot } = await fixture();
+  const source = await open(a, dataRoot);
+  const original = await open(b, dataRoot);
+  const noteId = await save(original, '# Retain the moved workspace');
+  await save(source, '# Backup contents');
+  const backup = join(folder, 'workspace.inknote');
+  value(await source.backup({ destination: backup }));
+  original.close();
+  const moved = join(folder, 'moved');
+  await rename(b, moved); await mkdir(b);
+  await expect(importWorkspaceBackup({ source: backup, targetRoot: b, dataRoot })).rejects.toThrow('WORKSPACE_TARGET_REGISTERED');
+  expect(await readdir(b)).toEqual([]);
+  expect(value(await (await open(moved, dataRoot)).connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# Retain the moved workspace');
+});
+
 test('upgrading an old workspace preserves notes and classifications, backs up first and removes its old database and caches', async () => {
   const { a, dataRoot } = await fixture();
   const legacy = await openLibrary({ selectedRoot: a }); cleanups.push(async () => legacy.close());

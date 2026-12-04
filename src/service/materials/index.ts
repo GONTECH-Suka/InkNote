@@ -28,6 +28,7 @@ export function createMaterials(db: Database.Database) {
       if (collectionId && !db.prepare('SELECT id FROM material_collections WHERE id=?').get(collectionId)) return fail('MATERIAL_COLLECTION_NOT_FOUND');
       const size = Math.max(1, Math.min(200, limit)), pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
       const rows = db.prepare(`SELECT id FROM materials m WHERE deleted_at IS NULL AND name LIKE @pattern ESCAPE '\\'
+        AND NOT EXISTS(SELECT 1 FROM pending_captures p WHERE p.material_id=m.id)
         AND (@material IS NULL OR id=@material)
         AND (@collection IS NULL OR EXISTS(SELECT 1 FROM material_collection_memberships r WHERE r.material_id=m.id AND r.collection_id=@collection))
         AND (@uncollected=0 OR NOT EXISTS(SELECT 1 FROM material_collection_memberships r WHERE r.material_id=m.id))
@@ -153,6 +154,7 @@ export function createMaterials(db: Database.Database) {
     }) => {
       const size = Math.max(1, Math.min(200, limit));
       const rows = db.prepare(`SELECT id FROM materials m WHERE deleted_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM pending_captures p WHERE p.material_id=m.id)
         AND (@catalog=1 OR (status=@status AND in_basket=@inBasket))
         AND (@usage='all' OR EXISTS(SELECT 1 FROM note_assets n JOIN assets a ON a.id=n.asset_id WHERE a.material_id=m.id OR a.id=m.original_asset_id)=@used)
         AND (@order IS NULL OR basket_order > @order OR (basket_order = @order AND id > @id))
@@ -181,6 +183,7 @@ export function createMaterials(db: Database.Database) {
         const material = get({ materialId: id });
         if (input.action === 'include' && !material.inBasket)
           db.prepare('UPDATE materials SET in_basket=1,basket_order=? WHERE id=?').run(++tail, id);
+        if (input.action === 'include') db.prepare('DELETE FROM pending_captures WHERE material_id=?').run(id);
         if (input.action === 'remove') db.prepare('UPDATE materials SET in_basket=0 WHERE id=?').run(id);
       }
       db.prepare("UPDATE library_meta SET value=value+1 WHERE key='basket_revision'").run();

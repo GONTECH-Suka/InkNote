@@ -38,16 +38,15 @@ export class LibraryFiles {
     return target;
   }
 
-  async read(ref: string, scope?: 'assets'): Promise<Buffer | null> {
-    const path = await this.path(ref, scope);
-    try { return await this.fs.read(path); }
+  async read(ref: string, scope?: 'assets' | 'notes'): Promise<Buffer | null> {
+    try { return await this.fs.read(await this.path(ref, scope)); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
   }
 
-  async write(ref: string, bytes: Buffer, scope?: 'assets'): Promise<void> {
+  async write(ref: string, bytes: Buffer, scope?: 'assets' | 'notes'): Promise<void> {
     await this.fs.writeAtomic(await this.path(ref, scope), bytes);
   }
 

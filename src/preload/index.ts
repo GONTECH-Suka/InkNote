@@ -78,6 +78,7 @@ const bridge: InkNoteBridge = {
   },
   runtime: {
     chooseNoteFile: () => ipcRenderer.invoke('inknote:runtime:chooseNoteFile'),
+    showNoteMenu: input => ipcRenderer.invoke('inknote:runtime:showNoteMenu', epoch, input),
     backupLibrary: () => ipcRenderer.invoke('inknote:runtime:backupLibrary'),
     async importLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:importLibrary'); if (response.ok) epoch = response.value.libraryEpoch; return response; },
     async getState() { const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState'); epoch = state.libraryEpoch; return state; },

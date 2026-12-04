@@ -50,7 +50,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const [settings, setSettings] = useState(false), [stale, setStale] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'general' | 'model'>('general');
   const [closeRequest, setCloseRequest] = useState<{ ids: string[]; quit: boolean } | null>(null);
-  const [deletion, setDeletion] = useState<{ noteId: string; updatedAt: number } | null>(null);
+  const [deletion, setDeletion] = useState<{ noteId: string; updatedAt: number; fileRevision?: string | null } | null>(null);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [materialView, setMaterialView] = useState(emptyMaterialView);
   const [showBasket, setShowBasket] = useState(false), basket = useRef<BasketHandle>(null);
@@ -258,8 +258,8 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
         if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再删除笔记。');
       }
       const cached = notes.find(note => note.id === noteId);
-      if (cached?.availability === 'missing') setDeletion({ noteId, updatedAt: cached.updatedAt });
-      else { const note = value(await api.notes.read({ noteId })); setDeletion({ noteId: note.id, updatedAt: note.updatedAt }); }
+      if (cached?.availability === 'missing') setDeletion({ noteId, updatedAt: cached.updatedAt, fileRevision: null });
+      else { const note = value(await api.notes.read({ noteId })); setDeletion({ noteId: note.id, updatedAt: note.updatedAt, fileRevision: note.fileRevision }); }
     } catch (cause) { if (file) schedule(file.record.id); throw cause; }
   }
   async function changeMode(next: SaveMode) {
@@ -437,6 +437,11 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     </header><div className="app-shell"><Sidebar notes={notes} activeNoteId={current?.record.targetNoteId} unsavedNoteIds={files.filter(file => changed(file) && file.record.targetNoteId).map(file => file.record.targetNoteId!)}
     externalNoteIds={files.filter(file => file.external && file.record.targetNoteId).map(file => file.record.targetNoteId!)} catalog={catalog} query={query} onQuery={setQuery} mode={mode} busy={busy || disconnected} captureDisabled={busy || disconnected || !window.inknoteCapture} basketOpen={showBasket} basketTargetRef={setBasketSidebar}
     onMore={notesCursor ? () => void loadMoreNotes() : undefined} loadingMore={loadingMore}
+    onNoteMenu={api.runtime.showNoteMenu ? async noteId => {
+      setError('');
+      try { return value(await api.runtime.showNoteMenu!({ noteId })); }
+      catch (cause) { setError(errorMessage(cause, '暂时无法打开笔记菜单。')); return 'dismissed'; }
+    } : undefined}
     onNew={() => navigate(() => newNote())} onCapture={() => navigate(async () => { await basket.current?.flush(); value(await window.inknoteCapture!.begin(showBasket ? materialCaptureContext(materialView) : {})); })}
     onNotes={() => navigate(async () => { await basket.current?.flush(); setShowBasket(false); })} onBasket={() => navigate(async () => { if (showBasket) await basket.current?.flush(); setShowBasket(!showBasket); })} onOpen={id => navigate(() => openNote(id))} onDelete={id => navigate(() => requestDeletion(id))}
     onSettings={() => { setError(''); setSettingsSection('general'); setSettings(true); }} /><main className="workspace">
@@ -526,7 +531,8 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     {deletion && <ConfirmDialog title="永久删除这篇笔记？" confirmLabel="确认删除" busy={busy} error={error} onCancel={() => {
       setDeletion(null); for (const file of openFiles.all()) if (file.record.targetNoteId === deletion.noteId) schedule(file.record.id);
     }} onConfirm={() => void run(async () => {
-      value(await api.notes.remove({ noteId: deletion.noteId, expectedUpdatedAt: deletion.updatedAt }));
+      value(await api.notes.remove({ noteId: deletion.noteId, expectedUpdatedAt: deletion.updatedAt,
+        ...(deletion.fileRevision !== undefined ? { expectedFileRevision: deletion.fileRevision } : {}) }));
       const deleted = openFiles.all().filter(file => file.record.targetNoteId === deletion.noteId); for (const file of deleted) cancelTimer(file.record.id);
       const activeDeleted = deleted.some(file => file.record.id === openFiles.active());
       replace(openFiles.all().filter(file => file.record.targetNoteId !== deletion.noteId)); if (activeDeleted) activate(openFiles.all().at(-1)?.record.id ?? null); setDeletion(null); await refresh();

@@ -7,7 +7,7 @@ export interface ExternalNoteState {
 }
 export interface ResolveExternalInput {
   draftId: string; expectedEditSeq: number; diskRevision: string; resolutionId: string;
-  action: 'adopt' | 'copy' | 'merge'; bodyMarkdown?: string;
+  action: 'adopt' | 'copy' | 'merge' | 'reload'; bodyMarkdown?: string;
   attachmentAssetIds?: string[];
 }
 export interface ExternalResolution { draft: DraftSnapshot; saveAsNew?: boolean }

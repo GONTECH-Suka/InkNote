@@ -6,18 +6,25 @@ import { NoteCollectionControls } from './NoteCollectionControls';
 import type { NoteCatalogController } from './useNoteCatalog';
 import { NoteDateFilter } from './NoteDateFilter';
 import { CollectionMembershipDialog } from './CollectionMembershipDialog';
+import type { NoteMenuAction } from '../../shared/bridge';
 
 export function Sidebar({ notes, activeNoteId, unsavedNoteIds, externalNoteIds = [], query, onQuery, mode, busy, captureDisabled, basketOpen,
-  onNew, onCapture, onNotes, onBasket, onOpen, onDelete, onSettings, onMore, loadingMore,catalog,basketTargetRef }: {
+  onNew, onCapture, onNotes, onBasket, onOpen, onDelete, onSettings, onNoteMenu, onMore, loadingMore,catalog,basketTargetRef }: {
   basketTargetRef?(node: HTMLDivElement | null): void;
   catalog?:NoteCatalogController;
   notes: NoteSummary[]; activeNoteId?: string | null; unsavedNoteIds: string[]; externalNoteIds?: string[]; query: string; onQuery(query: string): void;
   mode: SaveMode; busy: boolean; captureDisabled: boolean; basketOpen: boolean;
   onNew(): void; onCapture(): void; onNotes(): void; onBasket(): void; onOpen(id: string): void; onDelete(id: string): void; onSettings(): void;
   onMore?: () => void; loadingMore?: boolean;
+  onNoteMenu?(id: string): Promise<NoteMenuAction>;
 }) {
   const [collapsed, setCollapsed] = useState(false), [panel, setPanel] = useState<'notes' | 'search'>('notes'); const search = useRef<HTMLInputElement>(null), focusSearch = useRef(false);
   const [organizing,setOrganizing]=useState(false),[selection,setSelection]=useState<string[]>([]),[membership,setMembership]=useState<NoteSummary[]|null>(null);
+  async function openNoteMenu(note: NoteSummary) {
+    if (busy) return;
+    if (onNoteMenu && await onNoteMenu(note.id) !== 'collections') return;
+    if (catalog) setMembership([note]);
+  }
   const filtered=Boolean(query||catalog?.dateLabel),scoped=Boolean(catalog&&catalog.scope!=='all');
   const collectionQuery=panel==='search'?query.trim().toLocaleLowerCase():'';
   const matchingCollections=collectionQuery?catalog?.collections.filter(group=>group.name.toLocaleLowerCase().includes(collectionQuery))??[]:[];
@@ -48,7 +55,7 @@ export function Sidebar({ notes, activeNoteId, unsavedNoteIds, externalNoteIds =
       {matchingCollections.length>0&&<section className="note-collection-results" aria-label="匹配的笔记集"><h3>笔记集<span>{matchingCollections.length}</span></h3><ul key={collectionQuery}>{matchingCollections.map(group=><li key={group.id}><button aria-label={`查看笔记集：${group.name}`} title={group.name} disabled={busy} onClick={()=>{catalog!.setScope(group.id);onQuery('');search.current?.focus();}}><Icon name="folder"/><span>{group.name}</span><small aria-label={`${group.noteCount} 篇笔记`}>{group.noteCount} 篇</small></button></li>)}</ul></section>}
       {matchingCollections.length>0&&notes.length>0&&<h3 className="note-search-results-heading">笔记</h3>}
       {!notes.length && !matchingCollections.length && <div className="sidebar-empty"><Icon name={filtered ? 'search' : 'notes'} /><p>{filtered ? '没有找到匹配的笔记' : scoped?'当前范围暂无笔记':'还没有已保存的笔记'}</p><span>{filtered ? '试试其他关键词或日期范围。' : scoped?'切换查看范围，或新建笔记。':'新建笔记，或截图后写入笔记。'}</span></div>}
-      {notes.map(note => <div className={`sidebar-note-row${organizing?' is-organizing':''}`} key={note.id} onContextMenu={catalog?event=>{event.preventDefault();if(!busy)setMembership([note]);}:undefined}>
+      {notes.map(note => <div className={`sidebar-note-row${organizing?' is-organizing':''}`} key={note.id} onContextMenu={onNoteMenu || catalog ? event => { event.preventDefault(); void openNoteMenu(note); } : undefined}>
         {organizing&&<label className="note-select-hit"><input aria-label={`选择笔记：${note.title}`} type="checkbox" disabled={busy||!selection.includes(note.id)&&selection.length>=200} checked={selection.includes(note.id)} onChange={event=>setSelection(old=>event.target.checked?[...old,note.id]:old.filter(id=>id!==note.id))}/></label>}
         <button className={`list-item sidebar-note ${activeNoteId === note.id && !basketOpen ? 'selected' : ''}`} disabled={busy} onClick={() => onOpen(note.id)} title={note.title}>
         <span className="sidebar-note-icon"><Icon name="notes" /></span><span className="sidebar-note-copy"><strong>{note.title}</strong><small>{new Date(note.updatedAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}{note.availability === 'missing' && <span className="missing-note-label"> · 文件缺失</span>}</small></span>

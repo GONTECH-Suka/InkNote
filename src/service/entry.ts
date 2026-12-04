@@ -39,7 +39,7 @@ parent.on('message', event => {
   }
   const task = (async () => {
     const message = event.data as { requestId: string; epoch: string; owner: string;
-      command: Command | 'discardCaptured' | 'backupWorkspace' | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage'; payload: unknown };
+      command: Command | 'discardCaptured' | 'backupWorkspace' | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage' | 'locateNoteFile'; payload: unknown };
     if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
     if (message.command === 'discardCaptured') {
       const parsed = commandSchemas['materials.get'].safeParse(message.payload);
@@ -50,10 +50,17 @@ parent.on('message', event => {
       if (message.epoch !== epoch || typeof (message.payload as {destination?: unknown})?.destination !== 'string') return;
       parent.postMessage({ requestId: message.requestId, epoch, result: await library.backup(message.payload as {destination: string}) }); return;
     }
+    if (message.command === 'locateNoteFile') {
+      const parsed = commandSchemas['notes.read'].safeParse(message.payload);
+      const result = message.epoch === epoch && parsed.success ? await library.locateNoteFile(parsed.data) :
+        { ok: false, error: { code: 'INVALID_COMMAND', messageKey: 'INVALID_COMMAND', actions: [] } };
+      parent.postMessage({ requestId: message.requestId, epoch, result });
+      return;
+    }
     if (message.epoch === epoch && message.command === 'readPreviewImage') { parent.postMessage({ requestId: message.requestId, epoch, result: await library.readPreviewImage(message.owner, message.payload as { previewId: string; imageId: string }) }); return; }
     if (message.command === 'readPreviewImage') return;
     if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {
-      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard' };
+      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard'; pendingCapture?: boolean };
       const response = message.command === 'importCaptured' ? await library.importCaptured({
         ...capture, bytes: Buffer.from(capture.bytes),
       }) : message.command === 'completeImageOutput' ? await library.connect(message.owner).images.completeOutput(

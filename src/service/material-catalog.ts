@@ -17,7 +17,7 @@ export function createMaterialCatalog(db: Database.Database) {
   return {
     list(_input: Record<string, never>): MaterialCollection[] {
       return db.prepare(`SELECT id,name,(SELECT count(*) FROM material_collection_memberships r JOIN materials m ON m.id=r.material_id
-        WHERE r.collection_id=c.id AND m.deleted_at IS NULL) AS materialCount FROM material_collections c ORDER BY name COLLATE NOCASE,id`).all() as MaterialCollection[];
+        WHERE r.collection_id=c.id AND m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM pending_captures p WHERE p.material_id=m.id)) AS materialCount FROM material_collections c ORDER BY name COLLATE NOCASE,id`).all() as MaterialCollection[];
     },
     create({ name: input }: { name: string }): MaterialCollection {
       const name = nameFor(input), id = randomUUID(); db.prepare('INSERT INTO material_collections(id,name) VALUES (?,?)').run(id, name);

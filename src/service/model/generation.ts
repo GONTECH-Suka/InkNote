@@ -6,6 +6,7 @@ import type { DraftSnapshot } from '../../shared/contracts';
 import type { GenerationCandidate, GenerationJob, GenerationPrepare, GenerationPreview, GenerationState } from '../../shared/generation';
 import type { LibraryFiles } from '../storage/files';
 import { hash } from '../storage/files';
+import { BusinessError } from '../errors';
 import type { createImages } from '../images';
 import { createModelTransport, modelPayload, type ApprovedModelRequest } from './transport';
 import { purposePrompt } from './prompts';
@@ -106,12 +107,15 @@ export function createGeneration(options: { db: Database.Database; files: Librar
     try {
       const approved = await request(preview); if (closed || controller.signal.aborted) return;
       const config = await runtime!.getRequestConfig(preview.view.configRevision); if (closed || controller.signal.aborted) return;
+      await options.assertFileCurrent?.(preview.view.draftId);
+      if (closed || controller.signal.aborted) return;
+      if (options.externalRevision?.(preview.view.draftId) !== preview.externalRevision) throw new ModelError('GENERATION_CONTEXT_CHANGED');
       if (!current(row(jobId))) { state(jobId, 'superseded'); return; } state(jobId, 'running');
       const response = await transport.generate(config, approved, controller.signal);
       if (closed || controller.signal.aborted || !current(row(jobId)) || row(jobId).state !== 'running') return;
       pending.set(jobId, candidate(row(jobId), preview, response));
       if (slot === jobId) slot = null; await persist(jobId);
-    } catch (cause) { if (!closed && !controller.signal.aborted) state(jobId, current(row(jobId)) ? 'failed' : 'superseded', cause instanceof ModelError ? cause.message : 'MODEL_REQUEST_FAILED'); }
+    } catch (cause) { if (!closed && !controller.signal.aborted) state(jobId, current(row(jobId)) ? 'failed' : 'superseded', cause instanceof ModelError || cause instanceof BusinessError ? cause.message : 'MODEL_REQUEST_FAILED'); }
     finally { if (slot === jobId) slot = null; controllers.delete(jobId); if (!pending.has(jobId)) await cleanupPreview(preview.view.previewId); }
   }
   async function runTest(jobId: string, configRevision: string, kind: 'text' | 'vision', controller: AbortController) {

@@ -51,9 +51,9 @@ export const commandSchemas = {
   'notes.getExternalRecovery': draftId,
   'notes.rememberExternalMerge': z.object({ draftId: id, expectedEditSeq: seq, diskRevision: z.string().max(100), bodyMarkdown: z.string().max(2_000_000) }).strict(),
   'notes.resolveExternalChange': z.object({ draftId: id, expectedEditSeq: seq, diskRevision: z.string().max(100), resolutionId: id,
-    action: z.enum(['adopt','copy','merge']), bodyMarkdown: z.string().max(2_000_000).optional(), attachmentAssetIds: z.array(id).max(100).optional() }).strict(),
+    action: z.enum(['adopt','copy','merge','reload']), bodyMarkdown: z.string().max(2_000_000).optional(), attachmentAssetIds: z.array(id).max(100).optional() }).strict(),
   'notes.read': z.object({ noteId: id }).strict(),
-  'notes.remove': z.object({ noteId: id, expectedUpdatedAt: seq }).strict(),
+  'notes.remove': z.object({ noteId: id, expectedUpdatedAt: seq, expectedFileRevision: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional() }).strict(),
   'notes.search': z.object({ query: z.string().max(200), limit: z.number().int().min(1).max(200).optional(), cursor,
     collectionId:id.optional(),uncollected:z.boolean().optional(),modifiedFrom:seq.optional(),modifiedBefore:seq.optional() }).strict()
     .refine(v=>!(v.collectionId&&v.uncollected)&&!(v.modifiedFrom!==undefined&&v.modifiedBefore!==undefined&&v.modifiedFrom>=v.modifiedBefore)),

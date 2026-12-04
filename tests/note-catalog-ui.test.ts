@@ -12,6 +12,26 @@ async function select(host:HTMLElement,label:string,value:string){await act(asyn
   const field=host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;field.value=value;field.dispatchEvent(new Event('change',{bubbles:true}));
 });}
 
+test('right-click targets the selected sidebar row and can still open its note collections', async () => {
+  const page = await workbenchPage();
+  const notes = await page.api.notes.search({ query: 'Second' });
+  if (!notes.ok) throw Error(notes.error.code);
+  const secondId = notes.value.items[0].id;
+  const requested: string[] = [];
+  window.inknote.runtime.showNoteMenu = async ({ noteId }) => {
+    requested.push(noteId);
+    return { ok: true, value: 'collections' };
+  };
+  try {
+    await page.open('First');
+    const second = page.host.querySelector<HTMLButtonElement>('button.sidebar-note[title="Second"]')!;
+    await act(async () => second.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })));
+    expect(requested).toEqual([secondId]);
+    expect(page.host.querySelector('[role="alertdialog"]')?.textContent).toContain('Second');
+    expect(page.editor().state.doc.toString()).toBe('# First');
+  } finally { await page.close(); }
+});
+
 test('search finds collection names and opening a matching collection lists its notes without using the collection name as a content query',async()=>{
   const p=await workbenchPage();try{
     const group=await p.api.collections.create({name:'数学课程'});if(!group.ok)throw Error('group');

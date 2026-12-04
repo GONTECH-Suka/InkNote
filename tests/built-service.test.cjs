@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { mkdir, mkdtemp, readdir, readFile, rename, writeFile, rm } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, realpath, rename, writeFile, rm } = require('node:fs/promises');
 const Database = require('better-sqlite3');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -53,6 +53,7 @@ test('the packaged worker detects external edits and commits an explicitly revie
     await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# Original', attachmentAssetIds: [] } });
     const saved = await service.call('notes.save', { draftId: draft.id, expectedEditSeq: 1 });
     const path = join(folder, 'notes', (await readdir(join(folder, 'notes')))[0]);
+    assert.equal((await service.call('locateNoteFile', { noteId: saved.noteId })).path, await realpath(path));
     await writeFile(path, '# Agent');
     await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 3, content: { bodyMarkdown: '# Local', attachmentAssetIds: [] } });
     await assert.rejects(() => service.call('notes.save', { draftId: draft.id, expectedEditSeq: 3 }), /EXTERNAL_CHANGE/);
