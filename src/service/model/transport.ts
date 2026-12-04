@@ -5,7 +5,11 @@ import { ModelError, type RequestModelConfiguration } from '../../shared/model';
 
 export interface ApprovedModelRequest { markdown: string; template: string; rules: string; taskText: string; images: { imageId: string; dataURL: string; width: number; height: number }[] }
 export function modelPayload(model: string, request: ApprovedModelRequest): ChatCompletionCreateParamsNonStreaming {
-  const content: ChatCompletionContentPart[] = [{ type: 'text', text: `任务要求：${request.taskText || '按模板整理'}\n\n输出 Markdown 模板：\n${request.template}\n\n待整理 Markdown：\n${request.markdown}` }];
+  const content: ChatCompletionContentPart[] = [
+    { type: 'text', text: `任务要求：${request.taskText || '按模板整理'}` },
+    { type: 'text', text: `输出 Markdown 模板：\n${request.template}` },
+    { type: 'text', text: `待整理 Markdown：\n${request.markdown}` },
+  ];
   for (const image of request.images) content.push({ type: 'text', text: `图片 ${image.imageId}，实际尺寸 ${image.width}×${image.height}。` }, { type: 'image_url', image_url: { url: image.dataURL } });
   return { model, stream: false, messages: [{ role: 'system', content: request.rules }, { role: 'user', content }] };
 }

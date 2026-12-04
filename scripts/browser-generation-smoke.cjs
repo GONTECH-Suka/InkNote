@@ -12,6 +12,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
   await mkdir('.cache', { recursive: true });
   const root = await mkdtemp(join(tmpdir(), 'inknote-browser-model-')), epoch = randomUUID(), token = 'inknote-local-test-secret';
   const requests = [], pending = new Map(); let browser, server, page, configuration, tokenReads = 0, releaseGeneration, releaseTest, testStarted;
+  let lookups = 0;
   const waitForTestRequest=()=>releaseTest?Promise.resolve():new Promise(resolve=>{testStarted=resolve});
   const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve('out/main/service.js'), root, epoch, '0'], { windowsHide: true, serialization: 'advanced', stdio: ['ignore','ignore','pipe','ipc'] });
   let readyResolve, readyReject; const ready = new Promise((resolve,reject) => { readyResolve = resolve; readyReject = reject; });
@@ -41,6 +42,13 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     server = createServer(async (req,res) => {
       try {
         if (req.url === '/favicon.ico') { res.statusCode = 204; res.end(); return; }
+        if (req.url === '/provider/v1/models') {
+          assert.equal(req.headers.authorization, `Bearer ${token}`);
+          lookups++;
+          res.setHeader('Content-Type','application/json');
+          res.end(JSON.stringify({data:[{id:'another-model',name:'Another Model'},{id:'vision-test',name:'Vision Fixture'}]}));
+          return;
+        }
         if (req.url === '/provider/v1/chat/completions') {
           let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); requests.push(body); assert.equal(req.headers.authorization, `Bearer ${token}`);
           const generation = JSON.stringify(body.messages).includes('待整理 Markdown');
@@ -66,6 +74,10 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     browser=await chromium.launch({executablePath:process.env.INKNOTE_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});page=await browser.newPage({viewport:{width:1280,height:860}});const errors=[];page.on('pageerror',error=>errors.push(error.message));
     await page.exposeFunction('modelCall',async(command,payload)=>{
       if(command==='configuration.get')return result(publicConfig());
+      if(command==='configuration.list') {
+        const reply = await fetch(payload.baseURL + '/models', { headers: { Authorization: `Bearer ${payload.credential.token ?? token}` } });
+        return reply.ok ? result((await reply.json()).data) : { ok:false, error:{code:'MODEL_LIST_UNSUPPORTED'} };
+      }
       if(command==='configuration.set'){assert.equal(payload.expectedRevision,configuration.revision);configuration={...configuration,revision:randomUUID(),baseURL:payload.baseURL,model:payload.model,tokenConfigured:payload.tokenUpdate.mode!=='clear',textTest:{state:'untested'},visionTest:{state:'untested'}};return result(publicConfig());}
       if(command==='asset.url')return result({url:`${origin}/fixture-image/${payload}`});
       if(command==='preview.url')return result({url:`${origin}/fixture-preview/${payload.previewId}/${payload.imageId}`});
@@ -73,7 +85,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     });
     await page.addInitScript(()=>{
       const call=(name,payload)=>window.modelCall(name,payload),noop=()=>()=>{};
-      window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},model:{getConfiguration:()=>call('configuration.get'),configure:p=>call('configuration.set',p),test:p=>call('generation.test',p),getTest:p=>call('generation.get',p),cancelTest:p=>call('generation.cancel',p)},runtime:{getState:async()=>({state:'ready',libraryEpoch:'fixture'}),onStateChanged:noop,onCloseRequested:noop,confirmClose:async()=>{},getAssetUrl:id=>call('asset.url',id),getGenerationImageUrl:p=>call('preview.url',p)}};
+      window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},model:{getConfiguration:()=>call('configuration.get'),configure:p=>call('configuration.set',p),listModels:p=>call('configuration.list',p),test:p=>call('generation.test',p),getTest:p=>call('generation.get',p),cancelTest:p=>call('generation.cancel',p)},runtime:{getState:async()=>({state:'ready',libraryEpoch:'fixture'}),onStateChanged:noop,onCloseRequested:noop,confirmClose:async()=>{},getAssetUrl:id=>call('asset.url',id),getGenerationImageUrl:p=>call('preview.url',p)}};
       const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','getOperation','recover','remove'],images:['inspect'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
       for(const [module,names]of Object.entries(modules))window.inknote[module]=Object.fromEntries(names.map(name=>[name,payload=>call(`${module}.${name}`,payload)]));
     });
@@ -91,6 +103,28 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.getByLabel('模型 Token',{exact:true}).fill(token);
     await page.getByRole('button',{name:'通用',exact:true}).click();await page.getByLabel('保存方式',{exact:true}).waitFor();
     await page.getByRole('button',{name:'模型服务',exact:true}).click();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),token);
+    const modelPicker = page.getByRole('combobox', { name: '模型名称', exact: true });
+    const addressField = page.getByLabel('模型服务基础地址', { exact: true });
+    const lookup = page.getByRole('button', { name: '获取模型', exact: true });
+    await modelPicker.fill('manual-before-query');
+    await lookup.click();
+    await page.getByRole('option', { name: /Vision Fixture/ }).waitFor();
+    assert.equal(await modelPicker.inputValue(), 'manual-before-query');
+    assert.equal(configuration.tokenConfigured, false);
+    assert.equal(requests.length, 0);
+    await page.screenshot({ path: '.cache/model-discovery.png' });
+    await modelPicker.fill('Fixture');
+    assert.equal(await page.getByRole('listbox', { name: '服务返回的模型' }).getByRole('option').count(), 1);
+    await modelPicker.press('ArrowDown'); await modelPicker.press('Enter');
+    assert.equal(await modelPicker.inputValue(), 'vision-test');
+    assert.equal(lookups, 1);
+    await addressField.fill(origin + '/no-model-list');
+    await modelPicker.click();
+    assert.equal(await page.getByRole('listbox', { name: '服务返回的模型' }).count(), 0);
+    await lookup.click();
+    await page.getByText('此服务未提供模型列表，可手动填写。',{exact:true}).waitFor();
+    assert.equal(await modelPicker.inputValue(), 'vision-test');
+    await addressField.fill(configuration.baseURL);
     await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
     await page.getByText('模型配置已保存，尚未发送资料。',{exact:true}).waitFor();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),'');assert.equal(requests.length,0);
     const savedFeedback=page.getByText('模型配置已保存，尚未发送资料。',{exact:true});
@@ -118,7 +152,10 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     assert.doesNotMatch(await page.locator('[aria-label="模型设置"]').innerText(),/需核对回答|未标为通过/);
     assert.equal(requests.length,2);
     const panel=await page.getByRole('dialog',{name:'设置',exact:true}).boundingBox();assert.ok(panel.width>=1000);
-    const form=await page.locator('.model-connection-card').boundingBox(),diagnostics=await page.locator('.model-diagnostics').boundingBox();assert.ok(diagnostics.x>=form.x+form.width);
+    const form=await page.locator('.model-connection-card').boundingBox(),diagnostics=await page.locator('.model-diagnostics').boundingBox();
+    assert.ok(diagnostics.y>=form.y+form.height && Math.abs(diagnostics.width-form.width)<1,'service tests should sit below the full-width form');
+    const address=await page.getByLabel('模型服务基础地址',{exact:true}).boundingBox(), modelName=await page.locator('.model-picker-row').boundingBox();
+    assert.ok(address.width>modelName.width*1.6,'the full URL needs its own row');
     await page.locator('.settings-scroll').evaluate(node=>{node.scrollTop=0});await page.screenshot({path:'.cache/model-settings.png'});
     await assertTextContrast(page,'.settings-field small,.model-test-card p,.model-test-card button,.model-test-state,.settings-feedback.is-success,.model-config-state');
     await page.setViewportSize({width:940,height:640});await page.waitForTimeout(100);
@@ -128,6 +165,11 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     const narrowForm=await page.locator('.model-connection-card').boundingBox(),narrowTests=await page.locator('.model-diagnostics').boundingBox();assert.ok(narrowTests.y>=narrowForm.y+narrowForm.height);
     await page.screenshot({path:'.cache/settings-model-narrow.png'});
     await page.getByRole('button',{name:'测试图片',exact:true}).scrollIntoViewIfNeeded();assert.ok(await page.getByRole('button',{name:'完成',exact:true}).isVisible());
+    await page.setViewportSize({width:640,height:640});
+    const narrowModel=await page.locator('.model-picker-row').boundingBox(), narrowToken=await page.getByLabel('模型 Token',{exact:true}).boundingBox();
+    assert.ok(narrowToken.y>=narrowModel.y+narrowModel.height && Math.abs(narrowToken.width-narrowModel.width)<1,'model and Token should stack at narrow widths');
+    assert.ok(await page.locator('.settings-scroll').evaluate(node=>node.scrollWidth<=node.clientWidth));
+    await page.locator('.settings-scroll').evaluate(node=>{node.scrollTop=0});await page.screenshot({path:'.cache/settings-model-640.png'});
     await page.getByRole('button',{name:'通用',exact:true}).click();await page.screenshot({path:'.cache/settings-general-narrow.png'});
     await page.setViewportSize({width:1280,height:860});await page.getByRole('button',{name:'完成',exact:true}).click();
     if(process.env.INKNOTE_TEXT_ASSISTANT==='1'){

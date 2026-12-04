@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { expect, test } from 'vitest';
 import { createEditorPreferences } from '../src/main/preferences';
 import type { CredentialProtection } from '../src/shared/model';
@@ -15,6 +17,44 @@ const protection: CredentialProtection = {
   async encrypt(text) { const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv); const bytes = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]); return Buffer.concat([iv, cipher.getAuthTag(), bytes]); },
   async decrypt(bytes) { const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12)); cipher.setAuthTag(bytes.subarray(12, 28)); return { result: Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8'), shouldReEncrypt: false }; },
 };
+test('model discovery reads the configured API path before saving and keeps credentials scoped to the exact base address', async () => {
+  const requests: Array<{ url: string | undefined; authorization: string | undefined }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ url: request.url, authorization: request.headers.authorization });
+    if (request.url === '/redirect/models') {
+      response.writeHead(302, { Location: '/elsewhere/models' }).end();
+      return;
+    }
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ data: [{ id: 'model/one', name: 'Model One' }, { id: 'model/one' }, { id: 7 }, { id: 'model/two' }] }));
+  });
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-model-list-'));
+  try {
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const baseURL = origin + '/gateway/v1';
+    const settings = createEditorPreferences(folder, { protection });
+    const original = value(await settings.model.getConfiguration());
+    expect(value(await settings.model.listModels({ baseURL: baseURL + '/', credential: { mode: 'provided', token: 'new-test-token' } }))).toEqual([
+      { id: 'model/one', name: 'Model One' }, { id: 'model/two' },
+    ]);
+    expect(value(await settings.model.getConfiguration())).toEqual(original);
+    const saved = value(await settings.model.configure({ baseURL, model: 'manual-model', tokenUpdate: { mode: 'replace', value: 'stored-test-token' } }));
+    const credential = { mode: 'saved', revision: saved.revision } as const;
+    expect((await settings.model.listModels({ baseURL, credential })).ok).toBe(true);
+    expect(await settings.model.listModels({ baseURL: origin + '/other/v1', credential })).toMatchObject({ ok: false, error: { code: 'MODEL_LIST_TOKEN_REQUIRED' } });
+    expect(await settings.model.listModels({ baseURL: origin + '/redirect', credential: { mode: 'provided', token: 'new-test-token' } })).toMatchObject({ ok: false, error: { code: 'MODEL_REDIRECT_BLOCKED' } });
+    expect(requests).toEqual([
+      { url: '/gateway/v1/models', authorization: 'Bearer new-test-token' },
+      { url: '/gateway/v1/models', authorization: 'Bearer stored-test-token' },
+      { url: '/redirect/models', authorization: 'Bearer new-test-token' },
+    ]);
+    expect(value(await settings.model.getConfiguration())).toEqual(saved);
+  } finally {
+    server.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
 test('model configuration persists encrypted credentials, shares the save-mode queue and invalidates old test results', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-model-config-'));
   try {

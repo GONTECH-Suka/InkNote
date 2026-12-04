@@ -45,10 +45,14 @@ test('comparison shows editable software changes on the left and read-only exter
     expect(panes[1].getAttribute('contenteditable')).toBe('false');
     expect(panes[0].textContent).toContain('Software changes');
     expect(panes[1].textContent).toContain('External changes');
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe('1 处差异');
     await page.wait(() => Boolean(page.button('采用外部这一段')));
     await act(async () => page.button('采用外部这一段').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
     expect(panes[0].textContent).toContain('External changes');
     expect(panes[1].textContent).toContain('External changes');
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe('内容一致');
+    expect(page.button('上一处').disabled).toBe(true);
+    expect(page.button('下一处').disabled).toBe(true);
     expect(await readFile(path, 'utf8')).toBe('# First\n\nExternal changes');
   } finally { await page.close(); }
 });

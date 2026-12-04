@@ -25,6 +25,7 @@ const bridge: InkNoteBridge = {
   },
   model: {
     getConfiguration: () => ipcRenderer.invoke('inknote:model:getConfiguration'), configure: input => ipcRenderer.invoke('inknote:model:configure', input),
+    listModels: input => ipcRenderer.invoke('inknote:model:listModels', input),
     test: input => invoke('generation.test', input), getTest: input => invoke('generation.get', input), cancelTest: input => invoke('generation.cancel', input),
   },
   generation: {

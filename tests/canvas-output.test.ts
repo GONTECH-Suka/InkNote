@@ -104,7 +104,8 @@ test('multimodal generation sends the marked image with numbered questions and r
     const request = JSON.parse(fixture.requests[0]), rules = request.messages[0].content as string;
     for (const mark of ['圈画','高亮','箭头','勾号','叉号','Q1','C1']) expect(rules).toContain(mark);
     const content = request.messages[1].content as { type: string; text?: string; image_url?: { url: string } }[];
-    expect(content[0].text).toContain('Q1 · 所选区域'); expect(content[0].text).toContain('红色划线处为什么这样设计？');
+    const markdown = content.find(item => item.type === 'text' && item.text?.startsWith('待整理 Markdown：'))?.text;
+    expect(markdown).toContain('Q1 · 所选区域'); expect(markdown).toContain('红色划线处为什么这样设计？');
     const sent = Buffer.from(content.find(item => item.type === 'image_url')!.image_url!.url.split(',')[1], 'base64');
     const pixel = await sharp(sent).extract({ left: 80, top: 30, width: 1, height: 1 }).removeAlpha().raw().toBuffer(); expect([...pixel]).toEqual([255,0,0]);
     const originalPixel = await sharp(original.bytes).extract({ left: 80, top: 30, width: 1, height: 1 }).removeAlpha().raw().toBuffer(); expect([...originalPixel]).toEqual([255,255,255]);

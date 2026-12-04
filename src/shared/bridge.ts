@@ -1,7 +1,7 @@
 import type { LibrarySession } from '../service/library';
 import type { AssetView, Result } from './contracts';
 import type { EditorPreferences } from './preferences';
-import type { ModelConfigurationInput, PublicModelConfiguration } from './model';
+import type { ListedModel, ModelConfigurationInput, ModelListInput, PublicModelConfiguration } from './model';
 import type { GenerationJob } from './generation';
 import type { DesktopBridge } from './desktop';
 
@@ -9,6 +9,7 @@ export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; li
 export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: {
   getConfiguration(): Promise<Result<PublicModelConfiguration>>;
   configure(input: ModelConfigurationInput): Promise<Result<PublicModelConfiguration>>;
+  listModels?(input: ModelListInput): Promise<Result<ListedModel[]>>;
   test(input: { kind: 'text' | 'vision'; configRevision: string }): Promise<Result<{ jobId: string }>>;
   getTest(input: { jobId: string }): Promise<Result<GenerationJob>>;
   cancelTest(input: { jobId: string }): Promise<Result<GenerationJob>>;

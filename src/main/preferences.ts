@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { saveModeSchema, type EditorPreferences } from '../shared/preferences';
 import type { Result } from '../shared/contracts';
-import { ModelError, modelConfigurationSchema, type CredentialProtection, type ModelConfigurationInput, type ModelRuntime, type ModelTestKind, type ModelTestResult, type PublicModelConfiguration } from '../shared/model';
+import { ModelError, modelConfigurationSchema, modelListInputSchema, normalizeModelBaseURL, type CredentialProtection, type ModelConfigurationInput, type ModelListInput, type ModelRuntime, type ModelTestKind, type ModelTestResult, type PublicModelConfiguration } from '../shared/model';
+import { fetchModelList } from './model-list';
 import type { FileSystem } from '../service/storage/files';
 
 interface StoredModel { revision: string; baseURL: string; model: string; tokenRef?: string; textTest: ModelTestResult; visionTest: ModelTestResult }
@@ -33,6 +34,13 @@ export function createEditorPreferences(directory: string, options: { protection
     catch (cause) { const code = cause instanceof ModelError ? cause.message : 'PREFERENCES_UNAVAILABLE'; return { ok: false, error: { code, messageKey: code, actions: [] } }; }
   }
   async function available() { return options.protection ? options.protection.available() : false; }
+  async function readToken(ref: string) {
+    if (!options.protection || !await available()) throw new ModelError('CREDENTIAL_PROTECTION_UNAVAILABLE');
+    const encrypted = (await read(credentialsPath))[ref];
+    if (typeof encrypted !== 'string') throw new ModelError('CREDENTIAL_UNREADABLE');
+    try { return (await options.protection.decrypt(Buffer.from(encrypted, 'base64'))).result; }
+    catch { throw new ModelError('CREDENTIAL_UNREADABLE'); }
+  }
   async function publicConfig(value: StoredModel): Promise<PublicModelConfiguration> {
     const encryptionAvailable = await available(); let tokenSuffix: string | undefined;
     if (value.tokenRef && encryptionAvailable && options.protection) try {
@@ -52,12 +60,7 @@ export function createEditorPreferences(directory: string, options: { protection
       const config = stored(await read());
       if (config.revision !== revision) throw new ModelError('MODEL_CONFIG_CHANGED');
       if (!config.tokenRef || !config.baseURL || !config.model) throw new ModelError('MODEL_NOT_CONFIGURED');
-      if (!options.protection || !await available()) throw new ModelError('CREDENTIAL_PROTECTION_UNAVAILABLE');
-      const credentials = await read(credentialsPath), encrypted = credentials[config.tokenRef];
-      if (typeof encrypted !== 'string') throw new ModelError('CREDENTIAL_UNREADABLE');
-      let token: string;
-      try { token = (await options.protection.decrypt(Buffer.from(encrypted, 'base64'))).result; } catch { throw new ModelError('CREDENTIAL_UNREADABLE'); }
-      return { revision, baseURL: config.baseURL, model: config.model, token };
+      return { revision, baseURL: config.baseURL, model: config.model, token: await readToken(config.tokenRef) };
     }),
     recordTestResult: (revision: string, kind: ModelTestKind, test: ModelTestResult) => mutate(async () => {
       const data = await read(), config = stored(data); if (config.revision !== revision) return;
@@ -74,14 +77,24 @@ export function createEditorPreferences(directory: string, options: { protection
     modelRuntime,
     model: {
       getConfiguration: () => result(() => modelRuntime.getConfiguration()),
+      listModels: (input: ModelListInput) => result(async () => {
+        const parsed = modelListInputSchema.safeParse(input);
+        if (!parsed.success) throw new ModelError('INVALID_MODEL_CONFIGURATION');
+        const { credential } = parsed.data;
+        const baseURL = normalizeModelBaseURL(parsed.data.baseURL);
+        const token = credential.mode === 'provided' ? credential.token : await mutate(async () => {
+          const current = stored(await read());
+          if (current.revision !== credential.revision) throw new ModelError('MODEL_CONFIG_CHANGED');
+          if (!current.tokenRef || baseURL !== current.baseURL) throw new ModelError('MODEL_LIST_TOKEN_REQUIRED');
+          return readToken(current.tokenRef);
+        });
+        return fetchModelList(baseURL, token);
+      }),
       configure: (input: ModelConfigurationInput) => result(() => mutate(async () => {
         const parsed = modelConfigurationSchema.safeParse(input); if (!parsed.success) throw new ModelError('INVALID_MODEL_CONFIGURATION');
         const data = await read(), current = stored(data);
         if (input.expectedRevision && input.expectedRevision !== current.revision) throw new ModelError('MODEL_CONFIG_CHANGED');
-        let url: URL; try { url = new URL(input.baseURL.trim()); } catch { throw new ModelError('INVALID_BASE_URL'); }
-        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new ModelError('INVALID_BASE_URL');
-        if (/\/chat\/completions\/?$/i.test(url.pathname)) throw new ModelError('BASE_URL_EXPECTED');
-        const baseURL = url.href.replace(/\/+$/, ''), credentials = await read(credentialsPath);
+        const baseURL = normalizeModelBaseURL(parsed.data.baseURL), credentials = await read(credentialsPath);
         let tokenRef = input.tokenUpdate.mode === 'keep' ? current.tokenRef : undefined;
         if (input.tokenUpdate.mode === 'replace') {
           if (!options.protection || !await available()) throw new ModelError('CREDENTIAL_PROTECTION_UNAVAILABLE');

@@ -85,9 +85,19 @@ const assert = require('node:assert/strict');
       await page.getByRole('button', { name: '查看差异', exact: true }).click();
       const comparison = page.getByRole('dialog', { name: '处理外部修改', exact: true });
       await comparison.waitFor();
-      for (const width of [1280, 940, 640]) {
+      await comparison.getByRole('status').filter({ hasText: '1 处差异' }).waitFor();
+      await comparison.getByRole('button', { name: '采用外部这一段', exact: true }).press('Enter');
+      await comparison.getByRole('status').filter({ hasText: '内容一致' }).waitFor();
+      assert.ok(await comparison.getByRole('button', { name: '下一处', exact: true }).isDisabled());
+      await comparison.locator('[aria-label="软件内修改"]').press('ControlOrMeta+z');
+      await comparison.getByRole('status').filter({ hasText: '1 处差异' }).waitFor();
+      for (const width of [1280, 940, 640, 400]) {
         await page.setViewportSize({ width, height: 740 });
         assert.ok(await comparison.evaluate(node => node.scrollWidth <= node.clientWidth), `comparison overflow at ${width}`);
+        const actions = comparison.locator('.external-change-footer button');
+        for (const box of await actions.evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom }; }))) {
+          assert.ok(box.left >= 0 && box.right <= width && box.bottom <= 740, `comparison action outside viewport at ${width}`);
+        }
         if (width < 760) {
           assert.equal(await comparison.locator('.cm-mergeViewEditor').evaluateAll(nodes => nodes.filter(node => getComputedStyle(node).display !== 'none').length), 1);
           await comparison.getByRole('button', { name: '外部修改', exact: true }).click();

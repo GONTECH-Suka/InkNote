@@ -121,6 +121,7 @@ const preferences = createEditorPreferences(app.getPath('userData'), { protectio
 } }); modelSettings = preferences;
 ipcMain.handle('inknote:model:getConfiguration', event => { authorize(event); return preferences.model.getConfiguration(); });
 ipcMain.handle('inknote:model:configure', (event, input) => { authorize(event); const parsed = modelConfigurationSchema.safeParse(input); return parsed.success ? preferences.model.configure(parsed.data) : error('INVALID_MODEL_CONFIGURATION'); });
+ipcMain.handle('inknote:model:listModels', (event, input) => { authorize(event); return preferences.model.listModels(input); });
 ipcMain.handle('inknote:preferences:get', event => { authorize(event); return preferences.get(); });
 ipcMain.handle('inknote:preferences:setSaveMode', (event, input) => {
   authorize(event); const mode = saveModeSchema.safeParse(input?.saveMode);

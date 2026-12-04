@@ -3,6 +3,7 @@ import type { ExternalNoteState } from '../../shared/external-notes';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ExternalMergeEditor } from './ExternalMergeEditor';
 import { errorMessage } from './user-feedback';
+import { Icon, IconButton } from './Icon';
 import './external-notes.css';
 
 export function ExternalChangeDialog({ local, state, onClose, onResolve, onRemember }: {
@@ -29,11 +30,11 @@ export function ExternalChangeDialog({ local, state, onClose, onResolve, onRemem
     finally { setBusy(false); setConfirmAdopt(false); }
   }
   return <><dialog ref={dialog} className="external-change-dialog" aria-label="处理外部修改" onCancel={event => { event.preventDefault(); void close(); }}>
-    <header><div><h2>处理外部修改</h2><p>在左侧编辑合并，右侧自动显示最新的外部修改。</p></div><button aria-label="暂不处理外部修改" disabled={busy} onClick={() => void close()}>×</button></header>
+    <header className="external-change-header"><div className="external-change-heading"><span className="external-change-symbol"><Icon name="split" /></span><div><h2>处理外部修改</h2><p>对照两边内容，在软件内完成合并。</p></div></div><IconButton className="external-change-close" icon="close" label="暂不处理外部修改" disabled={busy} onClick={() => void close()} /></header>
     {state.kind === 'missing' && <p className="external-change-message">找不到原文件，你仍可以另存当前内容。</p>}
     <ExternalMergeEditor disk={disk} value={markdown} disabled={busy} onChange={setMarkdown} />
     {error && <p role="alert" className="form-error">{error}</p>}
-    <footer><button disabled={busy || state.diskBody === null} onClick={() => setConfirmAdopt(true)}>采用外部修改</button><div>
-      <button disabled={busy} onClick={() => void resolve('copy')}>另存为新笔记</button><button className="primary" disabled={busy || state.diskBody === null} onClick={() => void resolve('merge')}>{busy ? '正在处理…' : '保存合并结果'}</button></div></footer>
+    <footer className="external-change-footer"><button className="external-adopt-all" disabled={busy || state.diskBody === null} onClick={() => setConfirmAdopt(true)}><Icon name="arrowLeft" />采用外部修改</button><div className="external-save-actions">
+      <button className="external-save-copy" disabled={busy} onClick={() => void resolve('copy')}><Icon name="notes" />另存为新笔记</button><button className="primary external-save-merge" disabled={busy || state.diskBody === null} onClick={() => void resolve('merge')}><Icon name="check" />{busy ? '正在处理…' : '保存合并结果'}</button></div></footer>
   </dialog>{confirmAdopt && <ConfirmDialog title="采用外部修改？" confirmLabel="确认采用" busy={busy} error="" onCancel={() => setConfirmAdopt(false)} onConfirm={() => void resolve('adopt')}><p>将用外部版本<strong>替换软件内的内容</strong>。本地修改会保留恢复副本。</p></ConfirmDialog>}</>;
 }

@@ -50,14 +50,14 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .settings-dialog .settings-field small,.settings-page-heading p,.settings-card-heading p,
 .settings-footer>span,.model-config-state,
 .settings-mode-detail p,.settings-brand small,
-.settings-breadcrumb,.settings-rail nav button,.model-diagnostics-heading p,
-.model-test-card p,.model-test-state,.model-credential-heading>.settings-encryption{
+.settings-breadcrumb,.settings-rail nav button,
+.model-test-card p,.model-test-state{
   color:var(--ink-text-muted);
   font-size:var(--ink-font-caption);
 }
 .settings-dialog .settings-field,.settings-rail nav button,.settings-save-row select,
 .settings-footer>button,.model-test-card button{font-size:var(--ink-font-ui)}
-.model-test-card button,.model-test-card button span,.model-test-state.state-success,
+.model-test-card button,.model-test-state.state-success,
 .model-test-state.state-running,.shortcut-ready{color:var(--ink-accent)}
 .settings-feedback.is-success{color:var(--ink-accent)}
 .model-config-state>.is-dirty,.settings-inline-warning,.settings-test-hint,

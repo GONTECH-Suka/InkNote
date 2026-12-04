@@ -48,3 +48,40 @@ test('a missing workspace path shows a dismissible error and opening its new loc
     expect(page.editor().state.doc.toString()).toBe('# First');
   } finally { await page.close(); }
 });
+
+test('a workspace identity error appears once when the picker reports both a runtime update and a failed result', async () => {
+  const page = await workbenchPage();
+  const errorCode = 'WORKSPACE_IDENTITY_MISSING', message = '缺少工作区标识。请选择完整工作区，或导入备份。';
+  const unavailable = { state: 'unavailable', libraryEpoch: null, errorCode } as const;
+  window.inknote.runtime.chooseLibrary = async () => {
+    await page.state(unavailable);
+    return { ok: false, error: { code: errorCode, messageKey: errorCode, actions: [] } };
+  };
+  try {
+    await page.state(unavailable);
+    await page.click('更换工作区');
+    await page.wait(() => !page.button('更换工作区').disabled);
+    expect([...page.host.querySelectorAll('[role="alert"]')].map(node => node.querySelector('span')?.textContent ?? node.textContent)).toEqual([message]);
+    await page.click('关闭工作区提示');
+    expect(page.host.querySelector('[role="alert"]')).toBeNull();
+    await page.click('更换工作区');
+    await page.wait(() => Boolean(page.host.querySelector('[role="alert"]')));
+    expect(page.host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  } finally { await page.close(); }
+});
+
+test('a failed workspace switch puts the error in the confirmation dialog and leaves the active note open', async () => {
+  const page = await workbenchPage();
+  window.inknote.runtime.chooseLibrary = async () => ({ ok: false, error: {
+    code: 'WORKSPACE_IDENTITY_MISSING', messageKey: 'WORKSPACE_IDENTITY_MISSING', actions: [],
+  } });
+  try {
+    await page.open('First');
+    await page.click('更换工作区');
+    await page.click('保存并选择文件夹');
+    await page.wait(() => Boolean(page.host.querySelector('[role="alertdialog"] [role="alert"]')));
+    expect(page.host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    await page.click('取消');
+    expect(page.editor().state.doc.toString()).toBe('# First');
+  } finally { await page.close(); }
+});

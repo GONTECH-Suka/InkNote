@@ -1,6 +1,6 @@
 import { errorMessage } from './user-feedback';
-import { useEffect, useRef, useState } from 'react';
-import type { ModelTestResult, PublicModelConfiguration } from '../../shared/model';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { ListedModel, ModelTestResult, PublicModelConfiguration } from '../../shared/model';
 import type { GenerationJob } from '../../shared/generation';
 import { modelMessage, modelValue } from './model-messages';
 import { Icon } from './Icon';
@@ -8,7 +8,13 @@ const testLabel = (result: ModelTestResult) => ({ untested: '未测试', success
 interface Feedback { error?: string; notice?: string }
 export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void }) {
   const api = window.inknote.model;
+  const fieldId = useId();
   const [config, setConfig] = useState<PublicModelConfiguration | null>(null), [url, setUrl] = useState(''), [model, setModel] = useState(''), [token, setToken] = useState('');
+  const [models, setModels] = useState<ListedModel[]>([]);
+  const [discovering, setDiscovering] = useState(false), [discoveryMessage, setDiscoveryMessage] = useState('');
+  const [listOpen, setListOpen] = useState(false), [filter, setFilter] = useState(''), [activeOption, setActiveOption] = useState(-1);
+  const discoveryRequest = useRef(0), modelInput = useRef<HTMLInputElement>(null);
+  const modelListId = `${fieldId}-models`;
   const [operation, setOperation] = useState<'connection' | 'test' | null>(null);
   const busy = operation !== null;
   const [connectionFeedback, setConnectionFeedback] = useState<Feedback>({}), [testFeedback, setTestFeedback] = useState<Feedback>({});
@@ -17,7 +23,47 @@ export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void })
   const dirty = Boolean(config && (url !== config.baseURL || model !== config.model || token));
   async function read() { if (!api) return; const next = modelValue(await api.getConfiguration()); setConfig(next); setUrl(next.baseURL); setModel(next.model); }
   useEffect(() => { if (api) void read().catch(cause => setConnectionFeedback({ error: errorMessage(cause, '模型设置暂时无法读取或保存，请稍后重试。') })); }, []);
+  useEffect(() => () => { discoveryRequest.current += 1; }, []);
   function editConnection(update: () => void) { setConnectionFeedback({}); update(); }
+  function resetDiscovery() {
+    discoveryRequest.current += 1;
+    setModels([]);
+    setListOpen(false);
+    setDiscovering(false);
+    setDiscoveryMessage('');
+  }
+  async function discoverModels(trigger: HTMLButtonElement) {
+    if (!api?.listModels || discovering || !config) return;
+    const request = ++discoveryRequest.current;
+    const credential = token.trim() ? { mode: 'provided' as const, token: token.trim() } : { mode: 'saved' as const, revision: config.revision };
+    setDiscovering(true);
+    setDiscoveryMessage('');
+    setModels([]);
+    setListOpen(false);
+    try {
+      const entries = modelValue(await api.listModels({ baseURL: url, credential }));
+      if (request !== discoveryRequest.current) return;
+      setModels(entries);
+      setFilter('');
+      setActiveOption(-1);
+      if (!entries.length) setDiscoveryMessage('服务没有返回模型，可手动填写。');
+      else if (document.activeElement === trigger || document.activeElement === modelInput.current) {
+        modelInput.current?.focus();
+        setListOpen(true);
+      }
+    } catch (cause) {
+      if (request !== discoveryRequest.current) return;
+      setModels([]);
+      setDiscoveryMessage(errorMessage(cause, '暂时无法获取模型列表，可手动填写。'));
+    } finally {
+      if (request === discoveryRequest.current) setDiscovering(false);
+    }
+  }
+  function selectModel(id: string) {
+    editConnection(() => setModel(id));
+    setListOpen(false);
+    setActiveOption(-1);
+  }
   async function run(scope: 'connection' | 'test', action: () => Promise<void>) {
     if (busy) return; const feedback = scope === 'connection' ? setConnectionFeedback : setTestFeedback;
     setOperation(scope); if (scope === 'connection') onSaving(true); feedback({});
@@ -33,29 +79,105 @@ export function ModelSettings({ onSaving }: { onSaving(saving: boolean): void })
   }, [job?.jobId]);
   if (!api) return <p className="settings-feedback is-error">模型设置暂不可用，请重启应用后再试。</p>;
   const running = Boolean(job && ['queued','running'].includes(job.state));
+  const search = filter.trim().toLowerCase();
+  const matches = models.filter(entry => entry.id.toLowerCase().includes(search) || entry.name?.toLowerCase().includes(search));
+  const visibleModels = matches.slice(0, 50);
   return <section className="model-settings" aria-label="模型设置">
     <header className="settings-page-heading"><h2>模型服务</h2></header>
-    <section className="settings-card model-connection-card">
+    <section className="settings-card model-connection-card" aria-label="连接配置">
       <div className="model-connection-fields">
-        <label className="settings-field">服务基础地址<input aria-label="模型服务基础地址" type="url" placeholder="https://host/v1" maxLength={2048} value={url} disabled={busy} onChange={event => editConnection(() => setUrl(event.target.value))} /><small>填写基础路径，不包含 /chat/completions。</small></label>
-        <label className="settings-field">模型名称<input aria-label="模型名称" placeholder="多模态模型名称" maxLength={256} value={model} disabled={busy} onChange={event => editConnection(() => setModel(event.target.value))} /><small>使用服务提供的完整模型标识。</small></label>
-      </div>
-      <div className="model-credential-heading">{config && <span className="settings-encryption"><Icon name="shield" />{config.encryptionAvailable ? '系统加密保护' : '系统加密不可用'}</span>}</div>
-      <div className="model-credential-fields"><label className="settings-field">Token<input aria-label="模型 Token" autoComplete="off" spellCheck={false} type="password" maxLength={16384} value={token} disabled={busy} placeholder={config?.tokenConfigured ? `••••••••${config.tokenSuffix ?? ''}` : '粘贴服务提供的 Token'} onChange={event => editConnection(() => setToken(event.target.value))} /><small>{token ? `待保存：••••••••${token.trim().length > 4 ? token.trim().slice(-4) : ''}` : config?.tokenConfigured ? '留空保留已保存的 Token，填写新值后点击保存即可替换。' : 'Token 只用于你主动发起的模型请求。'}</small></label>
+        <div className="settings-field model-address-field">
+          <label htmlFor={`${fieldId}-url`}>服务基础地址</label>
+          <input id={`${fieldId}-url`} aria-label="模型服务基础地址" aria-describedby={`${fieldId}-url-help`} type="url" placeholder="https://host/v1" maxLength={2048} value={url} disabled={busy} onChange={event => { resetDiscovery(); editConnection(() => setUrl(event.target.value)); }} />
+          <small id={`${fieldId}-url-help`}>填写基础路径，不包含 /chat/completions。</small>
+        </div>
+        <div className="settings-field model-name-field">
+          <label htmlFor={`${fieldId}-model`}>模型名称</label>
+          <div className="model-picker-row">
+            <input ref={modelInput} id={`${fieldId}-model`} aria-describedby={`${fieldId}-model-help`} role="combobox" aria-expanded={listOpen}
+              aria-autocomplete="list" aria-controls={listOpen ? modelListId : undefined}
+              aria-activedescendant={listOpen && activeOption >= 0 ? `${modelListId}-${activeOption}` : undefined}
+              placeholder="填写完整模型 ID" maxLength={256} value={model} disabled={busy}
+              onClick={() => { if (models.length && !listOpen) { setFilter(''); setActiveOption(-1); setListOpen(true); } }}
+              onBlur={() => setListOpen(false)}
+              onChange={event => {
+                editConnection(() => setModel(event.target.value));
+                if (models.length) { setFilter(event.target.value); setActiveOption(-1); setListOpen(true); }
+              }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === 'Escape' && listOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setListOpen(false);
+                } else if (event.key === 'Enter' && listOpen && visibleModels[activeOption]) {
+                  event.preventDefault();
+                  selectModel(visibleModels[activeOption].id);
+                } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && models.length) {
+                  event.preventDefault();
+                  if (!listOpen) { setFilter(''); setListOpen(true); }
+                  const last = (listOpen ? visibleModels.length : Math.min(models.length, 50)) - 1;
+                  const next = event.key === 'ArrowDown'
+                    ? Math.min(last, (listOpen ? activeOption : -1) + 1)
+                    : listOpen && activeOption > 0 ? activeOption - 1 : last;
+                  setActiveOption(next);
+                  requestAnimationFrame(() => document.getElementById(`${modelListId}-${next}`)?.scrollIntoView({ block: 'nearest' }));
+                }
+              }} />
+            {api.listModels && <button type="button" disabled={busy || !config || !url.trim()} aria-disabled={discovering || undefined} onClick={event => void discoverModels(event.currentTarget)}>{discovering ? '获取中…' : '获取模型'}</button>}
+          </div>
+          <small id={`${fieldId}-model-help`} role="status">{discoveryMessage || (models.length ? '输入文字可搜索，也可手动填写。' : '可从服务获取列表，或直接填写模型 ID。')}</small>
+          {listOpen && <div className="model-picker-popover">
+            <ul id={modelListId} role="listbox" aria-label="服务返回的模型">
+              {visibleModels.map((entry, index) => <li key={entry.id} id={`${modelListId}-${index}`} role="option" aria-selected={activeOption === index}
+                onMouseDown={event => event.preventDefault()} onClick={() => selectModel(entry.id)}>
+                {entry.name && entry.name !== entry.id && <strong>{entry.name}</strong>}
+                <span>{entry.id}</span>
+              </li>)}
+            </ul>
+            {!matches.length && <p role="status">没有匹配的模型，可保留手动输入。</p>}
+            {matches.length > visibleModels.length && <p>显示前 50 项，可输入关键词缩小范围。</p>}
+          </div>}
+        </div>
+        <div className="settings-field">
+          <div className="model-token-label">
+            <label htmlFor={`${fieldId}-token`}>Token</label>
+            {config && <span id={`${fieldId}-encryption`} className={`settings-encryption${config.encryptionAvailable ? '' : ' is-unavailable'}`}><Icon name="shield" />{config.encryptionAvailable ? '系统加密保护' : '系统加密不可用'}</span>}
+          </div>
+          <input id={`${fieldId}-token`} aria-label="模型 Token" aria-describedby={`${fieldId}-token-help${config ? ` ${fieldId}-encryption` : ''}`} autoComplete="off" spellCheck={false} type="password" maxLength={16384} value={token} disabled={busy} placeholder={config?.tokenConfigured ? `••••••••${config.tokenSuffix ?? ''}` : '粘贴服务提供的 Token'} onChange={event => { resetDiscovery(); editConnection(() => setToken(event.target.value)); }} />
+          <small id={`${fieldId}-token-help`}>{token ? `待保存：••••••••${token.trim().length > 4 ? token.trim().slice(-4) : ''}` : config?.tokenConfigured ? '留空保留现有 Token，填入新值可替换。' : 'Token 只用于你主动发起的模型请求。'}</small>
+        </div>
       </div>
       {url.startsWith('http:') && <p className="settings-inline-warning">此地址使用 HTTP，发送内容和 Token 不经 TLS 加密。</p>}
       {config?.tokenConfigured && url !== config.baseURL && !token && <p className="settings-inline-warning">服务地址已更改，保存后仍使用原 Token，请核对接收服务。</p>}
       <div className="model-config-actions"><div className="model-config-state">{connectionFeedback.error ? <p className="model-config-feedback is-error" role="alert">{connectionFeedback.error}</p> : connectionFeedback.notice ? <p className="model-config-feedback is-success" role="status"><Icon name="check" />{connectionFeedback.notice}</p> : <span className={dirty ? 'is-dirty' : ''}>{dirty ? '有未保存的配置更改' : config?.tokenConfigured ? '配置已保存；修改后需重新测试' : '保存配置后，可以检查连接与图像能力'}</span>}</div><button className="primary" disabled={busy || !config || !url.trim() || !model.trim() || Boolean(token && !token.trim())} onClick={() => void run('connection', async () => {
+        resetDiscovery();
         const next = modelValue(await api.configure({ expectedRevision: config!.revision, baseURL: url, model, tokenUpdate: token.trim() ? { mode: 'replace', value: token.trim() } : { mode: 'keep' } })); setConfig(next); setUrl(next.baseURL); setModel(next.model); setConnectionFeedback({ notice: '模型配置已保存，尚未发送资料。' });
       })}>{operation === 'connection' ? '保存中…' : '保存模型配置'}</button></div>
     </section>
-    {config && <section className="model-diagnostics"><div className="model-diagnostics-heading"><div><h3>检查服务</h3><p>两项测试独立进行。只发送内置样例，可能产生服务费用。</p></div></div>
-      {testFeedback.error && <p className="settings-feedback is-error" role="alert">{testFeedback.error}</p>}{testFeedback.notice && <p className="settings-feedback is-success" role="status"><Icon name="check" />{testFeedback.notice}</p>}
-      <div className="model-test-grid">{(['text','vision'] as const).map(kind => { const result = kind === 'text' ? config.textTest : config.visionTest, testing = running && job?.testKind === kind; return <div className="model-test-card" key={kind}>
-        <div className="model-test-card-top"><span className="model-test-icon"><Icon name={kind === 'text' ? 'link' : 'capture'} /></span><span className={`model-test-state state-${testing ? 'running' : result.state}`}>{testing ? '测试中…' : `${kind === 'text' ? '连接' : '图像能力'}：${testLabel(result)}`}</span></div>
-        <h4>{kind === 'text' ? '基础连接' : '图片连接'}</h4><p>{kind === 'text' ? '检查地址、凭据和模型响应。' : '确认服务能接收图片并返回回答。'}</p>
-        <button disabled={busy || running || dirty || !config.tokenConfigured} onClick={() => void run('test', async () => { testedRevision.current = config.revision; const started = modelValue(await api.test({ kind, configRevision: config.revision })); setJob(modelValue(await api.getTest({ jobId: started.jobId }))); })}>{kind === 'text' ? '测试连接' : '测试图片'}<span aria-hidden="true">↗</span></button>
-      </div>; })}</div>
+    {config && <section className="settings-card model-diagnostics">
+      <div className="settings-card-heading"><span className="settings-section-icon"><Icon name="check" /></span><div><h3>检查服务</h3><p>测试只发送内置样例，可能产生服务费用。</p></div></div>
+      <div className="model-test-list">{(['text', 'vision'] as const).map(kind => {
+        const isText = kind === 'text';
+        const result = isText ? config.textTest : config.visionTest;
+        const testing = running && job?.testKind === kind;
+        return <div className="model-test-card" key={kind}>
+          <div className="model-test-copy">
+            <div className="model-test-title">
+              <h4>{isText ? '基础连接' : '图片连接'}</h4>
+              <span className={`model-test-state state-${testing ? 'running' : result.state}`}>{testing ? '测试中…' : `${isText ? '连接' : '图像能力'}：${testLabel(result)}`}</span>
+            </div>
+            <p>{isText ? '检查地址、凭据和模型响应。' : '确认模型能接收图片并返回回答。'}</p>
+          </div>
+          <button disabled={busy || running || dirty || !config.tokenConfigured} onClick={() => void run('test', async () => {
+            testedRevision.current = config.revision;
+            const started = modelValue(await api.test({ kind, configRevision: config.revision }));
+            setJob(modelValue(await api.getTest({ jobId: started.jobId })));
+          })}>{isText ? '测试连接' : '测试图片'}</button>
+        </div>;
+      })}</div>
+      {testFeedback.error && <p className="settings-feedback is-error" role="alert">{testFeedback.error}</p>}
+      {testFeedback.notice && <p className="settings-feedback is-success" role="status"><Icon name="check" />{testFeedback.notice}</p>}
       {dirty && <p className="settings-test-hint">先保存配置，再测试新的连接。</p>}
     </section>}
   </section>;

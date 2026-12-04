@@ -40,6 +40,7 @@ export function App() {
 function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const desktop = useDesktopStatus();
   const [runtime, setRuntime] = useState<RuntimeState | null>(null);
+  const [dismissedStartupError, setDismissedStartupError] = useState<RuntimeState | null>(null);
   const catalog=useNoteCatalog(runtime?.state==='ready');
   const {notes,query,setQuery,refresh,cursor:notesCursor,loadingMore,loadMore:loadMoreNotes}=catalog;
   const openFiles = useOpenFiles();
@@ -269,7 +270,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   }
   useEffect(() => {
     void api.runtime.getState().then(setRuntime).catch(cause => setError(errorMessage(cause)));
-    return api.runtime.onStateChanged(next => { setRuntime(next); if (initialized.current && next.libraryEpoch !== initialized.current && !next.workspaceChanged) {
+    return api.runtime.onStateChanged(next => { setRuntime(next); if (initialized.current && next.libraryEpoch !== initialized.current && !next.workspaceChanged && openFiles.all().length) {
       setStale(true); setError('编辑连接已改变，未保存内容仍在页面，请先复制内容后重新打开核对。');
     } });
   }, []);
@@ -407,13 +408,30 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   useEffect(() => { if (placement && current?.text !== placement.snapshot) { cancelPlacement(); setPlacementSwitch(null); setNotice('正文已变化，请重新选择插入位置。'); } }, [current?.text]);
   const locked = busy || inputSelecting || compositionBusy || stale || runtime?.state !== 'ready' || Boolean(current && (saving.has(current.record.id) || current.record.activeOperationId));
   const editorLocked = busy || externalNotes.reloading === current?.record.id || inputSelecting || stale || runtime?.state !== 'ready' || Boolean(current?.record.activeOperationId) || Boolean(current?.record.intent === 'append' && saving.has(current.record.id));
-  if ((!runtime || runtime.state !== 'ready') && !files.length) return <main className="welcome"><h1>InkNote</h1><p>选择一个本地文件夹保存笔记和图片。</p>
-    <div className="welcome-actions">
-      {(runtime?.state === 'noLibrary' || runtime?.state === 'unavailable' && !files.length) && <button className="primary" disabled={busy} onClick={() => void run(async () => { const result = await api.runtime.chooseLibrary(); if (!result.ok && result.error.code === 'CANCELLED') return; setRuntime(value(result)); onWorkspaceChanged(); })}>{runtime.state === 'noLibrary' ? '选择工作区' : '更换工作区'}</button>}
-      {api.runtime.importLibrary && <button disabled={busy} onClick={() => void run(async () => { const result = await api.runtime.importLibrary!(); if (!result.ok && result.error.code === 'CANCELLED') return; setRuntime(value(result)); onWorkspaceChanged(); })}>导入工作区</button>}
-    </div>
-    {runtime?.state === 'unavailable' && (runtime.errorCode === 'ENOENT' || runtime.errorCode === 'ENOTDIR' ? <WorkspaceMissingDialog /> : <p role="alert">{userMessage(runtime.errorCode, '笔记库暂时无法打开，请检查目录和权限后重试。')}</p>)}{error && <p role="alert">{error}</p>}
-    {desktop.state && !desktop.state.screenshotShortcutRegistered && <p role="status">截图快捷键 Ctrl + Alt + I 未能启用，可能已被其他程序占用。打开笔记库后仍可点击截图。</p>}</main>;
+  if (runtime?.state !== 'ready' && !files.length) {
+    const startupError = runtime?.state === 'unavailable' && runtime !== dismissedStartupError ? runtime : null;
+    const missingPath = startupError?.errorCode === 'ENOENT' || startupError?.errorCode === 'ENOTDIR';
+    const welcomeError = error || (startupError && !missingPath ? userMessage(startupError.errorCode, '无法打开工作区，请检查目录和权限。') : '');
+    return <main className="welcome"><h1>InkNote</h1><p>选择一个本地文件夹保存笔记和图片。</p>
+      <div className="welcome-actions">
+        {runtime && <button className="primary" disabled={busy} onClick={() => void run(async () => {
+          const result = await api.runtime.chooseLibrary();
+          if (!result.ok && result.error.code === 'CANCELLED') return;
+          setRuntime(value(result)); onWorkspaceChanged();
+        })}>{runtime.state === 'noLibrary' ? '选择工作区' : '更换工作区'}</button>}
+        {api.runtime.importLibrary && <button disabled={busy} onClick={() => void run(async () => {
+          const result = await api.runtime.importLibrary!();
+          if (!result.ok && result.error.code === 'CANCELLED') return;
+          setRuntime(value(result)); onWorkspaceChanged();
+        })}>导入工作区</button>}
+      </div>
+      {welcomeError ? <div className="welcome-error">
+        <div role="alert"><Icon name="info" /><span>{welcomeError}</span></div>
+        <button type="button" aria-label="关闭工作区提示" title="关闭提示" onClick={() => { setDismissedStartupError(runtime); setError(''); }}><Icon name="close" /></button>
+      </div> : missingPath && <WorkspaceMissingDialog />}
+      {desktop.state && !desktop.state.screenshotShortcutRegistered && <p role="status">截图快捷键 Ctrl + Alt + I 未能启用，可能已被其他程序占用。打开笔记库后仍可点击截图。</p>}
+    </main>;
+  }
   return <div className="app-frame"><header className="workspace-header"><div className="app-brand" aria-label="InkNote"><span>I</span><strong>InkNote</strong></div><button disabled={busy || compositionBusy || stale} onClick={() => guardInput(() => guardPlacement(() => { closeAI(); setError(''); setWorkspaceDialog(true); }))}><Icon name="folder" />更换工作区</button>
     {desktop.state && (!desktop.state.screenshotShortcutRegistered || !desktop.state.trayAvailable) && <button className="desktop-status-warning" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}><Icon name={desktop.state.screenshotShortcutRegistered ? 'help' : 'key'} />{!desktop.state.screenshotShortcutRegistered ? '截图快捷键未启用' : '托盘不可用'}</button>}
     </header><div className="app-shell"><Sidebar notes={notes} activeNoteId={current?.record.targetNoteId} unsavedNoteIds={files.filter(file => changed(file) && file.record.targetNoteId).map(file => file.record.targetNoteId!)}
@@ -472,7 +490,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
         resolutionId: crypto.randomUUID(), action: 'copy', bodyMarkdown: recoveryCopy.bodyMarkdown, attachmentAssetIds: recoveryCopy.attachmentAssetIds }));
       await attach(output.draft); setRecoveryCopy(null); await refresh();
     })}><textarea className="external-recovery-body" aria-label="恢复副本内容" readOnly value={recoveryCopy.bodyMarkdown} /></ConfirmDialog>}
-    {error && <div className="notice error" role="alert">{error}<button onClick={() => setError('')}>收起</button></div>}
+    {error && !settings && !workspaceDialog && !closeRequest && !deletion && <div className="notice error" role="alert">{error}<button onClick={() => setError('')}>收起</button></div>}
     {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>知道了</button></div>}
     {current ? <>
       {current.operation && <section className="notice recovery" aria-label="保存恢复"><strong>保存未完成</strong><p>内容仍在编辑器中，请处理后继续。</p>
