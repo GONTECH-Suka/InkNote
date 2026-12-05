@@ -55,15 +55,17 @@ test('selected blocks append at the end in candidate order, with duplicate prote
 
 test.each([
   ['截图只能证明帖子文本；无法验证网站访问量、用户反馈、前两次发帖回应或产品实际 UI/UX。', false],
-  ['Q1 区域文字被遮挡，无法辨认。', true],
+  ['Q1 区域文字被遮挡，无法辨认。请检查图片。', true],
 ] as const)('candidate feedback omits generic disclaimers but retains concrete image issues: %s', async (warning, visible) => {
   const p = await compositionPage('# 回答\n\n这是实际问题的回答。', { handle(res) {
     respond(res, JSON.stringify({ title: '回答', sourceMarkdown: '# 回答\n\n这是实际问题的回答。', imageReports: [{ imageId: 'image_1', state: 'readable', warning }] }));
   } });
   try {
-    if (visible) expect(p.host.textContent).toContain(`图片 1：${warning}`); else expect(p.host.textContent).not.toContain(warning);
+    const popupMessage = p.host.querySelector('.error-popup [role="alert"]')?.textContent;
+    if (visible) expect(popupMessage).toBe('图片 1：Q1 区域文字被遮挡，无法辨认');
+    else expect(popupMessage).not.toContain('截图只能证明');
     expect(p.host.textContent).not.toContain('选择与标题说明'); expect(p.host.textContent).not.toContain('本次结果信息');
-    expect(p.host.textContent).toContain('这是实际问题的回答'); expect(p.host.textContent).toContain('部分内容或返回格式需要核对');
+    expect(p.host.textContent).toContain('这是实际问题的回答'); expect(p.host.querySelector('.error-popup[open] h2')?.textContent).toBe('请核对生成结果');
     expect(value(await p.f.api.generation.getCandidate({ jobId: p.job.jobId })).warnings).toContain(`image_1: ${warning}`);
   } finally { await p.close(); }
 });
@@ -76,8 +78,7 @@ test('candidate quality warnings explain incomplete output and unreadable images
   try {
     expect(p.host.textContent).not.toContain('MODEL_OUTPUT_INCOMPLETE');
     expect(p.host.textContent).not.toContain('unreadable');
-    expect(p.host.textContent).toContain('模型回答可能没有生成完');
-    expect(p.host.textContent).toContain('图片 1：图片内容无法辨认');
+    expect(p.host.querySelector('.error-popup [role="alert"]')?.textContent).toBe('图片 1：图片无法辨认，请更换清晰图片，回答可能未生成完');
     expect(p.host.textContent).toContain('保留可以采用的文字');
     expect(value(await p.f.api.generation.getCandidate({ jobId: p.job.jobId })).warnings).toContain('MODEL_OUTPUT_INCOMPLETE');
   } finally { await p.close(); }

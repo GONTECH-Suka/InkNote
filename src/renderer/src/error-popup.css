@@ -1,0 +1,20 @@
+.error-popup {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--ink-border, #d9ded5);
+  border-radius: 14px;
+  background: var(--ink-paper, #fffefa);
+  color: #304538;
+  box-shadow: 0 14px 44px #18251e38;
+  text-align: left;
+}
+.error-popup::backdrop { background: #19292050; }
+.error-popup > header { display: flex; align-items: center; gap: 10px; }
+.error-popup > header h2 { flex: 1; margin: 0; font-size: 17px; }
+.error-popup-symbol { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 8px; background: #f4e7de; color: #884538; }
+.error-popup > header .icon-button { width: 30px; height: 30px; min-height: 0; }
+.error-popup > p { margin: 12px 0 18px; white-space: pre-line; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; color: #354239; }
+.error-popup > footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.error-popup > footer button { min-height: 38px; padding: 7px 14px; white-space: nowrap; }

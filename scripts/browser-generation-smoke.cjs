@@ -53,8 +53,14 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
           let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); requests.push(body); assert.equal(req.headers.authorization, `Bearer ${token}`);
           const generation = JSON.stringify(body.messages).includes('待整理 Markdown');
           const textOnly=process.env.INKNOTE_TEXT_ASSISTANT==='1';
-          const reports=generation?body.messages[1].content.filter(part=>part.type==='text'&&part.text.startsWith('图片 ')).map(part=>({imageId:part.text.match(/^图片 (\S+)/)[1],state:'readable',warning:''})):[];
-          const text = generation ? JSON.stringify({ title:textOnly?'文本生成结果':'模型整理',sourceMarkdown:textOnly?'# 文本生成结果\n\n## 内容\n\n根据批准的笔记和本次要求生成的文字。':'# 模型整理\n\n## 原理说明\n\n从截图提取的结构要点。\n\n## 参数对照\n\n| 参数 | 说明 |\n| --- | --- |\n| 输入 | 截图与问题 |\n\n### 示例\n\n```ts\nconst note = await organize(images);\n```',suggestedQuestions:[],imageReports:reports }) : JSON.stringify(body).includes('image_url') ? '这是一张红色方形测试图片。' : 'INKNOTE_OK';
+          const reports=generation?body.messages[1].content.flatMap(part=>{
+            const id = part.type==='text' && /^图片 (image_\d+)\b/.exec(part.text)?.[1];
+            return id ? [{imageId:id,state:'readable',warning:''}] : [];
+          }):[];
+          const materialOrganization = generation && process.env.INKNOTE_MATERIAL_ORGANIZATION === '1';
+          const text = materialOrganization ? JSON.stringify({title:'模型整理',materialSections:[
+            {label:'素材 2',markdown:'走势下跌的原因。'},{label:'素材 1',markdown:'从截图提取的结构要点。'},
+          ], imageReports:reports}) : generation ? JSON.stringify({ title:textOnly?'文本生成结果':'模型整理',sourceMarkdown:textOnly?'# 文本生成结果\n\n## 内容\n\n根据批准的笔记和本次要求生成的文字。':'# 模型整理\n\n## 原理说明\n\n从截图提取的结构要点。\n\n## 参数对照\n\n| 参数 | 说明 |\n| --- | --- |\n| 输入 | 截图与问题 |\n\n### 示例\n\n```ts\nconst note = await organize(images);\n```',suggestedQuestions:[],imageReports:reports }) : JSON.stringify(body).includes('image_url') ? '这是一张红色方形测试图片。' : 'INKNOTE_OK';
           const reply=()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ choices:[{finish_reason:'stop',message:{content:text}}] }));};
           if(generation)releaseGeneration=reply;else{releaseTest=reply;testStarted?.();testStarted=undefined;}return;
         }
@@ -81,14 +87,99 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       if(command==='configuration.set'){assert.equal(payload.expectedRevision,configuration.revision);configuration={...configuration,revision:randomUUID(),baseURL:payload.baseURL,model:payload.model,tokenConfigured:payload.tokenUpdate.mode!=='clear',textTest:{state:'untested'},visionTest:{state:'untested'}};return result(publicConfig());}
       if(command==='asset.url')return result({url:`${origin}/fixture-image/${payload}`});
       if(command==='preview.url')return result({url:`${origin}/fixture-preview/${payload.previewId}/${payload.imageId}`});
+      if(command==='completeImageOutput')payload={...payload,bytes:Buffer.from(payload.bytes)};
       return call(command,payload);
     });
     await page.addInitScript(()=>{
       const call=(name,payload)=>window.modelCall(name,payload),noop=()=>()=>{};
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},model:{getConfiguration:()=>call('configuration.get'),configure:p=>call('configuration.set',p),listModels:p=>call('configuration.list',p),test:p=>call('generation.test',p),getTest:p=>call('generation.get',p),cancelTest:p=>call('generation.cancel',p)},runtime:{getState:async()=>({state:'ready',libraryEpoch:'fixture'}),onStateChanged:noop,onCloseRequested:noop,confirmClose:async()=>{},getAssetUrl:id=>call('asset.url',id),getGenerationImageUrl:p=>call('preview.url',p)}};
-      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','getOperation','recover','remove'],images:['inspect'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
+      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save','adoptMaterialOrganization','getMaterialOrganization','rememberMaterialSelection'],notes:['read','search','save','getOperation','recover','remove'],materials:['search','get','prepareDraft'],images:['inspect','prepareOutput'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
       for(const [module,names]of Object.entries(modules))window.inknote[module]=Object.fromEntries(names.map(name=>[name,payload=>call(`${module}.${name}`,payload)]));
+      window.inknote.images.completeOutput=p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)});
     });
+    if (process.env.INKNOTE_MATERIAL_ORGANIZATION === '1') {
+      configuration.tokenConfigured = true;
+      const second = unwrap(await call('importCaptured',{importId:randomUUID(),bytes}));
+      for (const [input,question] of [[image,'为什么图表开始时下跌？'],[second,'这张图的结论是什么？']]) {
+        unwrap(await call('materials.updateAnnotations',{materialId:input.materialId,expectedEditSeq:0,source:{},
+          annotations:{schemaVersion:1,crops:[],items:[{id:randomUUID(),kind:'question',text:question}]}}));
+      }
+      await page.goto(origin);
+      await page.setViewportSize({width:940,height:640});
+      await page.getByRole('button',{name:'打开素材篮',exact:true}).click();
+      for (const index of [1,2]) await page.getByRole('checkbox',{name:`选择素材 ${index}`,exact:true}).check();
+      const assertInlineIcon = async button => {
+        assert.ok(await button.evaluate(node => {
+          const label = document.createRange();
+          label.selectNode(node.lastChild);
+          const text = label.getBoundingClientRect(), icon = node.querySelector('svg').getBoundingClientRect();
+          return label.getClientRects().length === 1 && icon.right <= text.left && icon.top < text.bottom && text.top < icon.bottom;
+        }), `${await button.innerText()} keeps the icon and label on one line`);
+      };
+      await page.getByRole('button',{name:'写入笔记',exact:true}).click();
+      for (const name of ['写入新笔记','加入笔记']) await assertInlineIcon(page.getByRole('menuitem',{name,exact:true}));
+      await page.keyboard.press('Escape');
+      const organize = page.getByRole('button',{name:'AI整理',exact:true});
+      await assertInlineIcon(organize);
+      await organize.click();
+      const dialog = page.getByRole('dialog',{name:'整理所选素材',exact:true});
+      const send = dialog.getByRole('button',{name:'发送并生成',exact:true});
+      await send.waitFor();
+      assert.equal(requests.length,0);
+      assert.equal(await page.getByRole('tab').count(),0);
+      await dialog.locator('.material-source-card').first().getByRole('img').waitFor();
+      assert.match(await dialog.locator('.material-source-card').nth(1).innerText(),/为什么图表开始时下跌/);
+      assert.match(await dialog.locator('.material-source-card').nth(0).innerText(),/这张图的结论是什么/);
+      await page.setViewportSize({width:940,height:640});
+      assert.ok(await send.isVisible());
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      const sendButton = await send.boundingBox();
+      const content = await dialog.locator('.generation-panel-scroll').boundingBox();
+      const secondTitle = await dialog.locator('.material-source-card h4').nth(1).boundingBox();
+      assert.ok(sendButton.width < 220 && sendButton.x > content.x + content.width / 2, 'the send button stays compact and right-aligned');
+      assert.ok(secondTitle.y + secondTitle.height <= content.y + content.height, 'the second material heading is visible without scrolling at 940 × 640');
+      const thumbnail = dialog.getByRole('button',{name:'放大素材 1',exact:true});
+      const frozenUrl = await thumbnail.getByRole('img').getAttribute('src');
+      await thumbnail.focus();
+      await page.keyboard.press('Enter');
+      const viewer = page.getByRole('dialog',{name:'图片查看',exact:true});
+      const fullImage = viewer.getByRole('img');
+      await fullImage.waitFor();
+      assert.equal(await fullImage.getAttribute('src'), frozenUrl, 'zoom uses the exact approved preview image');
+      await viewer.getByRole('button',{name:'放大图片',exact:true}).click();
+      await page.keyboard.press('Escape');
+      await viewer.waitFor({state:'hidden'});
+      assert.ok(await thumbnail.evaluate(node => node === document.activeElement));
+      assert.ok(await dialog.isVisible());
+      assert.equal(requests.length,0);
+      await page.screenshot({path:'.cache/material-organization-browser.png'});
+      await send.click();
+      for (let attempt = 0; !releaseGeneration && attempt < 50; attempt++) await new Promise(resolve => setTimeout(resolve,50));
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].messages[1].content.filter(part => part.type === 'image_url').length,2);
+      releaseGeneration();
+      assert.equal((await readdir(join(root,'notes'))).length,1);
+      const write = dialog.getByRole('button',{name:'写入新笔记',exact:true});
+      await write.waitFor();
+      assert.equal(await dialog.getByText('部分内容或返回格式需要核对', { exact:false }).count(),0);
+      const adoptionStatus = dialog.getByRole('status').filter({hasText:'采用全部内容'});
+      const statusBounds = await adoptionStatus.boundingBox();
+      const writeBounds = await write.boundingBox();
+      assert.ok(statusBounds.y >= writeBounds.y && statusBounds.y + statusBounds.height <= writeBounds.y + writeBounds.height,
+        'the adoption status and actions share one row at 940 × 640');
+      await page.screenshot({path:'.cache/material-organization-candidate-browser.png'});
+      await write.click();
+      await page.locator('.cm-content').getByText('从截图提取的结构要点。').waitFor();
+      await page.getByRole('button',{name:'保存',exact:true}).click();
+      await page.waitForFunction(() => !document.querySelector('.unsaved-dot'));
+      assert.equal((await readdir(join(root,'notes'))).length,2);
+      const created = (await readdir(join(root,'notes'))).find(file => file.includes('模型整理'));
+      const markdown = await readFile(join(root,'notes',created),'utf8');
+      assert.match(markdown,/## 素材 1\n\n!\[素材 1\][\s\S]*这张图的结论是什么[\s\S]*从截图提取的结构要点[\s\S]*## 素材 2\n\n!\[素材 2\][\s\S]*为什么图表开始时下跌[\s\S]*走势下跌的原因/);
+      assert.deepEqual(errors,[]);
+      console.log('MATERIAL_ORGANIZATION_PASS: grouped screenshot requests, explicit consent, compact viewport and writing the accepted result');
+      return;
+    }
     await page.goto(origin);await page.locator('.list-item').waitFor();await page.getByRole('button',{name:'设置',exact:true}).click();
     await page.screenshot({path:'.cache/settings-general.png'});
     await assertThemedSelect(page,'保存方式','.cache/select-save-mode.png');
@@ -122,12 +213,12 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await modelPicker.click();
     assert.equal(await page.getByRole('listbox', { name: '服务返回的模型' }).count(), 0);
     await lookup.click();
-    await page.getByText('此服务未提供模型列表，可手动填写。',{exact:true}).waitFor();
+    await page.getByText('此服务未提供模型列表，可手动填写',{exact:true}).waitFor();
     assert.equal(await modelPicker.inputValue(), 'vision-test');
     await addressField.fill(configuration.baseURL);
     await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
-    await page.getByText('模型配置已保存，尚未发送资料。',{exact:true}).waitFor();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),'');assert.equal(requests.length,0);
-    const savedFeedback=page.getByText('模型配置已保存，尚未发送资料。',{exact:true});
+    await page.getByText('模型配置已保存',{exact:true}).waitFor();assert.equal(await page.getByLabel('模型 Token',{exact:true}).inputValue(),'');assert.equal(requests.length,0);
+    const savedFeedback=page.getByText('模型配置已保存',{exact:true});
     const feedbackBounds=await savedFeedback.boundingBox(),saveBounds=await page.getByRole('button',{name:'保存模型配置',exact:true}).boundingBox();
     assert.ok(Math.abs(feedbackBounds.y+feedbackBounds.height/2-saveBounds.y-saveBounds.height/2)<45,'save feedback belongs beside the save action, not below the settings page');
     assert.equal(await page.getByLabel('模型 Token',{exact:true}).getAttribute('placeholder'),`••••••••${token.slice(-4)}`);
@@ -146,7 +237,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     assert.equal(await page.getByRole('button',{name:'取消测试',exact:true}).count(),0);
     {const reply=releaseTest;releaseTest=undefined;reply();}
     await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('连接：通过'));
-    await page.locator('.model-diagnostics').getByText('本次测试通过。',{exact:true}).waitFor();
+    await page.locator('.model-diagnostics').getByText('本次测试通过',{exact:true}).waitFor();
     await page.getByRole('button',{name:'测试图片',exact:true}).click();await waitForTestRequest();{const reply=releaseTest;releaseTest=undefined;reply();}await page.waitForFunction(()=>document.querySelector('[aria-label="模型设置"]').textContent.includes('图像能力：通过'));
     const footerStable=await page.evaluate(()=>{window.modelFooterObserver.disconnect();return window.modelFooterChanges.every(text=>text===window.modelFooterText)});assert.equal(footerStable,true);
     assert.doesNotMatch(await page.locator('[aria-label="模型设置"]').innerText(),/需核对回答|未标为通过/);
@@ -319,7 +410,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await checkImageFrame();
     await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog',{name:'设置',exact:true}).waitFor();
     await page.getByLabel('模型名称',{exact:true}).fill('vision-test-updated');await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
-    await page.getByText('模型配置已保存，尚未发送资料。',{exact:true}).waitFor();await page.getByRole('button',{name:'关闭设置',exact:true}).click();
+    await page.getByText('模型配置已保存',{exact:true}).waitFor();await page.getByRole('button',{name:'关闭设置',exact:true}).click();
     await page.getByRole('button',{name:'预览发送内容',exact:true}).waitFor();assert.equal(await page.getByLabel('你想让 AI 做什么',{exact:true}).inputValue(),'重点解释圈画和箭头的关系');
     assert.equal(await page.getByRole('checkbox',{name:'选择发送内容：保留我的原始问题。',exact:true}).isChecked(),true);assert.equal(requests.length,2);
     await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await page.getByRole('button',{name:'发送并生成',exact:true}).waitFor();
@@ -330,7 +421,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     {
       const waitBounds=await page.getByRole('status',{name:'模型正在生成',exact:true}).boundingBox(),cancelBounds=await page.getByRole('button',{name:'取消生成',exact:true}).boundingBox();
       assert.ok(Math.abs(cancelBounds.x+cancelBounds.width/2-waitBounds.x-waitBounds.width/2)<2,'cancel belongs in the center of the waiting state');
-      assert.ok(await page.getByText('取消后，服务商仍可能继续处理并计费。',{exact:true}).isVisible());
+      assert.ok(await page.getByText('取消等待后，模型服务仍可能计费',{exact:true}).isVisible());
     }
     const spinner=page.locator('.generation-spinner');const firstTransform=await spinner.evaluate(node=>getComputedStyle(node).transform);await page.waitForTimeout(100);assert.notEqual(await spinner.evaluate(node=>getComputedStyle(node).transform),firstTransform);
     await page.screenshot({path:'.cache/generation-working.png'});await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await spinner.evaluate(node=>getComputedStyle(node).animationName),'none');await page.emulateMedia({reducedMotion:'no-preference'});
@@ -461,7 +552,9 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.getByRole('button',{name:'移动图片 1',exact:true}).scrollIntoViewIfNeeded();
     const moveBox=await page.getByRole('button',{name:'移动图片 1',exact:true}).boundingBox(),footerAfter=await page.locator('.document-footer').boundingBox();
     assert.ok(moveBox.y+moveBox.height<=footerAfter.y&&footerAfter.y===footerBefore.y,'image controls must scroll inside the preview without moving the footer');
-    const beforeLongNote=await page.locator('.cm-content').textContent();
+    await page.getByRole('button',{name:'保存',exact:true}).click();
+    await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    const beforeLongNote=unwrap(await call('notes.read',{noteId:saved.noteId})).bodyMarkdown;
     await page.getByRole('button',{name:'编辑源码',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.insertText('\n\n'+Array.from({length:60},(_,i)=>`长笔记段落 ${i+1}：检查滚动时图片入口仍可操作。`).join('\n\n'));
@@ -488,12 +581,13 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.screenshot({path:'.cache/image-picker-long-note.png'});
     await page.getByRole('button',{name:'撤销编排',exact:true}).click();
     await page.getByRole('button',{name:'编辑源码',exact:true}).click();await page.locator('.cm-content').press('ControlOrMeta+Home');
-    await page.waitForFunction(source=>document.querySelector('.cm-content').textContent===source,beforeLongNote);
     await page.getByRole('button',{name:'笔记预览',exact:true}).click();
     await page.screenshot({path:'.cache/composition-narrow.png'});await page.setViewportSize({width:1280,height:860});
     await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
-    const note=unwrap(await call('notes.read',{noteId:saved.noteId}));assert.match(note.bodyMarkdown,/保留我的原始问题/);assert.match(note.bodyMarkdown,/从截图提取的结构要点/);assert.equal(note.images[0].availability,'ready');assert.match(note.bodyMarkdown,/^# 整体主题与截图结构/);assert.equal((note.bodyMarkdown.match(/!\[/g)||[]).length,1);
+    const note=unwrap(await call('notes.read',{noteId:saved.noteId}));
+    assert.equal(note.bodyMarkdown,beforeLongNote,'undo restores the complete Markdown, including lines outside the editor viewport');
+    assert.match(note.bodyMarkdown,/保留我的原始问题/);assert.match(note.bodyMarkdown,/从截图提取的结构要点/);assert.equal(note.images[0].availability,'ready');assert.match(note.bodyMarkdown,/^# 整体主题与截图结构/);assert.equal((note.bodyMarkdown.match(/!\[/g)||[]).length,1);
     await page.getByRole('button',{name:'AI 助手',exact:true}).click();await page.getByLabel('候选内容大纲',{exact:true}).waitFor();assert.equal(requests.length,3);await page.screenshot({path:'.cache/composition-restored.png'});
     const beforeReplacement=await page.locator('.cm-content').innerText(),originalFiles=await readdir(join(root,'notes'));
     await page.getByRole('button',{name:'替换整篇笔记',exact:true}).click();await page.getByRole('alertdialog',{name:'替换整篇笔记？',exact:true}).waitFor();await page.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.locator('.cm-content').innerText(),beforeReplacement);

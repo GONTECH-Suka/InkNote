@@ -51,7 +51,7 @@ export function sourceDocument(markdown: string) {
       }
       return text;
     }
-    return { markdown: complete && blocks.length ? markdown : roots.map(block => markdown.slice(block.from, block.to)).join('\n\n'), complete,
+    return { markdown: complete && blocks.length ? markdown : roots.map(block => markdown.slice(block.from, block.to)).join('\n\n'), complete, ranges: roots,
       requestMarkdown: complete && blocks.length ? requestSlice(0, markdown.length) : roots.map(block => requestSlice(block.from, block.to)).join('\n\n'),
       assetIds: [...new Set(images.filter(image => covered(image.from, image.to)).map(image => image.assetId))] };
   }
@@ -97,6 +97,17 @@ export function replaceTitle(markdown: string, title: string): string {
   const heading = (parser.parse(markdown) as Root).children.find(node => node.type === 'heading' && node.depth === 1);
   const value = `# ${title.replace(/[\r\n]+/g, ' ').replace(/^#+\s*/, '').trim()}`;
   return heading ? markdown.slice(0, start(heading)) + value + markdown.slice(end(heading)) : `${value}\n\n${markdown}`;
+}
+export function nestMarkdownHeadings(markdown: string, minDepth: 3 | 4): string {
+  const headings = (parser.parse(markdown) as Root).children.filter(node => node.type === 'heading');
+  const shift = minDepth - Math.min(minDepth, ...headings.map(node => node.depth));
+  if (!shift) return markdown;
+  for (const heading of headings.reverse()) {
+    const first = heading.children[0], last = heading.children.at(-1);
+    const text = first && last ? markdown.slice(start(first as RootContent), end(last as RootContent)).replace(/\r?\n/g, ' ') : '';
+    markdown = markdown.slice(0, start(heading)) + `${'#'.repeat(Math.min(6, heading.depth + shift))} ${text}` + markdown.slice(end(heading));
+  }
+  return markdown;
 }
 export function imageOccurrences(markdown: string) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, string>();

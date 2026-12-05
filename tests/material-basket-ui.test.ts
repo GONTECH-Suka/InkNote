@@ -63,7 +63,7 @@ test('basket shows reference usage, protects used selections, and confirms unuse
     await settle(() => !host.querySelector('[role=alertdialog]') && host.querySelectorAll('.material-card').length === 1);
     expect(value(await api.basket.list({ usage: 'all' })).items.map(item => item.id)).toEqual([used.materialId]);
     const success = host.querySelector('[role=status]')!;
-    expect(success.textContent).toContain('素材和未引用的图片文件已删除。');
+    expect(success.textContent).toContain('已删除素材及未引用图片');
     expect(success.querySelector('button[aria-label="关闭提示"]')).not.toBeNull();
     expect(success.querySelector('button')!.textContent).toBe('');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

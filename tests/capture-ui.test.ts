@@ -95,7 +95,7 @@ test('releasing a screen selection opens tools at the same position without leav
     expect(host.querySelector('[aria-label="线宽"]')).toBeNull();
     await act(async () => button('更多').click());
     await act(async () => button('裁剪范围').click());
-    expect(host.textContent).toContain('拖动框选笔记使用的图片范围，原图会保留。');
+    expect(host.textContent).toContain('拖动框选笔记使用的图片范围，原图会保留');
     expect(host.textContent).not.toContain('标注截图');
     expect(button('写笔记')?.title).toBe('将截图放入编辑器，按当前保存方式保存笔记');
     expect(button('存入素材篮')?.title).toBe('保存截图和标注，稍后在素材篮中整理');

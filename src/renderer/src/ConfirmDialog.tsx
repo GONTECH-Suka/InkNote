@@ -1,13 +1,16 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { ErrorPopup } from './ErrorPopup';
 
-export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '取消', busy, error, onCancel, onConfirm, alternativeLabel, onAlternative, tone = 'danger',focusInput=false,className='' }: {
-  title: string; children: ReactNode; confirmLabel: string; busy: boolean; error: string;
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '取消', busy, error, onCancel, onConfirm, tone = 'danger',focusInput=false,className='' }: {
+  title: string; children?: ReactNode; confirmLabel: string; busy: boolean; error: string;
   onCancel(): void; onConfirm(): void;
-  alternativeLabel?: string; onAlternative?(): void; tone?: 'danger' | 'primary'; cancelLabel?: string;
+  tone?: 'danger' | 'primary'; cancelLabel?: string;
   focusInput?:boolean;
   className?:string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null); const cancel = useRef<HTMLButtonElement>(null); const titleId = useId();
+  const action = useRef<HTMLButtonElement>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const node = dialog.current!;
     if (typeof node.showModal === 'function') node.showModal(); else node.setAttribute('open', '');
@@ -15,10 +18,9 @@ export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '�
   }, []);
   return <dialog className={`confirm-dialog ${className}`} ref={dialog} role="alertdialog" aria-labelledby={titleId} aria-modal="true"
     onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
-    <h2 id={titleId}>{title}</h2><div className="confirm-description">{children}</div>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    <h2 id={titleId}>{title}</h2>{children && <div className="confirm-description">{children}</div>}
     <div className="actions"><button ref={cancel} disabled={busy} onClick={onCancel}>{cancelLabel}</button>
-      {alternativeLabel && <button className="danger" disabled={busy} onClick={onAlternative}>{alternativeLabel}</button>}
-      <button className={tone === 'danger' ? 'danger-button' : 'primary'} disabled={busy} onClick={onConfirm}>{busy ? '正在处理…' : confirmLabel}</button></div>
+      <button ref={action} className={tone === 'danger' ? 'danger-button' : 'primary'} disabled={busy} onClick={() => { setAttempt(value => value + 1); onConfirm(); }}>{busy ? '正在处理…' : confirmLabel}</button></div>
+    <ErrorPopup key={attempt} message={busy ? '' : error} returnFocus={() => focusInput ? dialog.current?.querySelector('input') : action.current} />
   </dialog>;
 }

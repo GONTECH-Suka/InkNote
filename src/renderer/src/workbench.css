@@ -31,8 +31,8 @@ button.icon-button:hover{background:#e6ebdf;color:#355c46}
 .action-menu-trigger{display:inline-flex;align-items:center;gap:9px;white-space:nowrap}
 .action-menu-chevron{width:6px;height:6px;margin:0 2px 3px 5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
 .action-menu-trigger[aria-expanded=true] .action-menu-chevron{transform:rotate(225deg);margin-top:4px;margin-bottom:0}
-.action-menu.is-primary .action-menu-items button{display:flex;align-items:center;gap:9px;min-height:40px;border-radius:5px}
-.action-menu-items button{border:0;background:transparent;text-align:left;white-space:nowrap;font-size:14px;padding:9px 12px}
+.action-menu.is-primary .action-menu-items button{min-height:40px;border-radius:5px}
+.action-menu-items button{display:flex;align-items:center;gap:9px;border:0;background:transparent;text-align:left;white-space:nowrap;font-size:14px;padding:9px 12px}
 .action-menu-items button:hover,.action-menu-items button:focus-visible{background:#eef2e7}
 .workspace>.writing-toolbar{padding:13px 22px;min-height:63px;gap:14px;background:#f7f5ef;flex-shrink:0}
 .writing-toolbar h1{font-size:16px;font-weight:500}

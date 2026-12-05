@@ -1,4 +1,5 @@
 import type { AnnotationDocument, MaterialSource } from './annotations';
+import type { MaterialSelection, MaterialSourceGroup } from './material-organization';
 
 export type Result<T> = { ok: true; value: T } | {
   ok: false; error: { code: string; messageKey: string; actions: string[]; operationId?: string };
@@ -22,10 +23,14 @@ export interface DraftSnapshot extends DraftContent {
   inputMaterialSeqs: MaterialStamp[];
   decisions: MaterialDecision[];
   selectedAssetIds: string[];
+  materialOrganization?: true;
+  materialSourceGroups?: MaterialSourceGroup[];
+  materialSelection?: MaterialSelection;
 }
 export interface DraftSummary {
   id: string; title: string; intent: Intent; targetNoteId: string | null;
   editSeq: number; savedSeq: number | null; activeOperationId: string | null; updatedAt: number;
+  materialOrganization?: true;
 }
 export interface NoteView { id: string; title: string; bodyMarkdown: string; updatedAt: number; images: AssetView[]; fileRevision?: string }
 export interface NoteSummary { id: string; title: string; updatedAt: number; collectionIds?: string[]; availability?: 'missing' }

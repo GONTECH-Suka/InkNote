@@ -28,9 +28,9 @@ test('backing up from settings saves manual edits first, keeps the note open and
     expect(page.host.querySelector('.settings-footer')?.textContent).not.toContain('模型配置');
     await page.click('通用'); expect(workspace.hidden).toBe(true);
     await page.click('工作区数据'); await page.click('备份当前工作区');
-    await page.wait(() => called && page.host.textContent!.includes('工作区备份已保存。'));
+    await page.wait(() => called && page.host.textContent!.includes('工作区备份已保存'));
     expect(bodyAtBackup).toBe('First');
-    expect(page.host.querySelector('[aria-label="工作区数据"]')?.textContent).toContain('工作区备份已保存。');
+    expect(page.host.querySelector('[aria-label="工作区数据"]')?.textContent).toContain('工作区备份已保存');
     await page.click('完成'); expect(page.editor().state.doc.toString()).toContain('备份前未保存的正文');
   } finally { await page.close(); }
 });
@@ -51,7 +51,7 @@ test('a missing workspace path shows a dismissible error and opening its new loc
 
 test('a workspace identity error appears once when the picker reports both a runtime update and a failed result', async () => {
   const page = await workbenchPage();
-  const errorCode = 'WORKSPACE_IDENTITY_MISSING', message = '缺少工作区标识。请选择完整工作区，或导入备份。';
+  const errorCode = 'WORKSPACE_IDENTITY_MISSING', message = '缺少工作区标识，请选择完整工作区或导入备份';
   const unavailable = { state: 'unavailable', libraryEpoch: null, errorCode } as const;
   window.inknote.runtime.chooseLibrary = async () => {
     await page.state(unavailable);
@@ -62,7 +62,7 @@ test('a workspace identity error appears once when the picker reports both a run
     await page.click('更换工作区');
     await page.wait(() => !page.button('更换工作区').disabled);
     expect([...page.host.querySelectorAll('[role="alert"]')].map(node => node.querySelector('span')?.textContent ?? node.textContent)).toEqual([message]);
-    await page.click('关闭工作区提示');
+    await page.click('关闭错误提示');
     expect(page.host.querySelector('[role="alert"]')).toBeNull();
     await page.click('更换工作区');
     await page.wait(() => Boolean(page.host.querySelector('[role="alert"]')));

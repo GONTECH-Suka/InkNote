@@ -4,7 +4,7 @@ import type { LibraryFiles } from './files';
 
 export const workspaceTables = ['notes', 'drafts', 'save_operations', 'assets', 'materials', 'note_assets', 'library_meta',
   'note_deletions', 'material_cleanup', 'generation_jobs', 'generation_preview_files', 'generation_result_cleanup',
-  'note_collections', 'note_collection_memberships', 'draft_collection_intents', 'material_collections', 'material_collection_memberships', 'note_files', 'external_edits', 'pending_captures'] as const;
+  'note_collections', 'note_collection_memberships', 'draft_collection_intents', 'material_collections', 'material_collection_memberships', 'note_files', 'external_edits', 'pending_captures', 'material_organizations'] as const;
 export type WorkspaceData = Record<string, Record<string, string | number | null>[]>;
 export function readWorkspaceData(db: Database.Database): WorkspaceData {
   return Object.fromEntries(workspaceTables.map(table => [table, db.prepare(`SELECT * FROM ${table}`).all()])) as WorkspaceData;

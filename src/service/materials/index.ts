@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import type { MaterialSourceGroup } from '../../shared/material-organization';
 import type { FrozenDecision, MaterialDecision, MaterialSnapshot, MaterialStamp, MaterialStatus } from '../../shared/contracts';
 import { BusinessError } from '../errors';
 import { normalizeMaterialName, type MaterialSearchFilter } from '../../shared/materials';
@@ -67,27 +68,43 @@ export function createMaterials(db: Database.Database) {
       if (input.selectedAssetIds.some(id => !allowed.has(id))) return fail('INVALID_ASSET');
       const assetPaths = new Map(input.selectedAssetIds.map(id => [id,
         (db.prepare('SELECT relative_path FROM assets WHERE id=?').get(id) as { relative_path: string }).relative_path]));
-      const sections = snapshots.map((material, index) => {
+      function section(material: MaterialSnapshot, index: number, literal = false) {
+        const asText = (value: string) => literal ? value.replace(/[\\[\]<>*_#~]/g, char => '\\' + char) : value;
         const text = [`## 素材 ${index + 1}`];
         const entries = textAnnotations(material.annotations);
         for (const kind of ['question', 'comment'] as const) {
           const group = entries.filter(entry => entry.item.kind === kind && entry.item.text.trim());
-          if (group.length) text.push(`### ${kind === 'question' ? '用户问题' : '用户批注'}\n\n${group.map((entry, index) => `${index + 1}. **${entry.label} · ${entry.scope}**\n\n   ${entry.item.text.replace(/\n/g, '\n   ')}`).join('\n\n')}`);
+          if (group.length) text.push(`### ${kind === 'question' ? '用户问题' : '用户批注'}\n\n${group.map((entry, index) => `${index + 1}. **${entry.label} · ${entry.scope}**\n\n   ${asText(entry.item.text).replace(/\n/g, '\n   ')}`).join('\n\n')}`);
         }
         const source = [material.source.appName, material.source.windowTitle, material.source.url].filter(Boolean);
-        if (source.length) text.push(`### 来源\n\n${source.join('\n\n')}`);
+        if (source.length) text.push(`### 来源\n\n${source.map(value => asText(value!)).join('\n\n')}`);
         return text.length > 1 ? text.join('\n\n') : '';
-      });
+      }
+      const sections = snapshots.map((material, index) => section(material, index));
+      const attachments = [...new Set(input.selectedAssetIds)];
+      const groupAssets = (id: string) => attachments.filter(assetId => assetMaterials.get(assetId) === id);
+      const links = (assetIds: string[], label: string) => assetIds.map(id => `![${label}](../${assetPaths.get(id)})`);
       const insertionMarkdown = snapshots.map((material, index) => {
         const heading = `## 素材 ${index + 1}`;
         return [snapshots.length > 1 || sections[index] ? heading : '',
-          ...[...new Set(input.selectedAssetIds)].filter(id => assetMaterials.get(id) === material.id).map(id => `![素材 ${index + 1}](../${assetPaths.get(id)})`),
+          ...links(groupAssets(material.id), `素材 ${index + 1}`),
           sections[index].slice(heading.length).trimStart(),
         ].filter(Boolean).join('\n\n');
       }).join('\n\n');
+      const groups: MaterialSourceGroup[] = [];
+      let offset = 0;
+      const organizationMarkdown = snapshots.map((material, index) => {
+        const label = `素材 ${index + 1}`, heading = `## ${label}`, assetIds = groupAssets(material.id);
+        const intro = [heading, ...links(assetIds, label)].join('\n\n');
+        const text = section(material, index, true).slice(heading.length).trimStart();
+        const markdown = text ? `${intro}\n\n${text}` : intro;
+        groups.push({ label, assetIds, textFrom: offset + intro.length, to: offset + markdown.length });
+        offset += markdown.length + 2;
+        return markdown;
+      }).join('\n\n');
       return { body: ['# 截图笔记', ...sections.filter(Boolean)].join('\n\n'), insertionMarkdown,
         inputs: snapshots.map(material => ({ materialId: material.id, editSeq: material.editSeq, stateSeq: material.stateSeq })),
-        attachments: [...new Set(input.selectedAssetIds)] };
+        attachments, organizationMarkdown, groups };
     },
     validateDecisions: (inputs: MaterialStamp[], decisions: MaterialDecision[]): FrozenDecision[] => {
       if (new Set(decisions.map(item => item.materialId)).size !== decisions.length ||

@@ -58,6 +58,9 @@ const bridge: InkNoteBridge = {
     open: input => invoke('drafts.open', input), get: input => invoke('drafts.get', input),
     list: input => invoke('drafts.list', input), resume: input => invoke('drafts.resume', input),
     acquireEditor: input => invoke('drafts.acquireEditor', input), save: input => invoke('drafts.save', input),
+    adoptMaterialOrganization: input => invoke('drafts.adoptMaterialOrganization', input),
+    getMaterialOrganization: input => invoke('drafts.getMaterialOrganization', input),
+    rememberMaterialSelection: input => invoke('drafts.rememberMaterialSelection', input),
     close: input => invoke('drafts.close', input),
   },
   notes: {

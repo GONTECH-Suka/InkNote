@@ -12,6 +12,7 @@ import { LibraryFiles, hash, type FileSystem } from './files';
 import { BusinessError } from '../errors';
 import { discardWorkspaceStorage, openWorkspaceStorage } from './workspaces';
 import { LIBRARY_SCHEMA_VERSION } from './database';
+import { materialSelectionSchema, materialSourceGroupSchema } from '../../shared/material-organization';
 import { readWorkspaceData, workspaceTables, type WorkspaceData } from './workspace-data';
 import { annotationSchema, sourceSchema } from '../../shared/annotations';
 import { markdownImages } from '../../shared/markdown';
@@ -63,6 +64,24 @@ function validateWorkspaceMetadata(data: WorkspaceData) {
       json(row, 'attachment_asset_ids', z.array(z.uuid()));
       json(row, 'input_material_seqs', z.array(z.object({ materialId: z.uuid(), editSeq: seq, stateSeq: seq })));
       json(row, 'decisions_json', z.array(decision));
+    }
+    if (data.material_organizations.length) {
+      const drafts = new Map(data.drafts.map(draft => [draft.id, draft]));
+      let resumable = 0;
+      for (const row of data.material_organizations) {
+        z.uuid().parse(row.draft_id);
+        z.uuid().nullable().parse(row.adopted_target_id);
+        z.string().regex(/^[a-f0-9]{64}$/).nullable().parse(row.adoption_hash);
+        const draft = drafts.get(row.draft_id);
+        if (!draft || draft.intent !== 'create' || draft.target_note_id !== null || draft.saved_seq !== null || draft.active_operation_id !== null) fail('BACKUP_INVALID');
+        if (['active', 'retained'].includes(String(draft.lifecycle)) && ++resumable > 1) fail('BACKUP_INVALID');
+        if (row.adopted_target_id !== null && (row.adoption_hash === null || draft.lifecycle !== 'discarded')) fail('BACKUP_INVALID');
+        if (row.groups_json !== null) {
+          const groups = z.array(materialSourceGroupSchema).max(200).parse(JSON.parse(String(row.groups_json)));
+          if (groups.some(group => group.textFrom > group.to || group.to > String(draft.body_markdown).length)) fail('BACKUP_INVALID');
+        }
+        if (row.selection_json !== null) json(row, 'selection_json', materialSelectionSchema);
+      }
     }
     for (const row of data.note_files) {
       z.uuid().parse(row.note_id); z.enum(['present','missing']).parse(row.status);
@@ -170,7 +189,7 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
   const files = new LibraryFiles(staging, options.fileSystem, importRoot);
   const data: WorkspaceData = Object.fromEntries(workspaceTables.map(table => [table, []]));
   const digest = createHash('sha256'), refs = new Set<string>();
-  let header = false, ended = false, storage: Awaited<ReturnType<typeof openWorkspaceStorage>> | undefined, published = false;
+  let schemaVersion = 0, ended = false, storage: Awaited<ReturnType<typeof openWorkspaceStorage>> | undefined, published = false;
   const compressed = createReadStream(options.source), unpacked = createGunzip();
   // pipeline propagates source/gzip failures; an explicit rejection handler prevents
   // an unhandled rejection while the line reader is still processing records.
@@ -182,14 +201,15 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
       let record: Record<string, unknown>;
       try { record = JSON.parse(line) as Record<string, unknown>; } catch { fail('BACKUP_INVALID'); }
       if (!record || typeof record !== 'object') fail('BACKUP_INVALID');
-      if (!header) {
+      if (!schemaVersion) {
         if (record.type !== 'header' || record.format !== 'InkNoteBackup' || record.version !== 1 ||
-          ![10, 11, LIBRARY_SCHEMA_VERSION].includes(Number(record.schemaVersion))) fail('BACKUP_NOT_COMPATIBLE');
-        header = true;
+          ![10, 11, 12, 13, LIBRARY_SCHEMA_VERSION].includes(Number(record.schemaVersion))) fail('BACKUP_NOT_COMPATIBLE');
+        schemaVersion = Number(record.schemaVersion);
       } else if (record.type === 'row') {
         if (typeof record.table !== 'string' || !workspaceTables.includes(record.table as typeof workspaceTables[number])) fail('BACKUP_INVALID');
         const parsed = rowSchema.safeParse(record.row); if (!parsed.success) fail('BACKUP_INVALID');
-        data[record.table].push(parsed.data);
+        data[record.table].push(record.table === 'material_organizations' && schemaVersion === 13
+          ? { ...parsed.data, groups_json: null, selection_json: null } : parsed.data);
       } else if (record.type === 'file') {
         if (typeof record.ref !== 'string' || !portableRef(record.ref) || refs.has(record.ref) || typeof record.bytes !== 'string') fail('BACKUP_INVALID');
         const bytes = Buffer.from(record.bytes, 'base64');
@@ -201,7 +221,7 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
       digest.update(`${line}\n`);
     }
     await pumping;
-    if (!header || !ended) fail('BACKUP_INVALID');
+    if (!schemaVersion || !ended) fail('BACKUP_INVALID');
     validateWorkspaceMetadata(data);
     for (const [scope, rows] of [['notes', data.notes], ['assets', data.assets]] as const) {
       for (const row of rows) if (typeof row.relative_path !== 'string' || !portableRef(row.relative_path) || fileScope(row.relative_path) !== scope) fail('BACKUP_INVALID');

@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { stat } from 'node:fs/promises';
 import type { LibraryFiles } from './files';
 
-export const LIBRARY_SCHEMA_VERSION = 12;
+export const LIBRARY_SCHEMA_VERSION = 14;
 
 export async function openLibraryDatabase(files: LibraryFiles, expectedExisting = false) {
   const databasePath = await files.path('library.sqlite');
@@ -130,6 +130,16 @@ export function initializeLibraryDatabase(db: Database.Database, exists: boolean
     db.exec(`ALTER TABLE note_deletions ADD COLUMN expected_hash TEXT;
       CREATE TABLE pending_captures(material_id TEXT PRIMARY KEY);
       PRAGMA user_version=12;`);
+  })();
+  if (version < 13) db.transaction(() => {
+    db.exec(`CREATE TABLE material_organizations(draft_id TEXT PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
+      adopted_target_id TEXT REFERENCES drafts(id) ON DELETE SET NULL, adoption_hash TEXT);
+      PRAGMA user_version=13;`);
+  })();
+  if (version < 14) db.transaction(() => {
+    db.exec(`ALTER TABLE material_organizations ADD COLUMN groups_json TEXT;
+      ALTER TABLE material_organizations ADD COLUMN selection_json TEXT;
+      PRAGMA user_version=14;`);
   })();
   } catch (error) { if (configureConnection) db.close(); throw error; }
   return db;

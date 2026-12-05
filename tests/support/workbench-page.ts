@@ -13,11 +13,14 @@ import type { Result } from '../../src/shared/contracts';
 import type { RuntimeState } from '../../src/shared/bridge';
 import type { DesktopBridge } from '../../src/shared/desktop';
 import type { CaptureBridge } from '../../src/shared/capture';
+import type { ModelRuntime } from '../../src/shared/model';
+import type { createModelTransport } from '../../src/service/model/transport';
 const value = <T,>(result: Result<T>): T => { if (!result.ok) throw Error(result.error.code); return result.value; };
 
-export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean;capture?:CaptureBridge } = {}) {
+export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean;capture?:CaptureBridge;
+  model?: { runtime: ModelRuntime; transport: ReturnType<typeof createModelTransport> } } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workbench-'));
-  const library = await openLibrary({ selectedRoot: folder }), api = library.connect('window');
+  const library = await openLibrary({ selectedRoot: folder, modelRuntime: options.model?.runtime, modelTransport: options.model?.transport }), api = library.connect('window');
   for (const title of ['First', 'Second']) {
     const image = options.images ? value(await library.importCaptured({ importId: crypto.randomUUID(), bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: title === 'First' ? '#ff0000' : '#0000ff' } }).png().toBuffer() })) : undefined;
     if (image) { const material = value(await api.materials.get({ materialId: image.materialId })); value(await api.materials.rename({ materialId: material.id, expectedName: material.name, name: title === 'First' ? '图片素材 1' : '图片素材 2' })); }
@@ -29,11 +32,14 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
   const previousCapture=window.inknoteCapture;window.inknoteCapture=options.capture;
   const copied: string[] = [];
   let quitRequest = () => {};
-  window.inknote = { ...api, desktop: options.desktop, preferences: createEditorPreferences(join(folder, '.preferences')), runtime: {
+  window.inknote = { ...api, desktop: options.desktop, preferences: createEditorPreferences(join(folder, '.preferences')),
+    ...(options.model ? { model: { getConfiguration: async () => ({ ok: true as const, value: await options.model!.runtime.getConfiguration() }),
+      configure: async () => { throw Error('unused'); }, test: api.generation.test, getTest: api.generation.get, cancelTest: api.generation.cancel } } : {}), runtime: {
     getState: async () => ({ state: 'ready', libraryEpoch: 'one' }), onStateChanged: callback => { listener = callback; return () => {}; },
     onCloseRequested: callback => { quitRequest = callback; return () => {}; }, confirmClose: options.confirmClose ?? (async () => {}), copyText: async text => { copied.push(text); },
     chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); },
     getAssetUrl: async assetId => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId })).bytes).toString('base64')}` } }),
+    getGenerationImageUrl: async input => { const image = value(await library.readPreviewImage('window', input)); return { ok: true, value: { url: `data:${image.mime};base64,${Buffer.from(image.bytes).toString('base64')}` } }; },
   } };
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); Range.prototype.getClientRects = () => [] as unknown as DOMRectList; Range.prototype.getBoundingClientRect = () => new DOMRect();
   vi.resetModules(); const { App } = await import('../../src/renderer/src/App');

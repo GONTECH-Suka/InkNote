@@ -29,7 +29,7 @@ test('the page previews approved Markdown and images, keeps prompts hidden, then
     expect(fixture.requests).toHaveLength(0); expect(host.querySelector('[aria-label="输出 Markdown 模板"]')).toBeNull(); expect(host.querySelectorAll('input[name="generation-purpose"]')).toHaveLength(4);
     await act(async () => button('全选').click()); await act(async () => button('预览发送内容').click()); await settle(() => Boolean(button('发送并生成')) && !button('发送并生成').disabled);
     await settle(() => Boolean(host.querySelector('img[alt="发送图片 image_1"]')));
-    expect(host.textContent).toContain('可能产生服务费用');
+    expect(host.textContent).toContain('可能计费');
     const taskInput = host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!;
     expect(taskInput.disabled).toBe(false);
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(taskInput, '请重点解释箭头关系'); taskInput.dispatchEvent(new Event('input', { bubbles: true })); });

@@ -54,6 +54,39 @@ test('existing-note insertion groups each image with its own annotations and kee
   expect(prepared.insertionMarkdown).toBe(`## 素材 1\n\n![素材 1](../assets/${first.asset.assetId}.png)\n\n### 用户批注\n\n1. **C1 · 整张图片**\n\n   仅属于第一张图片\n\n## 素材 2\n\n![素材 2](../assets/${second.asset.assetId}.png)`);
 });
 
+test('an unfinished material organization groups its inputs and can be resumed without creating a note', async () => {
+  const { api, library, root, importImage } = await setup();
+  const first = await importImage(), second = await importImage();
+  for (const [material, text] of [[first, '第一张图为什么下降？'], [second, '第二张图的观察']] as const) {
+    value(await api.materials.updateAnnotations({ materialId: material.materialId, expectedEditSeq: 0, source: {}, annotations: {
+      schemaVersion: 1, crops: [], items: [{ id: randomUUID(), kind: 'question', text }],
+    } }));
+  }
+  const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [first.materialId, second.materialId], expectedEditSeqs: [1, 1],
+    selectedAssetIds: [first.asset.assetId, second.asset.assetId], trackUsageOnly: true }));
+  const source = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId, organizeMaterials: true }));
+  expect(source).toMatchObject({ materialOrganization: true, targetNoteId: null, attachmentAssetIds: [],
+    selectedAssetIds: [first.asset.assetId, second.asset.assetId] });
+  expect(source.bodyMarkdown).toMatch(/素材 1[\s\S]*第一张图为什么下降？[\s\S]*素材 2[\s\S]*第二张图的观察/);
+  const { leaseId } = value(await api.drafts.acquireEditor({ draftId: source.id }));
+  expect(await api.notes.save({ draftId: source.id, expectedEditSeq: 0 })).toMatchObject({ ok: false });
+  value(await api.drafts.close({ draftId: source.id, leaseId, action: 'retain' }));
+  library.close();
+  const reopened = await openLibrary({ selectedRoot: root }); cleanup.push(async () => reopened.close());
+  const restored = reopened.connect('workbench');
+  expect(value(await restored.drafts.list({ filter: 'resumable' })).items).toEqual([expect.objectContaining({ id: source.id, materialOrganization: true })]);
+  expect(value(await restored.drafts.resume({ draftId: source.id })).bodyMarkdown).toBe(source.bodyMarkdown);
+  expect(value(await restored.notes.search({ query: '' })).items).toEqual([]);
+  value(await restored.drafts.acquireEditor({ draftId: source.id }));
+  const destination = value(await restored.drafts.open({ intent: 'create' }));
+  value(await restored.drafts.acquireEditor({ draftId: destination.id }));
+  const input = { draftId: source.id, targetDraftId: destination.id, expectedTargetEditSeq: 0, markdown: '采用这段结果。' };
+  const [firstAdoption, retry] = await Promise.all([restored.drafts.adoptMaterialOrganization(input), restored.drafts.adoptMaterialOrganization(input)]);
+  expect(value(firstAdoption)).toEqual(value(retry));
+  expect(value(retry).bodyMarkdown).toBe('采用这段结果。');
+  expect(value(await restored.drafts.list({ filter: 'resumable' })).items.map(item => item.id)).toEqual([destination.id]);
+});
+
 test('saving a recovery copy clears the original material decisions before the original operation is retried', async () => {
   let blocked = true;
   const { api, importImage } = await setup({ ...disk, async writeAtomic(path, bytes) {

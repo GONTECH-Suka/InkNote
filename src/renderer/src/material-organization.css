@@ -1,0 +1,96 @@
+.material-organization-dialog {
+  width: min(850px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 56px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #d9ded5;
+  border-radius: 16px;
+  background: #f1f3eb;
+  color: #304538;
+  box-shadow: 0 18px 65px #18251e33;
+}
+.material-organization-dialog[open] { display: flex; flex-direction: column; }
+.material-organization-dialog::backdrop { background: #18251e66; }
+.material-organization-dialog > .generation-panel { flex: 1; }
+.material-organization-dialog .generation-heading h2 { font-size: 18px; }
+.material-organization-dialog .generation-markdown { min-height: 160px; }
+.material-review-heading, .material-review-title { display: flex; align-items: center; gap: 12px; }
+.material-review-heading { justify-content: space-between; }
+.material-review-title { flex-wrap: wrap; row-gap: 3px; }
+.material-review-heading h3 { margin: 0; font-size: 17px; }
+.material-review-title span { color: #52664c; font-size: 13px; white-space: nowrap; }
+.material-organization-task { margin-bottom: 5px; }
+.material-source-review {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+.material-source-card {
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid #dce3d4;
+  border-radius: 10px;
+  background: #fafbf6;
+}
+.material-source-card h4 { margin: 0 0 8px; font-size: 15px; }
+.material-source-card-body { display: grid; gap: 15px; min-width: 0; align-items: start; }
+.material-source-card-body.with-image { grid-template-columns: minmax(0, min(38%, 240px)) minmax(0, 1fr); }
+.material-source-thumbnails { display: grid; gap: 8px; justify-items: start; }
+.material-organization-dialog .material-preview-zoom {
+  position: relative;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: zoom-in;
+}
+.material-preview-zoom:focus-visible { outline: 2px solid #668862; outline-offset: 3px; }
+.material-preview-zoom-icon {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: #263f34ed;
+  color: white;
+  pointer-events: none;
+}
+.material-preview-zoom-icon .ui-icon { width: 14px; height: 14px; }
+.material-source-thumbnails img {
+  display: block;
+  max-width: 100%;
+  max-height: clamp(112px, 23vh, 170px);
+  border-radius: 6px;
+  object-fit: contain;
+}
+.material-source-copy { min-width: 0; overflow: auto; overflow-wrap: anywhere; }
+.material-source-copy > :first-child { margin-top: 0; }
+.material-source-copy > :last-child { margin-bottom: 0; }
+.material-source-raw { margin: 6px 0 12px; }
+.material-organization-dialog .material-send-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+}
+.material-organization-dialog .material-send-footer .generation-consent { color: #52664c; font-size: 13px; }
+.material-organization-dialog .material-send-footer .generation-send-action { flex: 0 0 auto; margin: 0; }
+.material-organization-dialog .material-send-footer .primary { min-width: 148px; min-height: 40px; }
+.material-organization-dialog .material-candidate-actions button { min-height: 40px; white-space: nowrap; }
+.material-organization-dialog .material-candidate-actions .candidate-selection-count { color: #52664c; font-size: 13px; }
+@media (max-width: 580px) {
+  .material-source-card-body.with-image { grid-template-columns: minmax(0, 1fr); }
+  .material-organization-dialog .material-send-footer { gap: 8px; padding-inline: 12px; }
+  .material-organization-dialog .material-send-footer .primary { min-width: 0; white-space: nowrap; }
+}
+@media (max-height: 700px) {
+  .material-organization-dialog .generation-heading { min-height: 52px; padding-block: 8px; }
+  .material-organization-dialog .generation-panel-scroll { padding-top: 8px; }
+}

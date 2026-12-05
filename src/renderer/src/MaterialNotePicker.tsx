@@ -4,14 +4,15 @@ import type { NoteSummary, PageCursor } from '../../shared/contracts';
 import { catalogValue } from './useNoteCatalog';
 import { Icon, IconButton } from './Icon';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ErrorPopup } from './ErrorPopup';
 import './material-note-picker.css';
 
 export type MaterialNoteTarget = { draftId: string } | { noteId: string };
 export interface CurrentMaterialNote { draftId: string; noteId: string | null; title: string }
 
-export function MaterialNotePicker({ current, busy, error, onChoose, onClose, onClearError, materialCount }: {
+export function MaterialNotePicker({ current, busy, error, onChoose, onClose, onClearError, materialCount, generated }: {
   current?: CurrentMaterialNote; busy: boolean; error: string;
-  onChoose(target: MaterialNoteTarget): void; onClose(): void; onClearError(): void; materialCount: number;
+  onChoose(target: MaterialNoteTarget): void; onClose(): void; onClearError(): void; materialCount?: number; generated?: true;
 }) {
   const dialog = useRef<HTMLDialogElement>(null), search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(''), [rows, setRows] = useState<NoteSummary[]>([]);
@@ -41,7 +42,7 @@ export function MaterialNotePicker({ current, busy, error, onChoose, onClose, on
       const page = catalogValue(await window.inknote.notes.search({ query, limit: 30, ...(next ? { cursor: next } : {}) }));
       if (number !== request.current) return;
       setRows(old => next ? [...old, ...page.items.filter(item => !old.some(row => row.id === item.id))] : page.items); setCursor(page.nextCursor);
-    } catch (cause) { if (number === request.current) setLoadError(errorMessage(cause, '笔记操作未能完成，请稍后重试。')); }
+    } catch (cause) { if (number === request.current) setLoadError(errorMessage(cause, '笔记操作未能完成，请稍后重试')); }
     finally { if (number === request.current) setLoading(false); }
   }
   useEffect(() => {
@@ -49,7 +50,7 @@ export function MaterialNotePicker({ current, busy, error, onChoose, onClose, on
     return () => { request.current++; };
   }, [query]);
   return <><dialog ref={dialog} className="material-note-picker" aria-label="加入笔记" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <header><div><h2>加入笔记</h2><p>添加到文末，之后可调整图片位置。</p></div><IconButton icon="close" label="关闭笔记选择" disabled={busy} onClick={onClose} /></header>
+    <header><div><h2>加入笔记</h2><p>{generated ? '将采用的内容追加到文末' : '添加到文末，之后可调整图片位置'}</p></div><IconButton icon="close" label="关闭笔记选择" disabled={busy} onClick={onClose} /></header>
     <label className="material-target-search"><Icon name="search" /><input ref={search} aria-label="查找目标笔记" placeholder="搜索笔记标题" maxLength={200} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
     {current && !query && <button className="material-target-current" disabled={busy} aria-label={`当前笔记：${current.title}`} onClick={event => selectTarget({ draftId: current.draftId }, current.title, event.currentTarget)}><Icon name="notes" /><span><small>当前笔记</small><strong>{current.title}</strong></span><Icon name="plus" /></button>}
     <div className="material-target-list" aria-label="目标笔记列表" aria-busy={loading || busy}>
@@ -57,8 +58,8 @@ export function MaterialNotePicker({ current, busy, error, onChoose, onClose, on
       {loading ? <p role="status">正在查找笔记…</p> : !rows.length && <p>没有找到笔记</p>}
       {cursor && <button className="material-target-more" disabled={loading || busy} onClick={() => void load(cursor)}>加载更多</button>}
     </div>
-    {!confirmation && (error || loadError) && <p className="form-error" role="alert">{error || loadError}</p>}
+    {!confirmation && <ErrorPopup message={error || loadError} onDismiss={onClearError} />}
     {loadError && <button disabled={loading || busy} onClick={() => void load()}>重试</button>}
-    {busy && <p role="status">正在加入素材…</p>}
-  </dialog>{confirmation && <ConfirmDialog title="加入这篇笔记？" confirmLabel="确认加入" tone="primary" busy={busy} error={error} onCancel={cancelConfirmation} onConfirm={() => onChoose(confirmation.target)}><p>将 <strong>{materialCount} 项素材</strong>添加到<strong>《{confirmation.title}》</strong>文末。</p></ConfirmDialog>}</>;
+    {busy && <p role="status">{generated ? '正在加入内容…' : '正在加入素材…'}</p>}
+  </dialog>{confirmation && <ConfirmDialog title="加入这篇笔记？" confirmLabel="确认加入" tone="primary" busy={busy} error={error} onCancel={cancelConfirmation} onConfirm={() => onChoose(confirmation.target)}><p>将 <strong>{generated ? '采用的 AI 内容' : `${materialCount} 项素材`}</strong>添加到<strong>《{confirmation.title}》</strong>文末</p></ConfirmDialog>}</>;
 }

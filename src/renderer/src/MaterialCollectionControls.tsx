@@ -8,29 +8,31 @@ import { resultValue } from './user-feedback';
 import { CollectionMembershipFields } from './CollectionMembershipFields';
 import './note-catalog.css';
 
-export function MaterialCollectionControls({ groups, busy, error, perform, refresh }: {
-  groups: MaterialCollection[]; busy: boolean; error: string;
-  perform(action: () => Promise<void>): Promise<boolean>; refresh(): Promise<void>;
+export function MaterialCollectionControls({ groups, busy, perform, refresh }: {
+  groups: MaterialCollection[]; busy: boolean;
+  perform(action: () => Promise<void>, reportError: (message: string) => void): Promise<boolean>; refresh(): Promise<void>;
 }) {
   const [managing, setManaging] = useState(false), [editing, setEditing] = useState<MaterialCollection | 'new' | null>(null);
   const [removing, setRemoving] = useState<MaterialCollection | null>(null), [name, setName] = useState('');
-  const create = () => { setName(''); setEditing('new'); };
+  const [error, setError] = useState('');
+  const create = () => { setError(''); setName(''); setEditing('new'); };
   function save() {
     if (!editing || busy) return;
+    setError('');
     void perform(async () => {
       if (editing === 'new') resultValue(await window.inknote.materialCollections.create({ name }));
       else resultValue(await window.inknote.materialCollections.rename({ collectionId: editing.id, name }));
       await refresh(); setEditing(null);
-    });
+    }, setError);
   }
   return <>
     <ActionMenu label="素材集操作" disabled={busy} items={[{ label: '新建素材集', onClick: create }, { label: '管理素材集', onClick: () => setManaging(true) }]} />
-    {managing && <CollectionManager<MaterialCollection> collections={groups} kind="素材集" busy={busy} onCreate={create} onRename={group => { setName(group.name); setEditing(group); }} onRemove={setRemoving} onClose={() => setManaging(false)} />}
+    {managing && <CollectionManager<MaterialCollection> collections={groups} kind="素材集" busy={busy} onCreate={create} onRename={group => { setError(''); setName(group.name); setEditing(group); }} onRemove={group => { setError(''); setRemoving(group); }} onClose={() => setManaging(false)} />}
     {editing && <ConfirmDialog title={editing === 'new' ? '新建素材集' : '重命名素材集'} confirmLabel={editing === 'new' ? '创建' : '保存名称'} focusInput tone="primary" busy={busy} error={error} onCancel={() => setEditing(null)} onConfirm={save}>
       <label className="collection-name-field">名称<input aria-label="素材集名称" value={name} maxLength={80} disabled={busy} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save(); } }} /></label></ConfirmDialog>}
     {removing && <ConfirmDialog title={`删除“${removing.name}”？`} confirmLabel="删除素材集" busy={busy} error={error} onCancel={() => setRemoving(null)} onConfirm={() => void perform(async () => {
       resultValue(await window.inknote.materialCollections.remove({ collectionId: removing.id })); await refresh(); setRemoving(null);
-    })}><p>仅删除素材集，<strong>图片素材会保留</strong>。</p></ConfirmDialog>}
+    }, setError)}><p>仅删除素材集，<strong>图片素材会保留</strong></p></ConfirmDialog>}
   </>;
 }
 

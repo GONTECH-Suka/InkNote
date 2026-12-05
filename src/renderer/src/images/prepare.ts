@@ -4,13 +4,13 @@ import { encodeOutput, loadLocalImage } from './scene';
 import { resultValue } from '../user-feedback';
 
 export async function prepareMaterialImage(material: MaterialSnapshot, range: OutputSpec['range'] = 'full'): Promise<AssetView> {
-  const response = resultValue(await window.inknote.images.prepareOutput({ spec: { materialId: material.id, editSeq: material.editSeq, range, includeAnnotations: true } }), '图片处理未完成，请核对素材后重试。');
+  const response = resultValue(await window.inknote.images.prepareOutput({ spec: { materialId: material.id, editSeq: material.editSeq, range, includeAnnotations: true } }), '图片处理未完成，请核对素材后重试');
   if (response.kind === 'ready') return response.asset;
   const ticket = response.ticket;
-  const source = resultValue(await window.inknote.runtime.getAssetUrl(ticket.sourceAsset.assetId), '原图暂时无法读取，标注与文字仍保留。请重新打开素材后重试。');
+  const source = resultValue(await window.inknote.runtime.getAssetUrl(ticket.sourceAsset.assetId), '原图读取失败，标注已保留，请重新打开素材');
   const image = await loadLocalImage(source.url);
   try {
     const bytes = await encodeOutput(ticket, image);
-    return resultValue(await window.inknote.images.completeOutput({ ticketId: ticket.ticketId, bytes }), '图片未能保存，请检查磁盘和文件夹权限后重试。');
+    return resultValue(await window.inknote.images.completeOutput({ ticketId: ticket.ticketId, bytes }), '图片未能保存，请检查磁盘和文件夹权限后重试');
   } finally { image.src = ''; }
 }

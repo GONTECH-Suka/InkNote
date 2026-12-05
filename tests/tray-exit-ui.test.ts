@@ -39,9 +39,11 @@ test('an exit with unsaved changes reveals the save prompt and cancellation keep
     expect(page.host.querySelector('[role=alertdialog]')).toBeNull();
     expect(confirmed).not.toHaveBeenCalled();
     await page.requestQuit(); await page.wait(() => Boolean(page.host.querySelector('[role=alertdialog]')));
-    await page.click('不要保存'); await page.wait(() => confirmed.mock.calls.length === 1);
+    await page.click('确认'); await page.wait(() => confirmed.mock.calls.length === 1);
     expect(page.host.querySelector('.cm-content')?.textContent).toContain('尚未保存');
     expect(page.host.querySelector('.empty-workspace')).toBeNull();
+    const notes = await page.api.notes.search({ query: 'First' }); if (!notes.ok) throw Error(notes.error.code);
+    expect(await page.api.notes.read({ noteId: notes.value.items[0].id })).toMatchObject({ ok: true, value: { bodyMarkdown: '# First\n\n尚未保存' } });
   } finally { await page.close(); }
 });
 

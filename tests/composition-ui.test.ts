@@ -59,7 +59,7 @@ test('structured adoption keeps tables whole, places content between paragraphs,
     await click('选择插入位置'); await click('仍然插入'); await click('插入位置 2');
     await click('编辑源码'); await act(async () => editor.dispatch({ changes: { from: editor.state.doc.length, insert: '\n\n手工补充' } }));
     await click('笔记预览'); expect(host.querySelector('[aria-label="插入预览"]')).toBeNull();
-    expect(host.textContent).toContain('正文已变化，请重新选择插入位置');
+    expect(host.textContent).toContain('正文已变更，请重新选择插入位置');
     expect(host.querySelector<HTMLInputElement>('[aria-label="选择内容：表格"]')!.checked).toBe(true);
     await click('设置');
     await settle(() => Boolean(host.querySelector('[aria-label="保存方式"]')));

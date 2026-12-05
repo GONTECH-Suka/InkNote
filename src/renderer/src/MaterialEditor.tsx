@@ -10,6 +10,7 @@ import { createAnnotationHistory } from './images/history';
 import { prepareMaterialImage } from './images/prepare';
 import type { OutputSpec } from '../../shared/images';
 import { Icon, IconButton } from './Icon';
+import { ErrorPopup } from './ErrorPopup';
 
 export interface MaterialEditorHandle { flush(): Promise<void>; prepareImage(): Promise<AssetView> }
 export const MaterialEditor = forwardRef<MaterialEditorHandle, {
@@ -46,14 +47,14 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
       if (JSON.stringify(snapshot) !== JSON.stringify(latest.current.annotations)) {
         const response = await window.inknote.materials.updateAnnotations({ materialId: material.id,
           expectedEditSeq: latest.current.editSeq, annotations: snapshot, source: latest.current.source });
-        if (!response.ok) throw new UserFacingError(userMessage(response.error.code, '标注未能保存，修改仍保留在当前画面。请重试保存。'));
+        if (!response.ok) throw new UserFacingError(userMessage(response.error.code, '标注保存失败，当前修改已保留，可重试'));
         latest.current = response.value; onSaved(response.value);
       }
       acknowledged.current = seq;
       setStatus(revision.current !== seq ? '标注待保存' : document.current.items.some(item => 'text' in item && !item.text.trim()) ? '请填写问题或批注' : '标注已保存'); setError('');
     });
     queue.current = task;
-    try { await task; } catch (cause) { setStatus('标注未保存'); throw new UserFacingError(errorMessage(cause, '标注未能保存，修改仍保留在当前画面。请重试保存。')); }
+    try { await task; } catch (cause) { setStatus('标注未保存'); throw new UserFacingError(errorMessage(cause, '标注保存失败，当前修改已保留，可重试')); }
   }
   async function prepareImage() { await flush(); return prepareMaterialImage(latest.current, range); }
   useImperativeHandle(ref, () => ({ flush, prepareImage }));
@@ -75,7 +76,7 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
   function redo() { const next = history.redo(); if (next) replace(next); }
   function addText(kind: 'question' | 'comment') {
     const empty = document.current.items.find(item => 'text' in item && !item.text.trim());
-    if (empty) { setActiveTextId(empty.id); setDetailsOpen(true); setTextHint('请先填写当前空白的问题或批注，再添加下一条。'); textInput.current?.focus(); return; }
+    if (empty) { setActiveTextId(empty.id); setDetailsOpen(true); setTextHint('请先填写空白的问题或批注'); textInput.current?.focus(); return; }
     change({ ...document.current, items: [...document.current.items, { id: crypto.randomUUID(), kind, text: '' }] });
   }
   const locked = readOnly || outputBusy;
@@ -84,7 +85,7 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
       onChange={event => chooseRange(event.target.value === 'full' ? 'full' : { cropId: event.target.value })}>
       <SelectValue/><option value="full">整张图片（含标注）</option>{annotations.crops.map((crop, index) => <option key={crop.cropId} value={crop.cropId}>裁剪区域 {index + 1} · {Math.ceil(crop.rect.width)}×{Math.ceil(crop.rect.height)}</option>)}
       {typeof range !== 'string' && !annotations.crops.some(crop => crop.cropId === range.cropId) && <option value={range.cropId}>该裁剪框已删除，请重新选择</option>}
-    </select></label><button disabled={locked} aria-expanded={Boolean(preview)} onClick={() => { if (preview) { setPreview(null); return; } setOutputBusy(true); setError(''); void prepareImage().then(setPreview).catch(cause => setError(errorMessage(cause, '图片暂时无法处理，请稍后重试。'))).finally(() => setOutputBusy(false)); }}>{preview ? '收起预览' : '预览效果'}</button></div>
+    </select></label><button disabled={locked} aria-expanded={Boolean(preview)} onClick={() => { if (preview) { setPreview(null); return; } setOutputBusy(true); setError(''); void prepareImage().then(setPreview).catch(cause => setError(errorMessage(cause, '图片暂时无法处理，请稍后重试'))).finally(() => setOutputBusy(false)); }}>{preview ? '收起预览' : '预览效果'}</button></div>
     {preview && <SafeImage source={`../assets/${preview.assetId}.png`} alt="已生成的笔记图片" />}
   </>;
   const textEntries = textAnnotations(annotations);
@@ -104,7 +105,8 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
     {captureLayout&&<div className="actions"><button disabled={locked} onClick={() => addText('question')}>添加整图问题</button>
       <button disabled={locked} onClick={() => addText('comment')}>添加整图批注</button></div>}
   </div>;
-  const feedback = error && <p className="form-error" role="alert">{error}<button disabled={readOnly} onClick={() => void flush().catch(cause => setError(errorMessage(cause, '图片暂时无法处理，请稍后重试。')))}>重试保存标注</button></p>;
+  const feedback = <ErrorPopup message={error} onDismiss={() => setError('')} action={readOnly ? undefined : { label: '重试保存标注',
+    onClick: () => void flush().catch(cause => setError(errorMessage(cause, '图片暂时无法处理，请稍后重试'))) }} />;
   const compactStatus = status === '标注已保存' ? '已保存' : status === '正在保存标注…' ? '保存中' : status === '标注待保存' ? '待保存' : status === '标注未保存' ? '未保存' : '待填写';
   const saveStatus = <span className={`annotation-save-status${status === '标注未保存' ? ' is-error' : status !== '标注已保存' ? ' is-pending' : ''}`} role="status" aria-label="标注保存状态" aria-atomic="true" title={status}><span aria-hidden="true" />{compactStatus}</span>;
   const canvas = <AnnotationCanvas material={material} annotations={annotations} readOnly={locked} onChange={change} undo={undo} redo={redo} canUndo={history.canUndo()} canRedo={history.canRedo()} captureLayout={captureLayout} onAddText={addText} saveStatus={captureLayout ? undefined : saveStatus} onToolChange={captureLayout ? () => setDetailsOpen(false) : undefined} />;

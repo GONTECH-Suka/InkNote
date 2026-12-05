@@ -9,16 +9,39 @@ import { hash } from '../storage/files';
 import { BusinessError } from '../errors';
 import type { createImages } from '../images';
 import { createModelTransport, modelPayload, type ApprovedModelRequest } from './transport';
-import { purposePrompt } from './prompts';
+import { MATERIAL_PROMPT, purposePrompt } from './prompts';
 import { defaultGenerationPurpose, generationInputError, generationPurposeSchema } from '../../shared/assistant';
-import { candidateBlocks, flattenBlocks, insertMarkdown, sourceDocument } from '../../shared/composition';
+import { candidateBlocks, flattenBlocks, insertMarkdown, nestMarkdownHeadings, replaceTitle, sourceDocument } from '../../shared/composition';
 import { markdownImages, markdownTitle } from '../../shared/markdown';
+import { approveMaterialGroups, materialRequestMarkdown } from '../../shared/material-organization';
 
 interface JobRow { id: string; preview_id: string; owner: string; draft_id: string | null; context_epoch: number; source_draft_seq: number; state: GenerationState; candidate_id: string; candidate_ref: string | null; error_code: string | null; test_kind: 'text' | 'vision' | null; test_result: 'success' | 'needsReview' | 'failed' | null }
 interface Preview { externalRevision?: string; view: GenerationPreview; owner: string; contextEpoch: number; sourceDraftSeq: number; assetIds: string[]; requestMarkdown: string; refs: { imageId: string; ref: string; hash: string }[] }
 const outputSchema = z.object({ title: z.string().min(1).max(300), sourceMarkdown: z.string().min(1).max(100000),
   imageReports: z.array(z.object({ imageId: z.string().max(100), state: z.enum(['readable', 'uncertain', 'unreadable']), warning: z.string().max(3000) })).max(20) });
+const materialOutputSchema = outputSchema.extend({ sourceMarkdown: z.string().max(100000).default(''),
+  materialSections: z.array(z.object({ label: z.string().max(100), markdown: z.string().max(100000) })).max(20).default([]) });
+type ModelOutput = z.infer<typeof materialOutputSchema>;
 const stripImages = (body: string) => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '[模型图片引用已省略]').replace(/\.\.\/assets\/[a-f0-9-]+\.(?:png|jpg)/gi, '[模型图片路径已省略]');
+const picture = ({ imageId, asset }: GenerationPreview['images'][number], label = imageId) => `![${label}](../assets/${asset.assetId}.${asset.mime === 'image/png' ? 'png' : 'jpg'})`;
+
+function materialCandidate(preview: GenerationPreview, groups: NonNullable<GenerationPreview['materialGroups']>, output: ModelOutput | undefined, raw: string) {
+  const sections = output?.materialSections ?? [];
+  const legacyAnswer = !sections.length && groups.length === 1 ? output?.sourceMarkdown.trim() : undefined;
+  const images = new Map(preview.images.map(image => [image.imageId, image]));
+  let complete = Boolean(legacyAnswer) || sections.length === groups.length;
+  const body = groups.map(group => {
+    const matches = sections.filter(section => section.label === group.label);
+    const answer = legacyAnswer ?? (matches.length === 1 ? matches[0].markdown.trim() : '');
+    if (!answer) complete = false;
+    const pictures = group.imageIds.map(id => picture(images.get(id)!, group.label));
+    return [`## ${group.label}`, ...pictures, nestMarkdownHeadings(group.markdown, 3),
+      answer && `### 回答\n\n${nestMarkdownHeadings(stripImages(answer), 4)}`].filter(Boolean).join('\n\n');
+  });
+  const extra = legacyAnswer ? '' : (output?.sourceMarkdown ?? raw).trim();
+  if (extra) body.push(`## ${complete ? '综合整理' : '待核对的解答'}\n\n${nestMarkdownHeadings(stripImages(extra), 3)}`);
+  return { body: replaceTitle(body.join('\n\n'), output?.title ?? '待核对的模型返回'), complete };
+}
 export function createGeneration(options: { db: Database.Database; files: LibraryFiles; images: ReturnType<typeof createImages>; getDraft(id: string): DraftSnapshot; assertOwner(owner: string, draftId: string): void; assertFileCurrent?(draftId: string): Promise<void>; externalRevision?(draftId: string): string; runtime?: ModelRuntime; transport?: ReturnType<typeof createModelTransport> }) {
   const { db, files, images, runtime } = options, transport = options.transport ?? createModelTransport();
   const previews = new Map<string, Preview>(), controllers = new Map<string, AbortController>(), pending = new Map<string, GenerationCandidate>(), persisting = new Map<string, Promise<void>>(), pendingFailures = new Set<string>();
@@ -56,23 +79,38 @@ export function createGeneration(options: { db: Database.Database; files: Librar
   async function request(preview: Preview): Promise<ApprovedModelRequest> {
     const sent = [];
     for (const [index, ref] of preview.refs.entries()) { const bytes = await files.read(ref.ref); if (!bytes || hash(bytes) !== ref.hash) throw new ModelError('PREVIEW_CORRUPTED'); const asset = preview.view.images[index].asset; sent.push({ imageId: ref.imageId, width: asset.width, height: asset.height, dataURL: `data:${asset.mime};base64,${bytes.toString('base64')}` }); }
+    if (preview.view.materialGroups) return { markdown: preview.view.markdown, template: preview.view.template, rules: preview.view.rules, taskText: preview.view.taskText, images: sent };
     let markdown = preview.requestMarkdown;
     for (const [index, id] of preview.assetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), preview.view.images.some(image => image.asset.assetId === id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
     return { markdown, template: preview.view.template, rules: preview.view.rules, taskText: preview.view.taskText, images: sent };
   }
   function candidate(job: JobRow, preview: Preview, raw: { text: string; finishReason: string | null }): GenerationCandidate {
-    let body: string, quality: GenerationCandidate['quality'] = 'valid'; const warnings: string[] = [];
-    const text = raw.text.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1'); let data: z.infer<typeof outputSchema> | undefined;
-    try { data = outputSchema.parse(JSON.parse(text)); } catch { quality = 'invalid'; warnings.push('MODEL_RESPONSE_INVALID'); }
+    let quality: GenerationCandidate['quality'] = 'valid'; const warnings: string[] = [];
+    const text = raw.text.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, '$1'); let data: ModelOutput | undefined;
+    const groups = preview.view.materialGroups;
+    try {
+      const parsed = JSON.parse(text);
+      data = groups ? materialOutputSchema.parse(parsed) : { ...outputSchema.parse(parsed), materialSections: [] };
+    } catch { quality = 'invalid'; warnings.push('MODEL_RESPONSE_INVALID'); }
     if (data) {
-      body = stripImages(data.sourceMarkdown); if (!/^#\s/m.test(body)) body = `# ${data.title}\n\n${body}`;
       const ids = preview.view.images.map(image => image.imageId);
       if (data.imageReports.length !== ids.length || new Set(data.imageReports.map(report => report.imageId)).size !== ids.length || data.imageReports.some(report => !ids.includes(report.imageId))) { quality = 'partial'; warnings.push('IMAGE_REPORTS_INCOMPLETE'); }
       for (const report of data.imageReports) if (report.state !== 'readable' || report.warning) { quality = 'partial'; warnings.push(`${report.imageId}: ${report.warning || report.state}`); }
-    } else body = `# 待核对的模型返回\n\n${stripImages(raw.text)}`;
+    }
     if (raw.finishReason !== 'stop') { if (quality !== 'invalid') quality = 'partial'; warnings.push('MODEL_OUTPUT_INCOMPLETE'); }
-    const pictures = `## 相关图片\n\n${preview.view.images.map(image => `![${image.imageId}](../assets/${image.asset.assetId}.${image.asset.mime === 'image/png' ? 'png' : 'jpg'})`).join('\n\n')}`;
-    if (preview.view.images.length) body = insertMarkdown(body, candidateBlocks(body)[0]?.from ?? body.length, pictures);
+    let body: string;
+    if (groups) {
+      const grouped = materialCandidate(preview.view, groups, data, raw.text);
+      body = grouped.body;
+      if (data && !grouped.complete) { quality = 'partial'; warnings.push('MATERIAL_ANSWERS_INCOMPLETE'); }
+    } else {
+      body = data ? stripImages(data.sourceMarkdown) : `# 待核对的模型返回\n\n${stripImages(raw.text)}`;
+      if (data && !/^#\s/m.test(body)) body = `# ${data.title}\n\n${body}`;
+      if (preview.view.images.length) {
+        const pictures = `## 相关图片\n\n${preview.view.images.map(image => picture(image)).join('\n\n')}`;
+        body = insertMarkdown(body, candidateBlocks(body)[0]?.from ?? body.length, pictures);
+      }
+    }
     return { candidateId: job.candidate_id, draftId: job.draft_id!, sourceDraftSeq: job.source_draft_seq, scope: preview.view.scope, suggestedTitle: preview.view.scope === 'partial' ? undefined : data?.title.replace(/[\r\n]+/g, ' ').trim(), bodyMarkdown: body, warnings, quality, purpose: preview.view.purpose, promptVersion: preview.view.promptVersion };
   }
   async function persist(jobId: string) {
@@ -185,17 +223,21 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         if (!parsedPurpose.success) throw new ModelError('INVALID_GENERATION_PURPOSE');
         const purpose = parsedPurpose.data, inputError = generationInputError(purpose, markdown, input.taskText, ids.length);
         if (inputError) throw new ModelError(inputError);
-        const prompt = purposePrompt(purpose, scope);
+        const prompt = draft.materialSourceGroups ? MATERIAL_PROMPT : purposePrompt(purpose, scope);
         const previewId = randomUUID(), directory = `.staging/generation/${previewId}`;
         preparing.add(previewId);
         try {
           if (ids.length) await files.ensureDirectory(directory);
           const rows: GenerationPreview['images'] = [], refs: Preview['refs'] = [];
           for (const id of ids) { const asset = await images.inspect(id); if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY'); const image = await images.read(id); if (image.bytes.byteLength > 20 * 1024 * 1024) throw new ModelError('IMAGE_TOO_LARGE'); const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`; db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref); await files.write(ref, Buffer.from(image.bytes)); rows.push({ imageId, asset }); refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)) }); }
-          const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, scope, purpose, markdown, template: prompt.template, rules: prompt.rules, taskText: input.taskText, promptVersion: prompt.version, requestBytes: 0, images: rows };
+          const materialGroups = draft.materialSourceGroups ? approveMaterialGroups(draft.bodyMarkdown, draft.materialSourceGroups, selection.ranges, new Map(rows.map(image => [image.asset.assetId, image.imageId]))) : undefined;
+          const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, scope, purpose, markdown: materialGroups ? materialRequestMarkdown(materialGroups) : markdown, template: prompt.template, rules: prompt.rules, taskText: input.taskText, promptVersion: prompt.version, requestBytes: 0, images: rows,
+            ...(materialGroups ? { materialGroups } : {}) };
           const preview = { externalRevision: options.externalRevision?.(draft.id), view, refs, owner, contextEpoch: draft.contextEpoch, sourceDraftSeq: draft.editSeq, assetIds: draft.selectedAssetIds, requestMarkdown: selection.requestMarkdown };
           view.requestBytes = Buffer.byteLength(JSON.stringify(modelPayload(config.model, await request(preview)))); if (view.requestBytes > 32 * 1024 * 1024) throw new ModelError('REQUEST_TOO_LARGE');
           options.assertOwner(owner, draft.id); if (!['active','retained'].includes(options.getDraft(draft.id).lifecycle)) throw new ModelError('GENERATION_CONTEXT_CHANGED');
+          if (materialGroups) db.prepare('UPDATE material_organizations SET selection_json=? WHERE draft_id=?')
+            .run(JSON.stringify({ blockIds, assetIds: ids, taskText: input.taskText }), draft.id);
           previews.set(previewId, preview); return view;
         } catch (cause) { await cleanupPreview(previewId).catch(() => {}); throw cause; }
         finally { preparing.delete(previewId); }

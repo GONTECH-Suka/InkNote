@@ -8,6 +8,7 @@ import { insertMarkdown, replaceTitle, imageOccurrences } from '../../shared/com
 import './composition.css';
 import { MarkdownContent } from './MarkdownContent';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ErrorPopup } from './ErrorPopup';
 import { WorkspaceMissingDialog } from './WorkspaceMissingDialog';
 import { SettingsDialog } from './SettingsDialog';
 import { GenerationDialog, type GenerationDialogHandle } from './GenerationDialog';
@@ -18,6 +19,7 @@ import { useSyncedNoteScroll } from './useSyncedNoteScroll';
 import { emptyMaterialView, materialCaptureContext } from './material-browser';
 import { MaterialBasket, type BasketHandle, type PreparedMaterialNote } from './MaterialBasket';
 import type { MaterialNoteTarget } from './MaterialNotePicker';
+import { MaterialOrganizationDialog } from './MaterialOrganizationDialog';
 import { SafeImage } from './SafeImage';
 import { Icon, IconButton } from './Icon';
 import { ActionMenu } from './ActionMenu';
@@ -29,6 +31,7 @@ import type { CaptureCompleted } from '../../shared/capture';
 import { useOpenFiles, changed, nameOf, mergeDraftResponse, type FileBuffer } from './useOpenFiles';
 import { useExternalNotes } from './useExternalNotes';
 import { ExternalChangeDialog } from './ExternalChangeDialog';
+import type { MaterialAdoption, MaterialSelection } from '../../shared/material-organization';
 
 const api = window.inknote;
 function value<T>(result: Result<T>): T { return resultValue(result); }
@@ -56,7 +59,11 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const [showBasket, setShowBasket] = useState(false), basket = useRef<BasketHandle>(null);
   const [basketSidebar, setBasketSidebar] = useState<HTMLDivElement | null>(null);
   const [materialFocus, setMaterialFocus] = useState<string | undefined>(), [captureEvent, setCaptureEvent] = useState<CaptureCompleted | null>(null);
-  const [materialInsertion, setMaterialInsertion] = useState<{ draftId: string; markdown: string } | null>(null);
+  const [materialInsertion, setMaterialInsertion] = useState<{ draftId: string; markdown: string; alreadyStaged?: true } | null>(null);
+  const [materialOrganization, setMaterialOrganization] = useState<{ draft: DraftSnapshot; leaseId: string } | null>(null);
+  const [organizationOpen, setOrganizationOpen] = useState(false);
+  const pendingMaterialAdoption = useRef<MaterialAdoption | null>(null);
+  const organizationRef = useRef(materialOrganization); organizationRef.current = materialOrganization;
   const [notice, setNotice] = useState('');
   const [arranging, setArranging] = useState(false), [sourceView, setSourceView] = useState(false);
   const [placement, setPlacement] = useState<Placement | null>(null), [placementOffset, setPlacementOffset] = useState<number | null>(null);
@@ -76,7 +83,8 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const [externalDialog, setExternalDialog] = useState<string | null>(null);
   const [recoveryCopy, setRecoveryCopy] = useState<{ draftId: string; bodyMarkdown: string; attachmentAssetIds: string[] } | null>(null);
   const externalNotes = useExternalNotes({ api, epoch: runtime?.libraryEpoch, ready: runtime?.state === 'ready', files: openFiles.all, get: id => get(id), put,
-    busy: id => busy || saving.has(id) || compositionBusy, blocked: () => inputSelecting || Boolean(placement) || Boolean(closeRequest) || settings || Boolean(externalDialog),
+    busy: id => busy || saving.has(id) || compositionBusy || pendingMaterialAdoption.current?.targetDraftId === id,
+    blocked: () => inputSelecting || Boolean(placement) || Boolean(closeRequest) || settings || Boolean(externalDialog),
     refresh, stage, cancelTimer });
   async function run(action: () => Promise<void>) { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); } }
   function cancelTimer(id: string) { const timer = timers.current.get(id); if (timer) clearTimeout(timer); timers.current.delete(id); }
@@ -106,23 +114,113 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     await attach(value(await api.drafts.open({ intent: 'create', ...(catalog.scope!=='all'&&catalog.scope!=='uncollected'?{collectionId:catalog.scope}:{}), ...(seedId ? { seedId } : {}) })));
     setShowBasket(false); const id = openFiles.active(); if (id) schedule(id);
   }
+  async function materialTarget(target: MaterialNoteTarget) {
+    let file = 'draftId' in target ? get(target.draftId) : openFiles.all().find(item => item.record.targetNoteId === target.noteId);
+    if (!file && 'noteId' in target) {
+      const record = value(await api.drafts.open({ intent: 'edit', noteId: target.noteId })); await attach(record, false); file = get(record.id);
+    }
+    if (!file) throw new UserFacingError('这篇笔记已关闭，请重新选择');
+    const id = file.record.id;
+    cancelTimer(id); await compositionTasks.current.get(id); await saves.current.get(id);
+    const fresh = get(id);
+    if (!fresh) throw new UserFacingError('这篇笔记已关闭，请重新选择');
+    if (fresh.record.activeOperationId) throw new UserFacingError('请先处理这篇笔记未完成的保存');
+    return fresh;
+  }
   async function useMaterials(seed: PreparedMaterialNote, target?: MaterialNoteTarget) {
     setBusy(true); setError('');
     try {
       if (!target) { await newNote(seed.seedId); return; }
-      let file = 'draftId' in target ? get(target.draftId) : openFiles.all().find(item => item.record.targetNoteId === target.noteId);
-      if (!file && 'noteId' in target) {
-        const record = value(await api.drafts.open({ intent: 'edit', noteId: target.noteId })); await attach(record, false); file = get(record.id);
-      }
-      if (!file) throw new UserFacingError('这篇笔记已关闭，请重新选择。');
-      const id = file.record.id;
-      cancelTimer(id); await compositionTasks.current.get(id); await saves.current.get(id);
-      if (get(id)?.record.activeOperationId) throw new UserFacingError('请先处理这篇笔记未完成的保存。');
+      const file = await materialTarget(target), id = file.record.id;
       activate(id); setShowBasket(false); setMaterialInsertion({ draftId: id, markdown: seed.insertionMarkdown });
     } finally { setBusy(false); }
   }
+  async function openMaterialOrganization(seed: PreparedMaterialNote) {
+    const active = value(await api.drafts.getMaterialOrganization({}));
+    if (active?.draft) { await resumeMaterialOrganization(active.draft); return; }
+    const result = await api.drafts.open({ intent: 'create', seedId: seed.seedId, organizeMaterials: true });
+    if (!result.ok && ['MATERIAL_ORGANIZATION_ACTIVE', 'COMMAND_RESULT_UNKNOWN'].includes(result.error.code)) {
+      const recovered = value(await api.drafts.getMaterialOrganization({}))?.draft;
+      if (recovered) { await resumeMaterialOrganization(recovered); return; }
+    }
+    await resumeMaterialOrganization(value(result));
+  }
+  async function resumeMaterialOrganization(draft: DraftSnapshot) {
+    if (organizationRef.current?.draft.id === draft.id) { closeAI(); setOrganizationOpen(true); return; }
+    const resumed = value(await api.drafts.resume({ draftId: draft.id }));
+    const session = value(await api.drafts.acquireEditor({ draftId: resumed.id }));
+    closeAI();
+    setMaterialOrganization(session); setOrganizationOpen(true);
+  }
+  async function pauseMaterialOrganization(selection?: MaterialSelection) {
+    if (pendingMaterialAdoption.current) { await reconcileMaterialAdoption(); return; }
+    const source = organizationRef.current;
+    if (source && selection) value(await api.drafts.rememberMaterialSelection({ draftId: source.draft.id, selection }));
+    setOrganizationOpen(false);
+  }
+  async function discardMaterialOrganization() {
+    if (pendingMaterialAdoption.current) { await reconcileMaterialAdoption(); return; }
+    const source = organizationRef.current;
+    if (!source) return;
+    value(await api.drafts.close({ draftId: source.draft.id, leaseId: source.leaseId, action: 'discard' }));
+    setMaterialOrganization(null); setOrganizationOpen(false);
+  }
+  async function finishMaterialAdoption(output: DraftSnapshot, input: MaterialAdoption) {
+    const file = get(output.id);
+    if (file && input.targetDraftId) {
+      put({ ...file, record: output });
+      setMaterialInsertion({ draftId: output.id, markdown: output.bodyMarkdown, alreadyStaged: true });
+    } else {
+      await attach(output);
+      schedule(output.id);
+    }
+    pendingMaterialAdoption.current = null;
+    activate(output.id); setShowBasket(false); setMaterialOrganization(null); setOrganizationOpen(false);
+  }
+  async function reconcileMaterialAdoption() {
+    const pending = pendingMaterialAdoption.current;
+    if (!pending) return;
+    const status = value(await api.drafts.getMaterialOrganization({ draftId: pending.draftId }));
+    if (status?.adopted) { await finishMaterialAdoption(status.adopted, pending); return; }
+    throw new UserFacingError('暂未确认采用结果，请再次点击原写入操作重试');
+  }
+  async function adoptMaterialOrganization(markdown: string, target?: MaterialNoteTarget) {
+    const source = organizationRef.current;
+    if (!source) return;
+    setBusy(true);
+    let existing: FileBuffer | undefined;
+    try {
+      let input = pendingMaterialAdoption.current;
+      if (input) {
+        const targetId = target && ('draftId' in target ? target.draftId : openFiles.all().find(file => file.record.targetNoteId === target.noteId)?.record.id);
+        if (input.targetDraftId !== targetId || input.markdown !== markdown) { await reconcileMaterialAdoption(); return; }
+      } else {
+        input = { draftId: source.draft.id, markdown };
+        if (target) {
+          existing = await materialTarget(target);
+          if (existing.external) throw new UserFacingError('请先处理外部修改，再继续整理');
+          const record = await stage(existing);
+          input = { ...input, targetDraftId: record.id, expectedTargetEditSeq: record.editSeq };
+        } else if (catalog.scope !== 'all' && catalog.scope !== 'uncollected') input.collectionId = catalog.scope;
+      }
+      pendingMaterialAdoption.current = input;
+      const result = await api.drafts.adoptMaterialOrganization(input);
+      if (result.ok) { await finishMaterialAdoption(result.value, input); return; }
+      if (['COMMAND_RESULT_UNKNOWN', 'SERVICE_UNAVAILABLE', 'LIBRARY_EPOCH_CHANGED'].includes(result.error.code)) {
+        await reconcileMaterialAdoption(); return;
+      }
+      const receipt = value(await api.drafts.getMaterialOrganization({ draftId: input.draftId }));
+      if (receipt?.adopted) { await finishMaterialAdoption(receipt.adopted, input); return; }
+      pendingMaterialAdoption.current = null;
+      value(result);
+    } finally {
+      if (existing && !pendingMaterialAdoption.current) schedule(existing.record.id);
+      setBusy(false);
+    }
+  }
   async function stage(file: FileBuffer) {
     const record = file.record, stored = value(await api.drafts.get({ draftId: record.id }));
+    if (pendingMaterialAdoption.current?.targetDraftId === record.id) throw new UserFacingError('正在核对素材整理的采用结果，请稍后再保存');
     if (stored.bodyMarkdown === file.text && JSON.stringify(stored.attachmentAssetIds) === JSON.stringify(record.attachmentAssetIds) &&
         JSON.stringify(stored.decisions) === JSON.stringify(record.decisions)) return stored;
     const saved = value(await api.drafts.save({ draftId: record.id, leaseId: file.leaseId, editSeq: stored.editSeq + 1,
@@ -148,7 +246,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
         const operation = value(await api.notes.save({ draftId: id, expectedEditSeq: staged.editSeq }));
         const record = value(await api.drafts.get({ draftId: id })); const latest = get(id); if (!latest) return false;
         if (operation.state !== 'saved') {
-          put({ ...latest, record: mergeDraftResponse(latest, record, initial.revision), operation, submittedRevision: initial.revision, error: '保存未完成，内容仍保留。' }); return false;
+          put({ ...latest, record: mergeDraftResponse(latest, record, initial.revision), operation, submittedRevision: initial.revision, error: '保存未完成，内容仍保留' }); return false;
         }
         const same = latest.revision === initial.revision;
         put({ ...latest, record: mergeDraftResponse(latest, record, initial.revision),
@@ -162,18 +260,19 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     })();
     saves.current.set(id, task); return task;
   }
-  async function closeFiles(ids: string[], discard = false, quit = false) {
+  async function closeFiles(ids: string[], quit = false) {
     const closed = new Set<string>();
     try {
       if (quit) await basket.current?.flush();
       for (const id of ids) {
         await saves.current.get(id); const file = get(id); if (!file) continue; cancelTimer(id);
-        if (file.record.activeOperationId) throw new UserFacingError('保存结果尚未确认，请先处理保存结果，再关闭文件。');
-        value(await api.drafts.close({ draftId: id, leaseId: file.leaseId, action: discard || !file.record.targetNoteId ? 'discard' : 'retain' }));
+        if (pendingMaterialAdoption.current?.targetDraftId === id) throw new UserFacingError('请先核对素材整理的采用结果');
+        if (file.record.activeOperationId) throw new UserFacingError('保存结果尚未确认，请先处理保存结果，再关闭文件');
+        value(await api.drafts.close({ draftId: id, leaseId: file.leaseId, action: file.record.targetNoteId ? 'retain' : 'discard' }));
         closed.add(id);
         if (!quit) replace(openFiles.all().filter(old => old.record.id !== id));
       }
-      if (quit) { if (await api.runtime.confirmClose() === false) throw new UserFacingError('截图尚未结束，请先完成或取消截图，再退出。'); return; }
+      if (quit) { if (await api.runtime.confirmClose() === false) throw new UserFacingError('截图尚未结束，请先完成或取消截图，再退出'); return; }
     } catch (cause) {
       if (quit && closed.size) {
         replace(openFiles.all().filter(file => !closed.has(file.record.id)));
@@ -189,12 +288,12 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     const dirty = ids.filter(id => { const file = get(id); return file && changed(file); });
     if (dirty.length && modeRef.current === 'auto') { for (const id of dirty) if (!await saveFile(id)) { setCloseRequest({ ids, quit }); return; } }
     else if (dirty.length) { setError(''); setCloseRequest({ ids, quit }); return; }
-    await closeFiles(ids, false, quit);
+    await closeFiles(ids, quit);
   }
   async function saveAndClose() {
     if (!closeRequest) return;
     for (const id of closeRequest.ids) { const file = get(id); if (file && changed(file) && !await saveFile(id, true)) return; }
-    await closeFiles(closeRequest.ids, false, closeRequest.quit);
+    await closeFiles(closeRequest.ids, closeRequest.quit);
   }
   async function recover(action: 'retry' | 'defer' | 'abortUnwritten' | 'saveAsNew') {
     const file = openFiles.active() ? get(openFiles.active()) : undefined; if (!file?.operation) return;
@@ -220,7 +319,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     await Promise.all([...compositionTasks.current.values()]);
     for (const file of [...openFiles.all()]) {
       await saves.current.get(file.record.id);
-      if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再更换工作区。');
+      if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再更换工作区');
       if (get(file.record.id)?.external) { await stage(get(file.record.id)!); cancelTimer(file.record.id); continue; }
       if (changed(get(file.record.id)!) && !await saveFile(file.record.id)) return;
     }
@@ -236,13 +335,13 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       await Promise.all([...compositionTasks.current.values()]);
       for (const file of [...openFiles.all()]) {
         await saves.current.get(file.record.id); cancelTimer(file.record.id);
-        if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再操作工作区数据。');
-        if (changed(get(file.record.id)!) && !await saveFile(file.record.id)) throw new UserFacingError('笔记尚未保存成功，请处理后重试。');
+        if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再操作工作区数据');
+        if (changed(get(file.record.id)!) && !await saveFile(file.record.id)) throw new UserFacingError('笔记尚未保存成功，请处理后重试');
       }
       if (kind === 'backup') {
         const result = await api.runtime.backupLibrary!();
         if (!result.ok && result.error.code === 'CANCELLED') return;
-        value(result); return '工作区备份已保存。';
+        value(result); return '工作区备份已保存';
       }
       const result = await api.runtime.importLibrary!();
       if (!result.ok && result.error.code === 'CANCELLED') return;
@@ -255,7 +354,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     try {
       if (file) {
         cancelTimer(file.record.id); await compositionTasks.current.get(file.record.id); await saves.current.get(file.record.id); cancelTimer(file.record.id);
-        if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再删除笔记。');
+        if (get(file.record.id)?.record.activeOperationId) throw new UserFacingError('请先处理未完成的保存，再删除笔记');
       }
       const cached = notes.find(note => note.id === noteId);
       if (cached?.availability === 'missing') setDeletion({ noteId, updatedAt: cached.updatedAt, fileRevision: null });
@@ -270,14 +369,14 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   }
   useEffect(() => {
     void api.runtime.getState().then(setRuntime).catch(cause => setError(errorMessage(cause)));
-    return api.runtime.onStateChanged(next => { setRuntime(next); if (initialized.current && next.libraryEpoch !== initialized.current && !next.workspaceChanged && openFiles.all().length) {
-      setStale(true); setError('编辑连接已改变，未保存内容仍在页面，请先复制内容后重新打开核对。');
+    return api.runtime.onStateChanged(next => { setRuntime(next); if (initialized.current && next.libraryEpoch !== initialized.current && !next.workspaceChanged && (openFiles.all().length || organizationRef.current)) {
+      setStale(true); setError('编辑连接已更改，请复制未保存内容后重新打开');
     } });
   }, []);
   function cancelPlacement() { placementRef.current = null; setPlacement(null); setPlacementOffset(null); }
   function closeAI() { const id = aiFileRef.current; aiFileRef.current = null; setAiFile(null); inputSelectingRef.current = false; setInputSelecting(false); cancelPlacement(); setPlacementSwitch(null); if (id) schedule(id); }
   async function prepareAI() {
-    const id = aiFileRef.current!; await compositionTasks.current.get(id)?.catch(() => {}); await saves.current.get(id); const file = get(id); if (!file) throw new UserFacingError('笔记已关闭。');
+    const id = aiFileRef.current!; await compositionTasks.current.get(id)?.catch(() => {}); await saves.current.get(id); const file = get(id); if (!file) throw new UserFacingError('笔记已关闭');
     const record = await stage(file); return { seq: record.editSeq, markdown: file.text };
   }
   async function markAdoption(jobId: string, ids: string[]) {
@@ -295,8 +394,8 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     const before = get(id)?.text, previousAttachments = JSON.stringify(get(id)?.record.attachmentAssetIds); setCompositionBusy(true);
     const task = (async () => {
       await saves.current.get(id);
-      if (openFiles.active() !== id || get(id)?.text !== before || (attachmentIds && JSON.stringify(get(id)?.record.attachmentAssetIds) !== previousAttachments)) throw new UserFacingError('正文已变化，请重新选择插入位置。');
-      if (!documentEditor.current) throw new UserFacingError('编辑器尚未就绪，请重试。');
+      if (openFiles.active() !== id || get(id)?.text !== before || (attachmentIds && JSON.stringify(get(id)?.record.attachmentAssetIds) !== previousAttachments)) throw new UserFacingError('正文已变更，请重新选择插入位置');
+      if (!documentEditor.current) throw new UserFacingError('编辑器尚未就绪，请重试');
       documentEditor.current.replace(text, attachmentIds);
       const file = get(id); if (file) await stage(file);
       if (jobId) await markAdoption(jobId, ids);
@@ -308,8 +407,13 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     if (!materialInsertion || busy) return;
     setMaterialInsertion(null);
     const file = get(materialInsertion.draftId);
-    if (!file || openFiles.active() !== file.record.id) { setError('笔记已切换，请重新加入素材。'); return; }
-    void applyComposition(insertMarkdown(file.text, file.text.length, materialInsertion.markdown)).catch(cause => setError(errorMessage(cause)));
+    if (!file || openFiles.active() !== file.record.id) { setError('笔记已切换，请重新加入素材'); return; }
+    const text = materialInsertion.alreadyStaged ? materialInsertion.markdown : insertMarkdown(file.text, file.text.length, materialInsertion.markdown);
+    void applyComposition(text).catch(cause => {
+      const latest = get(file.record.id);
+      if (materialInsertion.alreadyStaged && latest?.text === file.text) edit({ ...latest, text });
+      setError(errorMessage(cause));
+    });
   }, [materialInsertion, busy]);
   function appendCandidate(input: CandidateInsertion) {
     guardPlacement(() => {
@@ -329,17 +433,17 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   }
   async function confirmReplacement() {
     if (!replacement) return; const file = get(replacement.draftId);
-    if (!file || openFiles.active() !== replacement.draftId || file.text !== replacement.snapshot || JSON.stringify(file.record.attachmentAssetIds) !== JSON.stringify(replacement.attachments)) { setReplacement(null); setError('笔记已变化，请核对后重新发起整篇替换。'); return; }
+    if (!file || openFiles.active() !== replacement.draftId || file.text !== replacement.snapshot || JSON.stringify(file.record.attachmentAssetIds) !== JSON.stringify(replacement.attachments)) { setReplacement(null); setError('笔记已变化，请核对后重新发起整篇替换'); return; }
     try { await applyComposition(replacement.input.markdown, replacement.input.jobId, replacement.input.blockIds, []); }
     catch (cause) { setError(errorMessage(cause)); }
     finally { setReplacement(null); }
   }
   function confirmPlacement() {
     const file = openFiles.active() && get(openFiles.active()); if (!file || !placement || placementOffset === null) return;
-    if (file.text !== placement.snapshot) { cancelPlacement(); setError('正文已变化，请重新选择插入位置。'); return; }
+    if (file.text !== placement.snapshot) { cancelPlacement(); setError('正文已变更，请重新选择插入位置'); return; }
     let text = file.text, offset = placementOffset;
     const moves = placement.move ? [placement.move] : placement.moves ?? [];
-    for (const { from, to } of [...moves].sort((a,b) => b.from - a.from)) { if (placementOffset > from && placementOffset < to) { setError('请选择图片所在段落之外的位置。'); return; } text = text.slice(0, from) + text.slice(to); if (placementOffset >= to) offset -= to - from; }
+    for (const { from, to } of [...moves].sort((a,b) => b.from - a.from)) { if (placementOffset > from && placementOffset < to) { setError('请选择图片所在段落之外的位置'); return; } text = text.slice(0, from) + text.slice(to); if (placementOffset >= to) offset -= to - from; }
     const next = insertMarkdown(text, offset, placement.markdown); cancelPlacement();
     void applyComposition(next, placement.jobId, placement.blockIds).catch(cause => setError(errorMessage(cause)));
   }
@@ -355,24 +459,31 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     void run(async () => {
       const preferences = await api.preferences.get();
       if (preferences.ok) { modeRef.current = preferences.value.saveMode; setMode(preferences.value.saveMode); }
-      else setError('设置未能读取，当前使用手动保存；笔记仍可打开和编辑。');
+      else setError('设置读取失败，暂用手动保存');
       await refresh(); let cursor: PageCursor | undefined; let restored = 0;
       do {
         const page = value(await api.drafts.list({ filter: 'resumable', limit: 200, cursor })); cursor = page.nextCursor;
         for (const item of page.items) {
+          if (item.materialOrganization) {
+            const resumed = value(await api.drafts.resume({ draftId: item.id }));
+            setMaterialOrganization(value(await api.drafts.acquireEditor({ draftId: resumed.id })));
+            setOrganizationOpen(true);
+            setShowBasket(true);
+            continue;
+          }
           if (item.savedSeq === item.editSeq && !item.activeOperationId) continue;
           const record = value(await api.drafts.get({ draftId: item.id }));
           if (!record.bodyMarkdown.trim() && !record.attachmentAssetIds.length && !record.activeOperationId) continue;
           await attach(value(await api.drafts.resume({ draftId: record.id })), false); restored++;
         }
       } while (cursor);
-      if (restored) setNotice('已恢复上次未保存的内容，请在打开的文件中检查、保存或关闭。');
+      if (restored) setNotice('已恢复上次未保存的内容，请核对后保存');
     });
   }, [runtime?.state, runtime?.libraryEpoch]);
   useEffect(() => window.inknoteCapture?.onCompleted(setCaptureEvent), []);
   useEffect(() => { if (!showBasket) setMaterialFocus(undefined); }, [showBasket]);
   useEffect(() => {
-    if (!captureEvent || busy || settings || closeRequest || deletion || aiFile || runtime?.state !== 'ready') return;
+    if (!captureEvent || busy || settings || closeRequest || deletion || aiFile || organizationOpen || runtime?.state !== 'ready') return;
     const event = captureEvent; setCaptureEvent(null);
     navigate(async () => {
       await basket.current?.flush();
@@ -380,7 +491,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       else { setMaterialFocus(event.materialId); setShowBasket(true); }
       await refresh();
     });
-  }, [captureEvent, busy, settings, closeRequest, deletion, aiFile, runtime?.state]);
+  }, [captureEvent, busy, settings, closeRequest, deletion, aiFile, organizationOpen, runtime?.state]);
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandler.current = event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault(); const id = openFiles.active(); if (id && !inputSelecting && !showBasket && !settings && !closeRequest && !deletion) void saveFile(id, true);
@@ -389,7 +500,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   function showQuitWindow() { void api.desktop?.showWindow().catch(() => {}); }
   useEffect(() => { if (closeRequest?.quit) showQuitWindow(); }, [closeRequest]);
   quitHandler.current = () => {
-    if (busy) { setError('请等待当前操作完成后再关闭。'); showQuitWindow(); return; }
+    if (busy) { setError('请等待当前操作完成后再关闭'); showQuitWindow(); return; }
     const pendingPlacement = Boolean(placementRef.current) || Boolean(generationDialog.current?.hasSelection());
     navigate(async () => {
       try { await requestClose(openFiles.all().map(file => file.record.id), true); }
@@ -405,14 +516,14 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const composing = arranging || Boolean(aiFile && aiFile.id === activeId);
   useSyncedNoteScroll(documentGrid, !composing, current?.record.id);
   useEffect(() => { cancelPlacement(); setPlacementSwitch(null); setArranging(false); if (aiFileRef.current && aiFileRef.current !== activeId) closeAI(); }, [activeId]);
-  useEffect(() => { if (placement && current?.text !== placement.snapshot) { cancelPlacement(); setPlacementSwitch(null); setNotice('正文已变化，请重新选择插入位置。'); } }, [current?.text]);
+  useEffect(() => { if (placement && current?.text !== placement.snapshot) { cancelPlacement(); setPlacementSwitch(null); setNotice('正文已变更，请重新选择插入位置'); } }, [current?.text]);
   const locked = busy || inputSelecting || compositionBusy || stale || runtime?.state !== 'ready' || Boolean(current && (saving.has(current.record.id) || current.record.activeOperationId));
   const editorLocked = busy || externalNotes.reloading === current?.record.id || inputSelecting || stale || runtime?.state !== 'ready' || Boolean(current?.record.activeOperationId) || Boolean(current?.record.intent === 'append' && saving.has(current.record.id));
   if (runtime?.state !== 'ready' && !files.length) {
     const startupError = runtime?.state === 'unavailable' && runtime !== dismissedStartupError ? runtime : null;
     const missingPath = startupError?.errorCode === 'ENOENT' || startupError?.errorCode === 'ENOTDIR';
-    const welcomeError = error || (startupError && !missingPath ? userMessage(startupError.errorCode, '无法打开工作区，请检查目录和权限。') : '');
-    return <main className="welcome"><h1>InkNote</h1><p>选择一个本地文件夹保存笔记和图片。</p>
+    const welcomeError = error || (startupError && !missingPath ? userMessage(startupError.errorCode, '无法打开工作区，请检查目录和权限') : '');
+    return <main className="welcome"><h1>InkNote</h1><p>选择一个本地文件夹保存笔记和图片</p>
       <div className="welcome-actions">
         {runtime && <button className="primary" disabled={busy} onClick={() => void run(async () => {
           const result = await api.runtime.chooseLibrary();
@@ -425,22 +536,20 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
           setRuntime(value(result)); onWorkspaceChanged();
         })}>导入工作区</button>}
       </div>
-      {welcomeError ? <div className="welcome-error">
-        <div role="alert"><Icon name="info" /><span>{welcomeError}</span></div>
-        <button type="button" aria-label="关闭工作区提示" title="关闭提示" onClick={() => { setDismissedStartupError(runtime); setError(''); }}><Icon name="close" /></button>
-      </div> : missingPath && <WorkspaceMissingDialog />}
-      {desktop.state && !desktop.state.screenshotShortcutRegistered && <p role="status">截图快捷键 Ctrl + Alt + I 未能启用，可能已被其他程序占用。打开笔记库后仍可点击截图。</p>}
+      {welcomeError ? <ErrorPopup message={welcomeError} onDismiss={() => { setDismissedStartupError(runtime); setError(''); }} /> : missingPath && <WorkspaceMissingDialog />}
+      {desktop.state && !desktop.state.screenshotShortcutRegistered && <p role="status">截图快捷键 Ctrl + Alt + I 不可用，打开工作区后可手动截图</p>}
     </main>;
   }
   return <div className="app-frame"><header className="workspace-header"><div className="app-brand" aria-label="InkNote"><span>I</span><strong>InkNote</strong></div><button disabled={busy || compositionBusy || stale} onClick={() => guardInput(() => guardPlacement(() => { closeAI(); setError(''); setWorkspaceDialog(true); }))}><Icon name="folder" />更换工作区</button>
     {desktop.state && (!desktop.state.screenshotShortcutRegistered || !desktop.state.trayAvailable) && <button className="desktop-status-warning" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}><Icon name={desktop.state.screenshotShortcutRegistered ? 'help' : 'key'} />{!desktop.state.screenshotShortcutRegistered ? '截图快捷键未启用' : '托盘不可用'}</button>}
+    {materialOrganization && !organizationOpen && !disconnected && <button disabled={busy || compositionBusy} onClick={() => navigate(() => resumeMaterialOrganization(materialOrganization.draft))}><Icon name="sparkles" />继续素材整理</button>}
     </header><div className="app-shell"><Sidebar notes={notes} activeNoteId={current?.record.targetNoteId} unsavedNoteIds={files.filter(file => changed(file) && file.record.targetNoteId).map(file => file.record.targetNoteId!)}
     externalNoteIds={files.filter(file => file.external && file.record.targetNoteId).map(file => file.record.targetNoteId!)} catalog={catalog} query={query} onQuery={setQuery} mode={mode} busy={busy || disconnected} captureDisabled={busy || disconnected || !window.inknoteCapture} basketOpen={showBasket} basketTargetRef={setBasketSidebar}
     onMore={notesCursor ? () => void loadMoreNotes() : undefined} loadingMore={loadingMore}
     onNoteMenu={api.runtime.showNoteMenu ? async noteId => {
       setError('');
       try { return value(await api.runtime.showNoteMenu!({ noteId })); }
-      catch (cause) { setError(errorMessage(cause, '暂时无法打开笔记菜单。')); return 'dismissed'; }
+      catch (cause) { setError(errorMessage(cause, '暂时无法打开笔记菜单')); return 'dismissed'; }
     } : undefined}
     onNew={() => navigate(() => newNote())} onCapture={() => navigate(async () => { await basket.current?.flush(); value(await window.inknoteCapture!.begin(showBasket ? materialCaptureContext(materialView) : {})); })}
     onNotes={() => navigate(async () => { await basket.current?.flush(); setShowBasket(false); })} onBasket={() => navigate(async () => { if (showBasket) await basket.current?.flush(); setShowBasket(!showBasket); })} onOpen={id => navigate(() => openNote(id))} onDelete={id => navigate(() => requestDeletion(id))}
@@ -448,7 +557,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     {showBasket && !disconnected && <MaterialBasket ref={basket} view={materialView} onViewChange={setMaterialView} initialMaterialId={materialFocus} onBusyChange={setBusy} sidebarTarget={basketSidebar}
       currentNote={current ? { draftId: current.record.id, noteId: current.record.targetNoteId, title: nameOf(current) } : undefined}
       retainedAssetIds={[...new Set(files.flatMap(file => [...file.record.attachmentAssetIds, ...file.metadata.images.map(image => image.assetId)]))]}
-      onUse={useMaterials} />}
+      onUse={useMaterials} onOrganize={api.model ? openMaterialOrganization : undefined} />}
     {files.length > 0 && <div className="file-tabs" role="tablist" aria-label="打开的文件">{files.map(file => <div key={file.record.id} className={`file-tab ${activeId === file.record.id ? 'active' : ''}`}>
       <button role="tab" aria-selected={activeId === file.record.id} disabled={busy} onClick={() => navigate(async () => { if (!disconnected) await basket.current?.flush(); activate(file.record.id); setShowBasket(false); })}>{nameOf(file)}{changed(file) && <span className="unsaved-dot" aria-label="未保存">●</span>}</button>
       <button aria-label={`关闭${nameOf(file)}`} title="关闭文件" disabled={busy || disconnected} onClick={() => navigate(() => requestClose([file.record.id]))}>×</button></div>)}</div>}
@@ -462,7 +571,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
             ...(current.externalRecovery ? [{ label: '恢复副本', onClick: () => void run(async () => { const copy = value(await api.notes.getExternalRecovery({ draftId: current.record.id })); if (copy) setRecoveryCopy({ draftId: current.record.id, bodyMarkdown: copy.bodyMarkdown, attachmentAssetIds: copy.attachmentAssetIds }); }) }] : []),
             ...(current.record.targetNoteId ? [{ label: '删除笔记', danger: true, disabled: locked, onClick: () => navigate(() => requestDeletion(current.record.targetNoteId!)) }] : [])]} /></div>}
     </header>
-    {disconnected && current && <div className="notice error" role="alert"><span>笔记库连接不可用，当前文件以只读方式保留。请复制未保存内容，重新启动后核对文件。</span><button onClick={() => void api.runtime.copyText(current.text).then(() => setNotice('正文已复制。')).catch(() => setError('复制失败，请切换到编辑视图手动选择文字复制。'))}>复制当前笔记</button></div>}
+    {disconnected && current && <div className="notice" role="status"><span>笔记库连接中断，请复制未保存内容后重启</span><button onClick={() => void api.runtime.copyText(current.text).then(() => setNotice('正文已复制')).catch(() => setError('复制失败，请切换到编辑视图手动选择文字复制'))}>复制当前笔记</button></div>}
     {current?.external && <div className="external-change-banner" role="status"><strong>{current.external.kind === 'missing' ? '文件已被移走或删除' : current.external.kind === 'unreadable' ? '暂时无法读取文件' : '文件已在外部修改'}</strong><span>当前编辑内容已保留</span>{current.external.kind === 'missing' && api.runtime.chooseNoteFile && <button disabled={busy} onClick={() => void run(async () => {
       const chosen = await api.runtime.chooseNoteFile!(); if (!chosen.ok && chosen.error.code === 'CANCELLED') return;
       const state = value(await api.notes.reassociate({ draftId: current.record.id, relativePath: value(chosen).relativePath }));
@@ -495,10 +604,10 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
         resolutionId: crypto.randomUUID(), action: 'copy', bodyMarkdown: recoveryCopy.bodyMarkdown, attachmentAssetIds: recoveryCopy.attachmentAssetIds }));
       await attach(output.draft); setRecoveryCopy(null); await refresh();
     })}><textarea className="external-recovery-body" aria-label="恢复副本内容" readOnly value={recoveryCopy.bodyMarkdown} /></ConfirmDialog>}
-    {error && !settings && !workspaceDialog && !closeRequest && !deletion && <div className="notice error" role="alert">{error}<button onClick={() => setError('')}>收起</button></div>}
+    {!settings && !workspaceDialog && !closeRequest && !deletion && !recoveryCopy && <ErrorPopup message={error} onDismiss={() => setError('')} />}
     {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>知道了</button></div>}
     {current ? <>
-      {current.operation && <section className="notice recovery" aria-label="保存恢复"><strong>保存未完成</strong><p>内容仍在编辑器中，请处理后继续。</p>
+      {current.operation && <section className="notice recovery" aria-label="保存恢复"><strong>保存未完成</strong><p>内容仍在编辑器中，请处理后继续</p>
         {current.operation.allowedActions.includes('retry') && <button disabled={busy} onClick={() => void recover('retry')}>重试保存</button>}
         {current.operation.allowedActions.includes('saveAsNew') && <button disabled={busy} onClick={() => void recover('saveAsNew')}>另开副本</button>}
         {current.operation.allowedActions.includes('abortUnwritten') && <button disabled={busy} onClick={() => void recover('abortUnwritten')}>取消这次保存</button>}
@@ -513,21 +622,23 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
           {current.record.attachmentAssetIds.length > 0 && <section className="attachments"><h2>图片附件</h2>{current.record.attachmentAssetIds.map(id => <div key={id}><SafeImage source={`../assets/${id}.png`} alt="图片附件" /><button disabled={locked} onClick={() => edit({ ...current, record: { ...current.record, attachmentAssetIds: current.record.attachmentAssetIds.filter(assetId => assetId !== id) } })}>移除此附件</button></div>)}</section>}
         </article></section>}</div>
       </CompositionSplit>
-      <div className="document-footer"><div className="document-meta" role="status"><span>{saving.has(current.record.id) ? '正在保存…' : current.error ? `保存失败：${current.error}` : changed(current) || !current.record.targetNoteId ? '未保存' : '已保存'}</span><span>{current.text.length} 字符</span></div><button className="quiet" aria-label="保存设置" title="保存设置（Ctrl+S 随时保存）" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}>{mode === 'auto' ? '自动保存' : '手动保存'}</button></div>
+      <div className="document-footer"><div className="document-meta" role="status"><span title={current.error}>{saving.has(current.record.id) ? '正在保存…' : current.error ? '保存失败' : changed(current) || !current.record.targetNoteId ? '未保存' : '已保存'}</span><span>{current.text.length} 字符</span></div><button className="quiet" aria-label="保存设置" title="保存设置（Ctrl+S 随时保存）" onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}>{mode === 'auto' ? '自动保存' : '手动保存'}</button></div>
     </> : <section className="empty-workspace"><div className="paper-symbol">✎</div><h2>打开笔记，直接编辑</h2><p>新建笔记或点击左侧笔记</p></section>}
-    {settings && <SettingsDialog desktop={desktop} initialSection={settingsSection} mode={mode} busy={busy} error={error} onChange={next => void changeMode(next)} onClose={() => setSettings(false)} onBackup={api.runtime.backupLibrary ? () => workspaceDataAction('backup') : undefined} onImport={api.runtime.importLibrary ? () => workspaceDataAction('import') : undefined} />}
-    {workspaceDialog && <ConfirmDialog title="更换工作区？" confirmLabel={files.some(file => file.external) ? '保留修改并选择文件夹' : '保存并选择文件夹'} tone="primary" busy={busy} error={error} onCancel={() => { setWorkspaceDialog(false); setError(''); }} onConfirm={() => void run(switchWorkspace)}><p>切换后将<strong>关闭当前笔记</strong>、<strong>停止 AI 任务</strong>并保留原文件。</p></ConfirmDialog>}
+    {materialOrganization && !disconnected && <MaterialOrganizationDialog key={materialOrganization.draft.id} draft={materialOrganization.draft} open={organizationOpen} settingsOpen={settings}
+      current={current ? { draftId: current.record.id, noteId: current.record.targetNoteId, title: nameOf(current) } : undefined}
+      onDiscard={discardMaterialOrganization} onAdopt={adoptMaterialOrganization} onPause={pauseMaterialOrganization}
+      onSettings={() => { setError(''); setSettingsSection('model'); setSettings(true); }} />}
+    {settings && <SettingsDialog desktop={desktop} initialSection={settingsSection} mode={mode} busy={busy} error={error} onChange={next => void changeMode(next)} onClose={() => setSettings(false)} onBackup={api.runtime.backupLibrary ? () => workspaceDataAction('backup') : undefined} onImport={!organizationOpen && api.runtime.importLibrary ? () => workspaceDataAction('import') : undefined} />}
+    {workspaceDialog && <ConfirmDialog title="更换工作区？" confirmLabel={files.some(file => file.external) ? '保留修改并选择文件夹' : '保存并选择文件夹'} tone="primary" busy={busy} error={error} onCancel={() => { setWorkspaceDialog(false); setError(''); }} onConfirm={() => void run(switchWorkspace)}><p>切换后将<strong>关闭当前笔记</strong>、<strong>停止 AI 任务</strong>并保留原文件</p></ConfirmDialog>}
     {replacement && <ConfirmDialog title="替换整篇笔记？" confirmLabel="确认替换" busy={compositionBusy || saving.has(replacement.draftId)} error="" onCancel={() => setReplacement(null)} onConfirm={() => void confirmReplacement()}>
-      <p>将用 AI 结果<strong>替换全文</strong>，可<strong>一步撤销</strong>。</p>
+      <p>将用 AI 结果<strong>替换全文</strong>，可<strong>一步撤销</strong></p>
     </ConfirmDialog>}
     {placementSwitch && <ConfirmDialog title="尚有内容未插入" confirmLabel="放弃并切换" cancelLabel="继续原操作" tone="primary" busy={false} error=""
       onCancel={() => setPlacementSwitch(null)} onConfirm={() => { const action = placementSwitch.proceed; setPlacementSwitch(null); cancelPlacement(); action(); }}>
-      <p>当前图片或内容还在选择插入位置。继续原操作会保留所选内容和落点；放弃并切换后再处理新选择。</p>
+      <p>切换会清除当前选择和插入位置</p>
     </ConfirmDialog>}
-    {closeRequest && <ConfirmDialog title="是否保存更改？" confirmLabel="保存" alternativeLabel="不要保存" tone="primary" busy={busy} error={error}
-      onCancel={() => { setCloseRequest(null); setError(''); }} onConfirm={() => void run(saveAndClose)} onAlternative={() => void run(() => closeFiles(closeRequest.ids, true, closeRequest.quit))}>
-      <p>以下文件有未保存的内容：</p><ul>{closeRequest.ids.filter(id => get(id) && changed(get(id)!)).map(id => <li key={id}>{nameOf(get(id)!)}</li>)}</ul><p>选择“不要保存”会放弃这些更改。</p>
-    </ConfirmDialog>}
+    {closeRequest && <ConfirmDialog title="是否保存更改？" confirmLabel="确认" tone="primary" busy={busy} error={error}
+      onCancel={() => { setCloseRequest(null); setError(''); }} onConfirm={() => void run(saveAndClose)} />}
     {deletion && <ConfirmDialog title="永久删除这篇笔记？" confirmLabel="确认删除" busy={busy} error={error} onCancel={() => {
       setDeletion(null); for (const file of openFiles.all()) if (file.record.targetNoteId === deletion.noteId) schedule(file.record.id);
     }} onConfirm={() => void run(async () => {
@@ -536,6 +647,6 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       const deleted = openFiles.all().filter(file => file.record.targetNoteId === deletion.noteId); for (const file of deleted) cancelTimer(file.record.id);
       const activeDeleted = deleted.some(file => file.record.id === openFiles.active());
       replace(openFiles.all().filter(file => file.record.targetNoteId !== deletion.noteId)); if (activeDeleted) activate(openFiles.all().at(-1)?.record.id ?? null); setDeletion(null); await refresh();
-    })}><p>这篇笔记及其未保存内容会永久删除，当前没有回收站。</p><p>图片和素材会保留，不影响其他笔记。</p></ConfirmDialog>}
+    })}><p>永久删除这篇笔记及未保存内容，保留图片和素材</p></ConfirmDialog>}
   </main></div></div>;
 }

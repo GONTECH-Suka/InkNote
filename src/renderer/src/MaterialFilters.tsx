@@ -5,13 +5,13 @@ import { SelectValue } from './SelectValue';
 import { emptyNoteDates } from './note-dates';
 import { materialFilters, type MaterialBrowserView } from './material-browser';
 import { errorMessage } from './user-feedback';
+import { ErrorPopup } from './ErrorPopup';
 
-export function MaterialFilters({ view, groups, disabled, error, onApply }: {
-  view: MaterialBrowserView; groups: MaterialCollection[]; disabled: boolean; error: string;
-  onApply(view: MaterialBrowserView): Promise<boolean>;
+export function MaterialFilters({ view, groups, disabled, onApply }: {
+  view: MaterialBrowserView; groups: MaterialCollection[]; disabled: boolean;
+  onApply(view: MaterialBrowserView, reportError: (message: string) => void): Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false), [draft, setDraft] = useState(view), [validation, setValidation] = useState('');
-  const [applyFailed, setApplyFailed] = useState(false);
   const [position, setPosition] = useState({ left: 12, top: 100, maxHeight: 500 });
   const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLFormElement>(null), id = useId();
   const restoreFocus = useRef(false);
@@ -38,7 +38,7 @@ export function MaterialFilters({ view, groups, disabled, error, onApply }: {
     return () => document.removeEventListener('pointerdown', outside);
   }, [open, disabled]);
   return <div className="material-filter-control" onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) close(); }}>
-    <button ref={trigger} type="button" className={`material-filter-trigger${active ? ' is-active' : ''}`} aria-label="筛选素材" aria-description={active ? `已应用 ${active} 项筛选条件` : undefined} title={active ? `筛选素材（${active} 项条件）` : '筛选素材'} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} disabled={disabled} onClick={() => { if (open) close(); else { setDraft(view); setValidation(''); setApplyFailed(false); setOpen(true); } }}>
+    <button ref={trigger} type="button" className={`material-filter-trigger${active ? ' is-active' : ''}`} aria-label="筛选素材" aria-description={active ? `已应用 ${active} 项筛选条件` : undefined} title={active ? `筛选素材（${active} 项条件）` : '筛选素材'} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} disabled={disabled} onClick={() => { if (open) close(); else { setDraft(view); setValidation(''); setOpen(true); } }}>
       <Icon name="filter"/>{active > 0 && <span className="material-filter-count">{active}</span>}
     </button>
     {open && <form ref={panel} id={id} role="dialog" aria-label="素材筛选" className="material-filter-panel" style={position} onKeyDownCapture={event => {
@@ -48,8 +48,8 @@ export function MaterialFilters({ view, groups, disabled, error, onApply }: {
     }} onSubmit={event => {
       event.preventDefault(); if (disabled) return;
       try {
-        materialFilters(draft); setValidation(''); setApplyFailed(false);
-        void onApply(draft).then(ok => { if (ok) { restoreFocus.current = true; setOpen(false); } else setApplyFailed(true); });
+        materialFilters(draft); setValidation('');
+        void onApply(draft, setValidation).then(ok => { if (ok) { restoreFocus.current = true; setOpen(false); } });
       } catch (cause) { setValidation(errorMessage(cause)); }
     }}>
       <header><h2>筛选素材</h2><button type="button" className="material-filter-reset" disabled={disabled} onClick={() => { setDraft({ ...draft, usage: 'all', dateRange: emptyNoteDates }); setValidation(''); }}>重置</button></header>
@@ -65,7 +65,7 @@ export function MaterialFilters({ view, groups, disabled, error, onApply }: {
       )}</div>
         {draft.dateRange.preset === 'custom' && <div className="material-date-inputs"><label>开始<input type="date" aria-label="采集开始日期" min="1970-01-01" value={draft.dateRange.from} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, from: event.target.value } }); setValidation(''); }}/></label><label>结束<input type="date" aria-label="采集结束日期" min="1970-01-01" value={draft.dateRange.to} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, to: event.target.value } }); setValidation(''); }}/></label></div>}
       </fieldset>
-      {(validation || applyFailed) && <p className="form-error" role="alert">{validation || error || '筛选未能更新，请处理保存提示后重试。'}</p>}
+      <ErrorPopup message={validation} onDismiss={() => setValidation('')} />
       </div>
       <footer><button type="button" disabled={disabled} onClick={() => close(true)}>取消</button><button type="submit" className="primary" disabled={disabled}>{disabled ? '正在更新…' : '应用筛选'}</button></footer>
     </form>}

@@ -19,7 +19,7 @@ test('shortcut failure is visible in the header and settings, and retry clears i
     await page.click('截图快捷键未启用');
     const settings = page.host.querySelector('[aria-label="通用设置"]')!;
     expect(settings.textContent).toContain('Ctrl + Alt + I');
-    expect(settings.textContent).toContain('可能已被其他程序占用');
+    expect(settings.textContent).toContain('快捷键可能被占用');
     expect(settings.textContent).toContain('托盘');
     await page.click('重新尝试');
     expect(page.button('截图快捷键未启用')).toBeDefined();

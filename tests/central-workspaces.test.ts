@@ -11,6 +11,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
 import { generationFixture } from './support/generation-fixture';
+import { sourceDocument } from '../src/shared/composition';
 
 test('a previous schema-ten backup imports after adding external editing metadata', async () => {
   const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
@@ -213,6 +214,31 @@ test('backup includes completed unadopted AI results and editable material annot
   value(await api.drafts.acquireEditor({ draftId: generated.file.id }));
   expect(value(await api.generation.getCandidate({ jobId: job.jobId }))).toEqual(before);
   expect(value(await api.materials.get({ materialId: material.id })).annotations.items[0]).toMatchObject({ text: '这部分为什么重要？' });
+});
+
+test('a material organization backup restores its approved selection and unadopted result', async () => {
+  const { folder, b, dataRoot } = await fixture();
+  const f = await generationFixture({ dataRoot }); cleanups.push(() => f.close());
+  const material = value(await f.api.materials.get({ materialId: f.image.materialId }));
+  value(await f.api.materials.updateAnnotations({ materialId: material.id, expectedEditSeq: 0, source: {}, annotations: {
+    schemaVersion: 1, items: [{ id: randomUUID(), kind: 'question', text: '备份后也要保留这个问题。' }], crops: [],
+  } }));
+  const seed = value(await f.api.materials.prepareDraft({ orderedMaterialIds: [material.id], expectedEditSeqs: [1], selectedAssetIds: [f.image.asset.assetId] }));
+  const draft = value(await f.api.drafts.open({ intent: 'create', seedId: seed.seedId, organizeMaterials: true }));
+  value(await f.api.drafts.acquireEditor({ draftId: draft.id }));
+  const blockIds = sourceDocument(draft.bodyMarkdown).blocks.map(block => block.id);
+  const preview = value(await f.api.generation.prepare({ draftId: draft.id, expectedDraftSeq: 0, configRevision: f.revision,
+    selectedBlockIds: blockIds, assetIds: [f.image.asset.assetId], taskText: '比较这段变化' }));
+  const job = value(await f.api.generation.start({ previewId: preview.previewId }));
+  expect((await f.wait(job.jobId)).state).toBe('completed');
+  const source = join(folder, 'material-organization.inknote');
+  value(await f.library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  const restored = (await open(b, dataRoot, true)).connect('restored');
+  const active = value(await restored.drafts.getMaterialOrganization({}));
+  expect(active?.draft?.materialSelection).toEqual({ blockIds, assetIds: [f.image.asset.assetId], taskText: '比较这段变化' });
+  value(await restored.drafts.acquireEditor({ draftId: draft.id }));
+  expect(value(await restored.generation.getCandidate({ jobId: job.jobId })).bodyMarkdown).toContain('备份后也要保留这个问题。');
 });
 
 test('migration verifies backup file bytes before it removes the old database', async () => {

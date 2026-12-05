@@ -140,7 +140,7 @@ const assert = require('node:assert/strict');
       await page.screenshot({ path: `.cache/workspace-data-${width}.png` });
     }
     await page.getByRole('button', { name: '备份当前工作区', exact: true }).click();
-    await card.getByText('工作区备份已保存。', { exact: true }).waitFor();
+    await card.getByText('工作区备份已保存', { exact: true }).waitFor();
     assert.ok(unwrap(await current.call('notes.read', { noteId: note.noteId })).bodyMarkdown.includes('备份前手动编辑的内容'));
     await page.getByRole('button', { name: '导入工作区', exact: true }).click();
     await page.getByRole('dialog', { name: '设置', exact: true }).waitFor({ state: 'hidden' });

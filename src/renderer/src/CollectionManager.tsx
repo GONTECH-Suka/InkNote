@@ -15,7 +15,7 @@ export function CollectionManager<T extends {id:string;name:string;noteCount?:nu
       <strong>{group.name}</strong><span>{kind==='笔记集'?`${group.noteCount} 篇`:`${group.materialCount} 项`}</span>
       <IconButton icon="edit" label={`重命名${kind}：${group.name}`} disabled={busy} onClick={()=>onRename(group)}/>
       <IconButton icon="trash" label={`删除${kind}：${group.name}`} disabled={busy} onClick={()=>onRemove(group)}/>
-    </div>)}{!matches.length&&<p className="collection-selection-caption">{collections.length?'没有匹配的分组，请换个关键词。':`还没有${kind}`}</p>}</div>
+    </div>)}{!matches.length&&<p className="collection-selection-caption">{collections.length?'没有匹配的分组，请换个关键词':`还没有${kind}`}</p>}</div>
     <footer><button className="primary" disabled={busy} onClick={onClose}>完成管理</button></footer>
   </dialog>;
 }

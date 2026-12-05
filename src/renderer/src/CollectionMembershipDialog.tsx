@@ -13,7 +13,7 @@ export function CollectionMembershipDialog({notes,collections,onClose,onSaved}:{
       const edits=Object.entries(changes).map(([collectionId,included])=>({collectionId,included}));
       if(edits.length)catalogValue(await window.inknote.collections.updateMemberships({noteIds:notes.map(n=>n.id),changes:edits}));
       await onSaved();onClose();
-    })().catch(cause=>setError(errorMessage(cause, '笔记操作未能完成，请稍后重试。'))).finally(()=>setBusy(false));
+    })().catch(cause=>setError(errorMessage(cause, '笔记操作未能完成，请稍后重试'))).finally(()=>setBusy(false));
   }}><CollectionMembershipFields kind="笔记集" caption={notes.length===1?notes[0].title:`已选择 ${notes.length} 篇笔记`} busy={busy} onChange={(id,included)=>setChanges(old=>({...old,[id]:included}))} choices={collections.map(group=>{
       const count=notes.filter(note=>note.collectionIds?.includes(group.id)).length,changed=changes[group.id]!==undefined;
       const checked=changed?changes[group.id]:count===notes.length,mixed=!changed&&count>0&&count<notes.length;

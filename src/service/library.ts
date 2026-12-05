@@ -6,6 +6,8 @@ import { realpath, stat } from 'node:fs/promises';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, LibraryFiles, type FileSystem } from './storage/files';
 import { markdownImages, markdownTitle } from '../shared/markdown';
+import { insertMarkdown, sourceDocument } from '../shared/composition';
+import { legacyMaterialGroups, type MaterialAdoption, type MaterialSelection, type MaterialSourceGroup } from '../shared/material-organization';
 import { createImages } from './images';
 import { createMaterials } from './materials';
 import { createNoteCatalog } from './note-catalog';
@@ -61,7 +63,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const materialCatalog = createMaterialCatalog(db);
   const external = createExternalSync(db, files);
   const outputs = createImageOutputs(db, images);
-  const seeds = new Map<string, { owner: string; attachments: string[]; body: string; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
+  const seeds = new Map<string, { owner: string; attachments: string[]; body: string; organizationMarkdown: string; groups: MaterialSourceGroup[]; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
     if (noteId && db.prepare('SELECT note_id FROM note_deletions WHERE note_id=?').get(noteId)) fail('NOTE_DELETE_PENDING');
   };
@@ -70,6 +72,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const getDraft = (id: string): DraftSnapshot => {
     const row = db.prepare('SELECT * FROM drafts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!row) return fail('DRAFT_NOT_FOUND');
+    const organization = db.prepare('SELECT groups_json,selection_json FROM material_organizations WHERE draft_id=?').get(id) as
+      { groups_json: string | null; selection_json: string | null } | undefined;
+    const groups = organization ? organization.groups_json ? JSON.parse(organization.groups_json) as MaterialSourceGroup[] : legacyMaterialGroups(row.body_markdown as string) : undefined;
     return {
       id: row.id as string, intent: row.intent as Intent, targetNoteId: row.target_note_id as string | null,
       lifecycle: row.lifecycle as DraftSnapshot['lifecycle'], bodyMarkdown: row.body_markdown as string,
@@ -79,7 +84,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       updatedAt: row.updated_at as number,
       inputMaterialSeqs: JSON.parse(row.input_material_seqs as string),
       decisions: JSON.parse(row.decisions_json as string),
-      selectedAssetIds: [...new Set([...markdownImages(row.body_markdown as string).map(image => image.assetId),
+      ...(groups ? { materialOrganization: true as const, materialSourceGroups: groups,
+        ...(organization?.selection_json ? { materialSelection: JSON.parse(organization.selection_json) as MaterialSelection } : {}) } : {}),
+      selectedAssetIds: [...new Set(groups ? groups.flatMap(group => group.assetIds) : [...markdownImages(row.body_markdown as string).map(image => image.assetId),
         ...JSON.parse(row.attachment_asset_ids as string) as string[]])].filter(assetId => db.prepare('SELECT id FROM assets WHERE id=?').get(assetId)),
     };
   };
@@ -474,10 +481,17 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
           }),
         },
         drafts: {
-          open: (input: { intent: Intent; noteId?: string; seedId?: string; collectionId?: string }) => result(async () => {
+          open: (input: { intent: Intent; noteId?: string; seedId?: string; collectionId?: string; organizeMaterials?: true }) => result(async () => {
             const seed = input.seedId ? seeds.get(input.seedId) : undefined;
             if (input.seedId && (!seed || seed.owner !== owner || seed.expires < Date.now())) return fail('SEED_EXPIRED');
-            if (seed?.draftId) return getDraft(seed.draftId);
+            if (input.organizeMaterials && (input.intent !== 'create' || !seed?.attachments.length || input.collectionId)) return fail('INVALID_TARGET');
+            const usedSeed = () => {
+              if (!seed?.draftId) return;
+              const draft = getDraft(seed.draftId);
+              if (draft.materialOrganization !== input.organizeMaterials) return fail('INVALID_TARGET');
+              return draft;
+            };
+            const seeded = usedSeed(); if (seeded) return seeded;
             if (input.intent !== 'create' && !input.noteId) return fail('NOTE_REQUIRED');
             if (input.intent === 'create' && input.noteId) return fail('INVALID_TARGET');
             if (input.noteId) {
@@ -497,7 +511,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               if (!cached) return fail('NOTE_NOT_FOUND');
               return { id: input.noteId!, title: cached.title_cache, bodyMarkdown: cached.body_search_cache, updatedAt: cached.updated_at, images: [] } satisfies NoteView;
             }) : null;
-            if (seed?.draftId) return getDraft(seed.draftId);
+            const concurrentSeed = usedSeed(); if (concurrentSeed) return concurrentSeed;
             // File reads above yield; recheck target ownership immediately before insertion.
             if (input.noteId) {
               assertAvailable(input.noteId);
@@ -512,16 +526,23 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             }
             const draft: DraftSnapshot = {
               id: randomUUID(), intent: input.intent, targetNoteId: note?.id ?? null, lifecycle: 'active',
-              bodyMarkdown: input.intent === 'edit' ? note!.bodyMarkdown : seed?.body ?? '', attachmentAssetIds: seed?.attachments ?? [],
+              bodyMarkdown: input.organizeMaterials ? seed!.organizationMarkdown : input.intent === 'edit' ? note!.bodyMarkdown : seed?.body ?? '',
+              attachmentAssetIds: input.organizeMaterials ? [] : seed?.attachments ?? [],
               editSeq: 0, savedSeq: input.intent === 'edit' ? 0 : null, contextEpoch: 0,
               activeOperationId: null, updatedAt: Date.now(),
               inputMaterialSeqs: seed?.inputs ?? [], decisions: [], selectedAssetIds: seed?.attachments ?? [],
+              ...(input.organizeMaterials ? { materialOrganization: input.organizeMaterials } : {}),
             };
             db.transaction(()=>{db.prepare(`INSERT INTO drafts(id,intent,target_note_id,lifecycle,body_markdown,attachment_asset_ids,
               edit_seq,saved_seq,context_epoch,active_operation_id,updated_at,input_material_seqs,decisions_json)
               VALUES (@id,@intent,@targetNoteId,@lifecycle,@bodyMarkdown,@attachments,@editSeq,@savedSeq,@contextEpoch,@activeOperationId,@updatedAt,@inputs,'[]')`)
               .run({ ...draft, attachments: JSON.stringify(draft.attachmentAssetIds), inputs: JSON.stringify(draft.inputMaterialSeqs) });
               if(input.collectionId){if(input.intent!=='create')return fail('INVALID_TARGET');catalog.bindDraft(draft.id,input.collectionId);}
+              if (input.organizeMaterials) {
+                if (db.prepare(`SELECT 1 FROM material_organizations o JOIN drafts d ON d.id=o.draft_id
+                  WHERE d.lifecycle IN ('active','retained') LIMIT 1`).get()) return fail('MATERIAL_ORGANIZATION_ACTIVE');
+                db.prepare('INSERT INTO material_organizations(draft_id,groups_json) VALUES (?,?)').run(draft.id, JSON.stringify(seed!.groups));
+              }
               if (seed) {
                 const promote = db.prepare('DELETE FROM pending_captures WHERE material_id=?');
                 for (const id of seed.materialIds) { materials.get({ materialId: id }); promote.run(id); }
@@ -530,6 +551,74 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             if (seed) seed.draftId = draft.id;
             if (note) external.loaded(draft.id, note.bodyMarkdown);
             return draft;
+          }),
+          getMaterialOrganization: ({ draftId }: { draftId?: string }) => result(() => {
+            const row = (draftId ? db.prepare(`SELECT o.draft_id,o.adopted_target_id,d.lifecycle FROM material_organizations o
+              JOIN drafts d ON d.id=o.draft_id WHERE o.draft_id=?`).get(draftId) : db.prepare(`SELECT o.draft_id,o.adopted_target_id,d.lifecycle
+              FROM material_organizations o JOIN drafts d ON d.id=o.draft_id WHERE d.lifecycle IN ('active','retained') LIMIT 1`).get()) as
+              { draft_id: string; adopted_target_id: string | null; lifecycle: DraftSnapshot['lifecycle'] } | undefined;
+            if (row?.adopted_target_id) {
+              const target = getDraft(row.adopted_target_id);
+              if (['active', 'retained'].includes(target.lifecycle)) return { adopted: target };
+            }
+            return row && ['active','retained'].includes(row.lifecycle) ? { draft: getDraft(row.draft_id) } : null;
+          }),
+          rememberMaterialSelection: ({ draftId, selection }: { draftId: string; selection: MaterialSelection }) => result(() => {
+            own(draftId);
+            const source = getDraft(draftId);
+            if (!source.materialOrganization || source.lifecycle !== 'active') return fail('INVALID_TARGET');
+            const blockIds = new Set(sourceDocument(source.bodyMarkdown).all.map(block => block.id));
+            if (selection.blockIds.some(id => !blockIds.has(id)) || selection.assetIds.some(id => !source.selectedAssetIds.includes(id))) return fail('INVALID_SELECTION');
+            db.prepare('UPDATE material_organizations SET selection_json=? WHERE draft_id=?').run(JSON.stringify(selection), draftId);
+          }),
+          adoptMaterialOrganization: (input: MaterialAdoption) => result(async () => {
+            if (input.targetDraftId && (input.expectedTargetEditSeq === undefined || input.collectionId) ||
+              !input.targetDraftId && input.expectedTargetEditSeq !== undefined) return fail('INVALID_TARGET');
+            const fingerprint = hash(Buffer.from(JSON.stringify([input.targetDraftId, input.expectedTargetEditSeq, input.collectionId, input.markdown])));
+            const adopted = () => {
+              const row = db.prepare('SELECT adopted_target_id,adoption_hash FROM material_organizations WHERE draft_id=?').get(input.draftId) as
+                { adopted_target_id: string | null; adoption_hash: string | null } | undefined;
+              if (row?.adopted_target_id && row.adoption_hash === fingerprint) return getDraft(row.adopted_target_id);
+            };
+            const prior = adopted(); if (prior) return prior;
+            function verify() {
+              own(input.draftId);
+              const source = getDraft(input.draftId);
+              if (!source.materialOrganization || source.lifecycle !== 'active' || !input.markdown.trim()) return fail('INVALID_TARGET');
+              if (!input.targetDraftId) return;
+              own(input.targetDraftId);
+              const target = getDraft(input.targetDraftId);
+              if (target.materialOrganization || target.lifecycle !== 'active' || target.intent === 'append') return fail('INVALID_TARGET');
+              if (target.activeOperationId) return fail('DRAFT_LOCKED');
+              if (target.editSeq !== input.expectedTargetEditSeq) return fail('STALE_DRAFT');
+              return target;
+            }
+            const target = verify();
+            if (target?.targetNoteId) {
+              const note = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(target.targetNoteId) as { relative_path: string } | undefined;
+              if (!note) return fail('NOTE_NOT_FOUND');
+              await external.assertBaseline(target.id, note.relative_path);
+            }
+            const concurrent = adopted(); if (concurrent) return concurrent;
+            const current = verify();
+            const priorBody = current?.bodyMarkdown ?? '';
+            const markdown = insertMarkdown(priorBody, priorBody.length, input.markdown);
+            if (markdown.length > 2_000_000) return fail('REQUEST_TOO_LARGE');
+            const destinationId = current?.id ?? randomUUID();
+            db.transaction(() => {
+              const now = Date.now();
+              if (current) db.prepare('UPDATE drafts SET body_markdown=?,edit_seq=edit_seq+1,updated_at=? WHERE id=?').run(markdown, now, destinationId);
+              else {
+                db.prepare(`INSERT INTO drafts(id,intent,lifecycle,body_markdown,attachment_asset_ids,edit_seq,updated_at)
+                  VALUES (?,'create','active',?,'[]',1,?)`).run(destinationId, markdown, now);
+                if (input.collectionId) catalog.bindDraft(destinationId, input.collectionId);
+              }
+              db.prepare("UPDATE drafts SET lifecycle='discarded',context_epoch=context_epoch+1,updated_at=? WHERE id=?").run(Date.now(), input.draftId);
+              db.prepare('UPDATE material_organizations SET adopted_target_id=?,adoption_hash=? WHERE draft_id=?').run(destinationId, fingerprint, input.draftId);
+              generation.invalidateDraft(input.draftId);
+            })();
+            leases.delete(input.draftId);
+            return getDraft(destinationId);
           }),
           get: ({ draftId }: { draftId: string }) => result(() => getDraft(draftId)),
           list: ({ limit = 50, cursor }: { filter: 'resumable'; limit?: number; cursor?: PageCursor }) => result(() => {
@@ -541,7 +630,8 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             const items: DraftSummary[] = rows.slice(0, size).map(({ id }) => {
               const draft = getDraft(id);
               return { id, title: titleOf(draft.bodyMarkdown), intent: draft.intent, targetNoteId: draft.targetNoteId,
-                editSeq: draft.editSeq, savedSeq: draft.savedSeq, activeOperationId: draft.activeOperationId, updatedAt: draft.updatedAt };
+                editSeq: draft.editSeq, savedSeq: draft.savedSeq, activeOperationId: draft.activeOperationId, updatedAt: draft.updatedAt,
+                ...(draft.materialOrganization ? { materialOrganization: draft.materialOrganization } : {}) };
             });
             const last = items.at(-1);
             return { items, ...(rows.length > size && last ? { nextCursor: { updatedAt: last.updatedAt, id: last.id } } : {}) };
@@ -582,6 +672,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
           save: (input: { draftId: string; leaseId: string; editSeq: number; content: DraftContent }) => result(() => {
             own(input.draftId, input.leaseId);
             const draft = getDraft(input.draftId);
+            if (draft.materialOrganization) return fail('INVALID_TARGET');
             if (draft.activeOperationId) return fail('DRAFT_LOCKED');
             if (draft.lifecycle !== 'active') return fail('DRAFT_NOT_RESUMABLE');
             if (!Number.isSafeInteger(input.editSeq) || input.editSeq < 0) return fail('INVALID_SEQUENCE');
@@ -786,6 +877,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               .get(draftId, expectedEditSeq) as Operation | undefined;
             if (old) return operationView(old);
             const draft = getDraft(draftId);
+            if (draft.materialOrganization) return fail('INVALID_TARGET');
             if (draft.editSeq !== expectedEditSeq) return fail('STALE_DRAFT');
             if (draft.activeOperationId) return fail('DRAFT_LOCKED');
             if (draft.targetNoteId) {

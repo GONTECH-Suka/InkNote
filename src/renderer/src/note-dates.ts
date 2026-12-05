@@ -3,9 +3,9 @@ import type { NoteSearchFilter } from '../../shared/note-catalog';
 export interface NoteDateRange { preset:'all'|'today'|'7d'|'30d'|'custom';from:string;to:string }
 export const emptyNoteDates:NoteDateRange={preset:'all',from:'',to:''};
 function day(text:string){
-  const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(text);if(!match)throw new UserFacingError('请选择有效日期。');
+  const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(text);if(!match)throw new UserFacingError('请选择有效日期');
   const [year,month,date]=match.slice(1).map(Number),value=new Date(year,month-1,date);
-  if(year<1970||value.getFullYear()!==year||value.getMonth()!==month-1||value.getDate()!==date)throw new UserFacingError('请选择 1970 年及以后的有效日期。');
+  if(year<1970||value.getFullYear()!==year||value.getMonth()!==month-1||value.getDate()!==date)throw new UserFacingError('请选择 1970 年及以后的有效日期');
   return value;
 }
 export function noteDateFilter(range:NoteDateRange):Pick<NoteSearchFilter,'modifiedFrom'|'modifiedBefore'>{
@@ -15,7 +15,7 @@ export function noteDateFilter(range:NoteDateRange):Pick<NoteSearchFilter,'modif
     return {modifiedFrom:new Date(now.getFullYear(),now.getMonth(),now.getDate()-days+1).getTime(),modifiedBefore:new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime()};
   }
   const from=range.from?day(range.from):undefined,to=range.to?day(range.to):undefined;
-  if(from&&to&&from>to)throw new UserFacingError('结束日期不能早于开始日期。');
+  if(from&&to&&from>to)throw new UserFacingError('结束日期不能早于开始日期');
   return {...(from?{modifiedFrom:Math.max(0,from.getTime())}:{}),...(to?{modifiedBefore:new Date(to.getFullYear(),to.getMonth(),to.getDate()+1).getTime()}: {})};
 }
 export function noteDateLabel(range:NoteDateRange){

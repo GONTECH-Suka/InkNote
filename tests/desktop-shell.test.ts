@@ -122,7 +122,7 @@ test('background capture failure opens the workbench and reports a clear error',
     await vi.waitFor(() => expect(notice).toHaveBeenCalled());
     expect(window.visible).toBe(true);
     const calls = notice.mock.calls as unknown as [BrowserWindow, { title: string; message: string }][];
-    expect(calls[0][1]).toMatchObject({ title: '无法截图', message: '截图未能开始，请重试。' });
+    expect(calls[0][1]).toMatchObject({ title: '无法截图', message: '截图未能开始，请重试' });
   } finally { shell.dispose(); notice.mockRestore(); }
 });
 

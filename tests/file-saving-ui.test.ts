@@ -13,7 +13,7 @@ import type { Result } from '../src/shared/contracts';
 import { disk } from '../src/service/storage/files';
 function value<T>(result: Result<T>): T { if (!result.ok) throw Error(result.error.code); return result.value; }
 
-test('notes edit directly: manual Ctrl+S, persisted automatic saving, and cancel or discard on closing a dirty file', async () => {
+test('notes edit directly: manual Ctrl+S, persisted automatic saving, and confirm or cancel on closing a dirty file', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-file-ui-'));
   let pauseWrite = false, releaseWrite = () => {}, writeStarted = () => {};
   const library = await openLibrary({ selectedRoot: folder, fileSystem: { ...disk, async writeAtomic(path, bytes) {
@@ -63,11 +63,14 @@ test('notes edit directly: manual Ctrl+S, persisted automatic saving, and cancel
     await settle(() => host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
     expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain('保存期间继续输入的第二段');
     expect(button('从剪贴板加入图片')).toBeUndefined();
-    await selectMode('manual'); await type('# 文件笔记\n\n不要保存这段');
+    await selectMode('manual'); await type('# 文件笔记\n\n关闭前要保存的新内容');
     const close = host.querySelector<HTMLButtonElement>('button[aria-label="关闭文件笔记"]')!;
-    await act(async () => close.click()); expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('是否保存');
-    await click('取消'); expect(host.querySelector('.cm-content')?.textContent).toContain('不要保存这段');
-    await act(async () => close.click()); await click('不要保存'); await settle(() => !host.querySelector('.cm-content'));
+    await act(async () => close.click());
+    const prompt = host.querySelector('[role="alertdialog"]')!;
+    expect(prompt.textContent).toBe('是否保存更改？取消确认');
+    await click('取消'); expect(host.querySelector('.cm-content')?.textContent).toContain('关闭前要保存的新内容');
     expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain('保存期间继续输入的第二段');
+    await act(async () => close.click()); await click('确认'); await settle(() => !host.querySelector('.cm-content'));
+    expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain('关闭前要保存的新内容');
   } finally { releaseWrite(); await act(async () => root.unmount()); await preferences.get(); host.remove(); vi.unstubAllGlobals(); library.close(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }, 15000);

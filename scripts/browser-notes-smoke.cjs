@@ -79,7 +79,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const search=page.getByRole('textbox',{name:'搜索'+kind,exact:true});
       await search.fill('资料分组 01');await page.getByLabel('归属'+kind+'：资料分组 01',{exact:true}).check();
       await search.fill('资料分组 28');await page.getByLabel('归属'+kind+'：资料分组 28',{exact:true}).check();
-      await search.fill('不会匹配的关键词');await page.getByText('没有匹配的分组，请换个关键词。',{exact:true}).waitFor();
+      await search.fill('不会匹配的关键词');await page.getByText('没有匹配的分组，请换个关键词',{exact:true}).waitFor();
       await search.fill('');assert.equal(await page.getByLabel('归属'+kind+'：资料分组 01',{exact:true}).isChecked(),true);assert.equal(await page.getByLabel('归属'+kind+'：资料分组 28',{exact:true}).isChecked(),true);
       await page.getByRole('button',{name:'取消',exact:true}).click();
       await page.getByRole('button',{name:kind+'操作',exact:true}).click();await page.getByRole('menuitem',{name:'管理'+kind,exact:true}).click();
@@ -123,7 +123,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     const inputBeforeSettings=await page.locator('.cm-content').innerText();
     await page.getByRole('button',{name:'截图快捷键未启用',exact:true}).click();
     const desktopSettings=page.getByRole('region',{name:'桌面与截图',exact:true});
-    await desktopSettings.waitFor();assert.ok((await desktopSettings.innerText()).includes('可能已被其他程序占用'));
+    await desktopSettings.waitFor();assert.ok((await desktopSettings.innerText()).includes('快捷键可能被占用'));
     for(const width of [940,1280]){
       await page.setViewportSize({width,height:860});
       assert.ok(await desktopSettings.evaluate(node=>node.scrollWidth<=node.clientWidth),'shortcut status and retry fit their settings card');
@@ -373,16 +373,21 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.equal(await page.locator('.sidebar-panel').evaluate(node=>node.getBoundingClientRect().width),directoryWidth);
       await page.getByRole('button',{name:'粘贴图片',exact:true}).click();
       const clipboardNotice=page.locator('.basket-notice[role=status]');await clipboardNotice.waitFor();
-      assert.ok((await clipboardNotice.textContent()).includes('剪贴板里没有图片，请先复制图片或截图后再粘贴。'));
+      assert.ok((await clipboardNotice.textContent()).includes('剪贴板没有图片，请先复制图片'));
       assert.equal(await clipboardNotice.getAttribute('aria-label'),'提示','an empty clipboard uses informational feedback');
       assert.equal(await page.locator('.basket-notice[role=alert]').count(),0,'an empty clipboard is a normal hint, not an error');
       await page.screenshot({path:'.cache/clipboard-empty-feedback.png'});
       await clipboardNotice.getByRole('button',{name:'关闭提示',exact:true}).click();await clipboardNotice.waitFor({state:'hidden'});
       for(const mode of ['unknown','native']){
         await page.evaluate(mode=>{window.clipboardFailureMode=mode},mode);await page.getByRole('button',{name:'粘贴图片',exact:true}).click();
-        const feedback=page.locator('.basket-notice[role=alert]');await feedback.waitFor();
+        const feedback=page.getByRole('alertdialog',{name:'操作未完成',exact:true});await feedback.waitFor({timeout:2000});
         assert.ok(!(await feedback.textContent()).includes(mode==='unknown'?'FUTURE_CLIPBOARD_FAILURE':'SQLITE_ERROR'));
-        await feedback.getByRole('button',{name:'关闭错误提示',exact:true}).click();await feedback.waitFor({state:'hidden'});
+        assert.ok(await feedback.evaluate(node=>{const box=node.getBoundingClientRect();return node.matches(':modal')&&Math.abs(box.left+box.width/2-innerWidth/2)<1&&Math.abs(box.top+box.height/2-innerHeight/2)<1;}));
+        const dismiss=feedback.getByRole('button',{name:'知道了',exact:true});
+        assert.ok(await dismiss.evaluate(node=>node===document.activeElement));
+        if(mode==='unknown') await page.keyboard.press('Escape');else await dismiss.click();
+        await feedback.waitFor({state:'hidden'});
+        assert.ok(await page.getByRole('button',{name:'粘贴图片',exact:true}).evaluate(node=>node===document.activeElement));
         assert.equal(await page.locator('.material-card').count(),2,'clipboard failures preserve existing materials');
       }
       await page.evaluate(()=>{window.clipboardFailureMode='empty'});
@@ -391,8 +396,12 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const nameInput=page.getByRole('textbox',{name:'素材名称',exact:true});await nameInput.waitFor();
       assert.equal(await nameInput.evaluate(node=>node===document.activeElement),true);
       await nameInput.fill('  ');await page.getByRole('button',{name:'保存名称',exact:true}).click();
-      assert.ok((await page.getByRole('alertdialog').textContent()).includes('素材名称需为'));
-      await page.keyboard.press('Escape');await page.getByRole('alertdialog').waitFor({state:'hidden'});
+      const errorPopup=page.getByRole('alertdialog',{name:'操作未完成',exact:true});
+      assert.ok((await errorPopup.textContent()).includes('素材名称需为'));
+      await page.keyboard.press('Escape');await errorPopup.waitFor({state:'hidden'});
+      assert.ok(await page.getByRole('alertdialog',{name:'重命名素材',exact:true}).isVisible());
+      assert.equal(await nameInput.evaluate(node=>node===document.activeElement),true);
+      await page.keyboard.press('Escape');await page.getByRole('alertdialog',{name:'重命名素材',exact:true}).waitFor({state:'hidden'});
       assert.equal(await page.getByRole('button',{name:'图片素材 1',exact:true}).count(),1,'cancel keeps the default name');
       const customMaterialName='高等数学课堂 · 微分与积分的图像整理及重点批注 '.repeat(2).trim();
       await renameFirst.click();await nameInput.fill(customMaterialName);await nameInput.press('Enter');
@@ -627,6 +636,39 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.screenshot({path:'.cache/review-image-viewer-narrow.png'});
       await page.keyboard.press('Escape');await viewer.waitFor({state:'hidden'});await page.setViewportSize({width:1280,height:860});
       console.log('IMAGE_VIEWER_PASS: keyboard opening, zoom, narrow layout and Escape');
+      const images = [];
+      for (const [alt,width,height] of [['横向预览',1600,900],['纵向预览',500,1500]]) {
+        const bytes = await require('sharp')({create:{width,height,channels:3,background:'#789d82'}}).png().toBuffer();
+        const image = unwrap(await call('importCaptured',{importId:randomUUID(),bytes,source:{}}));
+        images.push(`![${alt}](../assets/${image.asset.assetId}.png)`);
+      }
+      await page.locator('.cm-content').press('ControlOrMeta+End');
+      await page.keyboard.insertText('\n\n'+images.join('\n\n'));
+      const previewImage = alt => page.locator('.preview img').filter({visible:true}).and(page.getByAltText(alt,{exact:true}));
+      const imageSize = async alt => {
+        const img = previewImage(alt);
+        await img.evaluate(node => node.decode());
+        return img.evaluate(node => ({width:node.clientWidth,height:node.clientHeight,ratio:node.naturalWidth/node.naturalHeight}));
+      };
+      const splitSizes = await Promise.all(['横向预览','纵向预览'].map(imageSize));
+      await page.getByRole('button',{name:'笔记预览',exact:true}).click();
+      for (const [width,height] of [[1920,1080],[940,640]]) {
+        await page.setViewportSize({width,height});
+        for (const alt of ['校验图片','横向预览','纵向预览']) {
+          const size = await imageSize(alt);
+          assert.ok(size.width <= 640 && size.height <= Math.min(height*.46,420), `${alt} stays compact at ${width} × ${height}`);
+          assert.ok(Math.abs(size.width / size.height - size.ratio) < .02, `${alt} preserves its aspect ratio`);
+          assert.ok(await previewImage(alt).evaluate(node => {
+            const image = node.getBoundingClientRect(), block = node.closest('.composition-block').getBoundingClientRect();
+            return Math.abs(image.x + image.width / 2 - block.x - block.width / 2) < 1;
+          }), `${alt} is centered in standalone preview at ${width} × ${height}`);
+        }
+        assert.equal((await imageSize('校验图片')).width,320,'small images are not enlarged');
+      }
+      await page.setViewportSize({width:1280,height:860});
+      await page.getByRole('button',{name:'分屏显示',exact:true}).click();
+      assert.deepEqual(await Promise.all(['横向预览','纵向预览'].map(imageSize)),splitSizes);
+      console.log('NOTE_IMAGE_LAYOUT_PASS: wide and tall images stay compact in standalone preview, and split-view sizes are stable');
     }
     const scrollImageBytes=await require('sharp')({create:{width:400,height:1200,channels:3,background:'#789d82'}}).png().toBuffer();
     const scrollImage=unwrap(await call('importCaptured',{importId:randomUUID(),bytes:scrollImageBytes,source:{}}));
@@ -717,7 +759,9 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content').waitFor();
     await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('保存方式',{exact:true}).selectOption('manual');await page.getByRole('button',{name:'完成',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.insertText('# 托盘退出验证\n\n保留退出前的页面。');
-    await page.evaluate(()=>window.requestQuit());await page.getByRole('alertdialog',{name:'是否保存更改？',exact:true}).waitFor();
+    const savePrompt=page.getByRole('alertdialog',{name:'是否保存更改？',exact:true});
+    await page.evaluate(()=>window.requestQuit());await savePrompt.waitFor();
+    assert.equal(await savePrompt.textContent(),'是否保存更改？取消确认');
     await page.waitForFunction(()=>window.quitReveals===1);assert.equal(await page.evaluate(()=>window.quitConfirmations),0);
     await page.getByRole('button',{name:'取消',exact:true}).click();assert.match(await page.locator('.cm-content').innerText(),/保留退出前的页面/);
     await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();

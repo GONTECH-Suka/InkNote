@@ -10,7 +10,7 @@ test('pasting an empty clipboard explains what to do without exposing a service 
     window.inknote.runtime.importClipboard = async () => ({ ok: false, error: { code: 'CLIPBOARD_IMAGE_EMPTY', messageKey: 'CLIPBOARD_IMAGE_EMPTY', actions: [] } });
     await p.click('打开素材篮'); await p.click('粘贴图片');
     await p.wait(() => Boolean(p.host.querySelector('.basket-notice[role="status"]')));
-    expect(p.host.querySelector('.basket-notice[role="status"]')!.textContent).toContain('剪贴板里没有图片，请先复制图片或截图后再粘贴。');
+    expect(p.host.querySelector('.basket-notice[role="status"]')!.textContent).toContain('剪贴板没有图片，请先复制图片');
     expect(p.host.querySelector('.basket-notice[role="status"]')!.getAttribute('aria-label')).toBe('提示');
     expect(p.host.querySelector('[role="alert"]')).toBeNull();
     expect(p.host.textContent).not.toContain('CLIPBOARD_IMAGE_EMPTY');
@@ -32,11 +32,12 @@ test.each(['service error', 'rejected request'])('note search keeps technical fa
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '关键词');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await p.wait(() => Boolean(p.host.querySelector('.catalog-error')));
-    expect(p.host.querySelector('.catalog-error')!.textContent).not.toContain(raw);
-    expect(p.host.querySelector('.catalog-error')!.textContent).toContain('请稍后重试');
+    await p.wait(() => Boolean(p.host.querySelector('.error-popup[open]')));
+    expect(p.host.querySelector('.error-popup')!.textContent).not.toContain(raw);
+    expect(p.host.querySelector('.error-popup')!.textContent).toContain('请稍后重试');
+    await p.click('知道了');
     window.inknote.notes.search = search;
-    await p.click('清空筛选'); await p.wait(() => !p.host.querySelector('.catalog-error'));
+    await p.click('清空筛选'); await p.wait(() => !p.host.querySelector('.error-popup'));
     expect(p.host.querySelectorAll('.list-item')).toHaveLength(2);
   } finally { window.inknote.notes.search = search; await p.close(); }
 });
@@ -48,8 +49,8 @@ test('unknown model configuration errors use a friendly fallback', async () => {
   try {
     window.inknote.model = { getConfiguration: async () => ({ ok: false, error: { code: raw, messageKey: raw, actions: [] } }), configure: unused, test: unused, getTest: unused, cancelTest: unused };
     await p.click('设置'); await p.click('模型服务');
-    await p.wait(() => Boolean(p.host.querySelector('.model-config-feedback[role="alert"]')));
-    const message = p.host.querySelector('.model-config-feedback[role="alert"]')!.textContent!;
+    await p.wait(() => Boolean(p.host.querySelector('.settings-dialog .error-popup[open]')));
+    const message = p.host.querySelector('.settings-dialog .error-popup [role="alert"]')!.textContent!;
     expect(message).not.toContain(raw);
     expect(message).toContain('请稍后重试或检查模型设置');
   } finally { await p.close(); }
@@ -88,7 +89,7 @@ test.each(['unrecognized result', 'native exception', 'localized native exceptio
     await p.wait(() => Boolean(p.host.querySelector('.confirm-dialog [role="alert"]')));
     const message = p.host.querySelector('.confirm-dialog [role="alert"]')!.textContent!;
     expect(message).not.toContain(raw);
-    expect(message).toContain('操作未能完成，请稍后重试。');
+    expect(message).toContain('操作未能完成，请稍后重试');
     expect(p.button('保存并选择文件夹').disabled).toBe(false);
   } finally { await p.close(); }
 });

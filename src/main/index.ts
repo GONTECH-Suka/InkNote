@@ -408,6 +408,6 @@ await window.loadURL(uiUrl);
 }
 void boot().catch(async cause => {
   if (testMode) await writeFile(join(process.cwd(), '.cache/main-startup-error.txt'), String(cause?.stack ?? cause));
-  else dialog.showErrorBox('InkNote', '应用启动失败，请检查本地运行环境后重试。');
+  else dialog.showErrorBox('InkNote', '应用启动失败，请检查本地运行环境后重试');
   app.exit(1);
 });

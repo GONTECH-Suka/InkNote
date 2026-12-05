@@ -13,10 +13,10 @@ import { MaterialAnnotationToolbar,type AnnotationTool } from './MaterialAnnotat
 type Tool = AnnotationTool;
 const toolNames: Record<Tool, string> = { select: '移动', pen: '画笔', rect: '画框', highlight: '高亮', crop: '裁剪范围', question: '提问', comment: '批注' };
 const toolHints: Record<Tool, string> = {
-  select: '拖动已有标注；框线与裁剪框可拖动边角调整大小。', pen: '按住鼠标划线或圈出重点。',
-  rect: '拖动鼠标画出方框。', highlight: '拖动鼠标，给一片区域加上高亮。',
-  crop: '拖动框选笔记使用的图片范围，原图会保留。', question: '拖动框选要提问的区域，再填写问题。',
-  comment: '拖动框选要说明的区域，再填写批注。',
+  select: '拖动标注可移动，拖动边角可调整框的大小', pen: '按住鼠标划线或圈出重点',
+  rect: '拖动鼠标画出方框', highlight: '拖动鼠标添加高亮',
+  crop: '拖动框选笔记使用的图片范围，原图会保留', question: '拖动框选要提问的区域，再填写问题',
+  comment: '拖动框选要说明的区域，再填写批注',
 };
 export interface CaptureCanvasLayout { scale: number; toolbar: HTMLElement | null }
 export function AnnotationCanvas({ material, annotations, readOnly, onChange, undo, redo, canUndo, canRedo, captureLayout, onToolChange,onAddText,saveStatus }: {
@@ -46,10 +46,10 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
     let active = true; let loaded: HTMLImageElement | null = null;
     setImage(null); setError('');
     void window.inknote.runtime.getAssetUrl(material.originalAssetId).then(async response => {
-      if (!response.ok) throw new UserFacingError('原图缺失或不可读，文字和标注仍保留。');
+      if (!response.ok) throw new UserFacingError('原图缺失或不可读，文字和标注仍保留');
       loaded = await loadLocalImage(response.value.url);
       if (active) setImage(loaded); else loaded.src = '';
-    }).catch(cause => { if (active) setError(errorMessage(cause, '图片暂时无法读取，请重新打开后重试。')); });
+    }).catch(cause => { if (active) setError(errorMessage(cause, '图片暂时无法读取，请重新打开后重试')); });
     return () => { active = false; if (loaded) loaded.src = ''; };
   }, [material.originalAssetId, retry]);
   const rectFor = (start: Point, end: Point): RectPx => pixelCrop({ x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
