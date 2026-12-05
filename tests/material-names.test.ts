@@ -16,7 +16,7 @@ test('material names persist across reopening without changing the image or anno
     const api = library.connect('first');
     const image = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: '#fff' } }).png().toBuffer() }));
     const before = value(await api.materials.get({ materialId: image.materialId }));
-    expect(before.name).toMatch(/^截图 \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}$/);
+    expect(before.name).toMatch(/^Screenshot \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}$/);
     const renamed = value(await api.materials.rename({ materialId: before.id, name: '  数学课 · 导数图解  ', expectedName: before.name }));
     expect(renamed.name).toBe('数学课 · 导数图解');
     expect(renamed).toMatchObject({ originalAssetId: before.originalAssetId, editSeq: before.editSeq, stateSeq: before.stateSeq, annotations: before.annotations });
@@ -34,12 +34,12 @@ test('default names describe capture time and clipboard origin and survive idemp
   try {
     const api = library.connect('test'), bytes = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#fff' } }).png().toBuffer();
     const image = value(await library.importCaptured({ importId: randomUUID(), bytes }));
-    expect(value(await api.materials.get({ materialId: image.materialId })).name).toBe('截图 2026-12-03 14-30-25');
+    expect(value(await api.materials.get({ materialId: image.materialId })).name).toBe('Screenshot 2026-12-03 14-30-25');
     const pasted = value(await library.importCaptured({ importId: randomUUID(), bytes, importKind: 'clipboard' }));
-    expect(value(await api.materials.get({ materialId: pasted.materialId })).name).toBe('粘贴图片 2026-12-03 14-30-25');
+    expect(value(await api.materials.get({ materialId: pasted.materialId })).name).toBe('Clipboard Image 2026-12-03 14-30-25');
     clock.mockReturnValue(new Date(2026, 11, 4).getTime());
     value(await library.importCaptured({ importId: image.materialId, bytes }));
-    expect(value(await api.materials.get({ materialId: image.materialId })).name).toBe('截图 2026-12-03 14-30-25');
+    expect(value(await api.materials.get({ materialId: image.materialId })).name).toBe('Screenshot 2026-12-03 14-30-25');
   } finally { clock.mockRestore(); library.close(); await rm(root, { recursive: true, force: true }); }
 });
 

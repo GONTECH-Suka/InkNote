@@ -23,7 +23,7 @@ function cleanOutput(target: 'main' | 'preload' | 'renderer') {
 
 export default defineConfig({
   main: { plugins: [cleanOutput('main')], build: { outDir: resolve('out/main'), emptyOutDir: true, rollupOptions: { output: { interop: 'auto' }, input: {
-    index: resolve('src/main/index.ts'), service: resolve('src/service/entry.ts'),
+    index: resolve('src/main/index.ts'), service: resolve('src/service/entry.ts'), 'terminal-worker': resolve('src/main/terminal-worker.ts'),
   } } } },
   preload: { plugins: [cleanOutput('preload')], build: { outDir: resolve('out/preload'), emptyOutDir: true, externalizeDeps: false, rollupOptions: { input: resolve('src/preload/index.ts') } } },
   renderer: { root: 'src/renderer', plugins: [react(), cleanOutput('renderer')], build: { outDir: resolve('out/renderer'), emptyOutDir: true, minify: 'esbuild', rollupOptions: {

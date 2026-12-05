@@ -18,10 +18,12 @@ files:
   - '!node_modules/better-sqlite3/prebuilds/darwin-*.node'
   - '!node_modules/better-sqlite3/prebuilds/linux*.node'
   - '!node_modules/better-sqlite3/prebuilds/win32-arm64.node'
+  - '!node_modules/node-pty/**/*.pdb'
 asarUnpack:
   - node_modules/better-sqlite3/**
   - node_modules/sharp/**
   - node_modules/@img/**
+  - node_modules/node-pty/**
 win:
   icon: resources/inknote.ico
   target: nsis

@@ -13,7 +13,12 @@
 .capture-details .material-text-heading>.icon-button.text-delete{width:26px;height:26px;flex-basis:26px;padding:5px}
 .capture-details .material-text-validation{padding:6px 8px;font-size:12px;margin-bottom:5px}
 .capture-floating-toolbar .annotation-text-header{flex-wrap:wrap}
-.capture-floating-toolbar{padding:7px 10px}
+.capture-floating-toolbar{padding:0;overflow:visible}
+.capture-toolbar-content{overflow:auto;max-height:calc(100vh - 18px);padding:7px 10px}
+.capture-toolbar-content .annotation-tools{padding-right:44px}
+.capture-floating-toolbar .capture-panel-move{position:absolute;z-index:5;top:7px;right:10px;display:grid;place-items:center;width:34px;height:28px;padding:4px;color:#456348;background:#edf1e9;border-color:#d9e3d6;cursor:grab;touch-action:none;user-select:none}
+.capture-floating-toolbar .capture-panel-move:hover,.capture-floating-toolbar .capture-panel-move:active{background:#dce8d8}
+.capture-floating-toolbar .capture-panel-move:active{cursor:grabbing}
 .capture-floating-toolbar .annotation-instructions{margin-top:4px}
 .capture-floating-toolbar .capture-finish{padding-top:4px}
 .capture-floating-toolbar .capture-name{display:flex;align-items:center;gap:6px;margin-right:auto;min-width:0;max-width:44%;padding:4px 5px;border:0;background:transparent;color:var(--ink-text)}

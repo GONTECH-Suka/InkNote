@@ -14,6 +14,6 @@ test('production builds remove obsolete artifacts from every output directory', 
     const pkg = JSON.parse(await readFile('node_modules/electron-vite/package.json', 'utf8'));
     await run(process.execPath, [resolve('node_modules/electron-vite', pkg.bin['electron-vite']), 'build'], { windowsHide: true });
     for (const marker of markers) await assert.rejects(stat(marker), { code: 'ENOENT' });
-    for (const file of ['main/index.js', 'main/service.js', 'preload/index.js', 'renderer/index.html']) assert.ok((await stat(join(root, file))).size > 0);
+    for (const file of ['main/index.js', 'main/service.js', 'main/terminal-worker.js', 'preload/index.js', 'renderer/index.html']) assert.ok((await stat(join(root, file))).size > 0);
   } finally { for (const marker of markers) await rm(marker, { force: true }); }
 });

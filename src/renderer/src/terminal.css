@@ -1,0 +1,52 @@
+.terminal-dock {
+  flex: none;
+  min-width: 0;
+  position: relative;
+  border-top: 1px solid var(--ink-line, #dce1d6);
+  background: #f0f2eb;
+}
+.terminal-dock[hidden], .terminal-panes[hidden], .terminal-pane[hidden] { display: none; }
+.terminal-bar {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 12px;
+  gap: 8px;
+}
+.terminal-toggle, .terminal-actions { display: inline-flex; align-items: center; gap: 6px; }
+.terminal-toggle, .terminal-actions { flex: none; }
+.terminal-toggle {
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-text);
+}
+.terminal-toggle[aria-expanded=true] { background: #e2ebde; }
+.terminal-toggle .ui-icon { width: 16px; height: 16px; }
+.terminal-running-dot { width: 6px; height: 6px; border-radius: 50%; background: #41674b; }
+.terminal-tabs { display: flex; flex: 1; gap: 4px; min-width: 0; overflow: auto hidden; scrollbar-width: thin; }
+.terminal-tabs [role=tab] { flex: none; padding: 4px 10px; font-size: 13px; white-space: nowrap; border: 1px solid transparent; background: transparent; }
+.terminal-tabs [role=tab][aria-selected=true] { color: #294b38; border-color: #ccd9c8; background: #fffefa; }
+.terminal-tabs [role=tab]:focus-visible { outline: 2px solid #587d60; outline-offset: -2px; }
+.terminal-actions .icon-button { width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 5px; background: transparent; }
+.terminal-divider { position: absolute; z-index: 1; inset: -4px 0 auto; height: 7px; cursor: row-resize; touch-action: none; }
+.terminal-divider::after { content: ''; display: block; margin: 2px auto 0; width: 28px; height: 2px; border-radius: 2px; background: #879b86; }
+.terminal-divider:hover, .terminal-divider:focus-visible { background: #709274; outline: none; }
+.terminal-panes { max-height: 55vh; }
+.terminal-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 6px 10px 8px;
+  background: #202823;
+  color: #e5ece4;
+}
+.terminal-surface { flex: 1; min-height: 0; min-width: 0; }
+.terminal-surface:focus-within { outline: 1px solid #709274; outline-offset: 2px; }
+.terminal-surface > .xterm { height: 100%; }
+.terminal-message { font-size: 13px; color: #ebd2a6; padding: 3px 0 5px; }
+.terminal-message:has(button) { display: flex; align-items: center; gap: 10px; }
+.terminal-message button { padding: 3px 7px; background: #36443a; color: #e5ece4; border-color: #55695a; font-size: 13px; }

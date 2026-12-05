@@ -33,6 +33,7 @@ import type { CaptureCompleted } from '../../shared/capture';
 import { useOpenFiles, changed, nameOf, mergeDraftResponse, type FileBuffer } from './useOpenFiles';
 import { useExternalNotes } from './useExternalNotes';
 import { ExternalChangeDialog } from './ExternalChangeDialog';
+import { TerminalDock } from './TerminalDock';
 import type { MaterialAdoption, MaterialSelection } from '../../shared/material-organization';
 
 const api = window.inknote;
@@ -58,6 +59,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const [closeRequest, setCloseRequest] = useState<{ ids: string[]; quit: boolean } | null>(null);
   const [deletion, setDeletion] = useState<{ noteId: string; updatedAt: number; fileRevision?: string | null } | null>(null);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
+  const [terminalActive, setTerminalActive] = useState(false);
   const [materialView, setMaterialView] = useState(emptyMaterialView);
   const [showBasket, setShowBasket] = useState(false), basket = useRef<BasketHandle>(null);
   const [basketSidebar, setBasketSidebar] = useState<HTMLDivElement | null>(null);
@@ -496,7 +498,8 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     });
   }, [captureEvent, busy, settings, closeRequest, deletion, aiFile, organizationOpen, runtime?.state]);
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
-  keyHandler.current = event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+  keyHandler.current = event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' &&
+    !(event.target instanceof Element && event.target.closest('.terminal-surface'))) {
     event.preventDefault(); const id = openFiles.active(); if (id && !inputSelecting && !showBasket && !settings && !closeRequest && !deletion) void saveFile(id, true);
   } };
   const quitHandler = useRef<() => void>(() => {});
@@ -627,12 +630,13 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       </CompositionSplit>
       <div className="document-footer"><div className="document-meta" role="status"><span title={current.error}>{saving.has(current.record.id) ? t('正在保存…') : current.error ? t('保存失败') : changed(current) || !current.record.targetNoteId ? t('未保存') : t('已保存')}</span><span>{current.text.length}{t(' 字符')}</span></div><button className="quiet" aria-label={t('保存设置')} title={t('保存设置（Ctrl+S 随时保存）')} onClick={() => { setError(''); setSettingsSection('general'); setSettings(true); }}>{mode === 'auto' ? t('自动保存') : t('手动保存')}</button></div>
     </> : <section className="empty-workspace"><div className="paper-symbol">✎</div><h2>{t('打开笔记，直接编辑')}</h2><p>{t('新建笔记或点击左侧笔记')}</p></section>}
+    {api.terminal && <TerminalDock api={api.terminal} available={!disconnected && !showBasket} noteId={current?.record.targetNoteId ?? undefined} onActiveChange={setTerminalActive} />}
     {materialOrganization && !disconnected && <MaterialOrganizationDialog key={materialOrganization.draft.id} draft={materialOrganization.draft} open={organizationOpen} settingsOpen={settings}
       current={current ? { draftId: current.record.id, noteId: current.record.targetNoteId, title: nameOf(current) } : undefined}
       onDiscard={discardMaterialOrganization} onAdopt={adoptMaterialOrganization} onPause={pauseMaterialOrganization}
       onSettings={() => { setError(''); setSettingsSection('model'); setSettings(true); }} />}
     {settings && <SettingsDialog desktop={desktop} initialSection={settingsSection} mode={mode} busy={busy} error={error} onChange={next => void changeMode(next)} onClose={() => setSettings(false)} onBackup={api.runtime.backupLibrary ? () => workspaceDataAction('backup') : undefined} onImport={!organizationOpen && api.runtime.importLibrary ? () => workspaceDataAction('import') : undefined} />}
-    {workspaceDialog && <ConfirmDialog title={t('更换工作区？')} confirmLabel={files.some(file => file.external) ? t('保留修改并选择文件夹') : t('保存并选择文件夹')} tone="primary" busy={busy} error={error} onCancel={() => { setWorkspaceDialog(false); setError(''); }} onConfirm={() => void run(switchWorkspace)}><p>{t('切换后将')}<strong>{t('关闭当前笔记')}</strong>{t('、')}<strong>{t('停止 AI 任务')}</strong>{t('并保留原文件')}</p></ConfirmDialog>}
+    {workspaceDialog && <ConfirmDialog title={t('更换工作区？')} confirmLabel={files.some(file => file.external) ? t('保留修改并选择文件夹') : t('保存并选择文件夹')} tone="primary" busy={busy} error={error} onCancel={() => { setWorkspaceDialog(false); setError(''); }} onConfirm={() => void run(switchWorkspace)}><p>{t('切换后将')}<strong>{t('关闭当前笔记')}</strong>{t('、')}<strong>{t('停止 AI 任务')}</strong>{terminalActive && <>{t('、')}<strong>{t('结束所有终端')}</strong></>}{t('并保留原文件')}</p></ConfirmDialog>}
     {replacement && <ConfirmDialog title={t('替换整篇笔记？')} confirmLabel={t('确认替换')} busy={compositionBusy || saving.has(replacement.draftId)} error="" onCancel={() => setReplacement(null)} onConfirm={() => void confirmReplacement()}>
       <p>{t('将用 AI 结果')}<strong>{t('替换全文')}</strong>{t('，可')}<strong>{t('一步撤销')}</strong></p>
     </ConfirmDialog>}

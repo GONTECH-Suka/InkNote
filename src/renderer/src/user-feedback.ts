@@ -193,7 +193,10 @@ const messages: Record<string, string> = {
   "SQLITE_NOTADB": "所选笔记库文件无法读取，请选择完整可用的笔记库文件夹",
   "SQLITE_FULL": "磁盘空间不足，请释放一些空间后重试",
   "SQLITE_IOERR": "文件暂时无法读写，请检查磁盘后重试",
-  "USER_ABORTED_UNWRITTEN": "已取消这次保存，当前修改尚未写入文件"
+  "USER_ABORTED_UNWRITTEN": "已取消这次保存，当前修改尚未写入文件",
+  TERMINAL_ACTIVE: '此终端已在运行',
+  TERMINAL_START_FAILED: '终端启动失败，请重试',
+  TERMINAL_IO_FAILED: '终端操作未完成，请重试',
 };
 const fallbackMessage = '操作未能完成，请稍后重试';
 

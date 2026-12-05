@@ -5,10 +5,11 @@ import type { Language } from './i18n';
 import type { ListedModel, ModelConfigurationInput, ModelListInput, PublicModelConfiguration } from './model';
 import type { GenerationJob } from './generation';
 import type { DesktopBridge } from './desktop';
+import type { TerminalBridge } from './terminal';
 
 export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; libraryPath?: string; workspaceChanged?: boolean; errorCode?: string }
 export type NoteMenuAction = 'collections' | 'dismissed';
-export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: {
+export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; terminal?: TerminalBridge; model?: {
   getConfiguration(): Promise<Result<PublicModelConfiguration>>;
   configure(input: ModelConfigurationInput): Promise<Result<PublicModelConfiguration>>;
   listModels?(input: ModelListInput): Promise<Result<ListedModel[]>>;

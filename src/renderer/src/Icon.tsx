@@ -1,6 +1,8 @@
 import type { ButtonHTMLAttributes } from 'react';
 
 const paths = {
+  terminal: 'M3 5h18v14H3zM7 9l3 3-3 3M13 15h4',
+  stop: 'M7 7h10v10H7z',
   rectangle:'M4 5h16v14H4z',
   highlight:'m8 14 7-10 6 4-7 10-6-4zM8 14l-3 5h7M3 22h18',
   comment:'M4 4h16v13H9l-5 4V4zM8 8h8M8 12h5',

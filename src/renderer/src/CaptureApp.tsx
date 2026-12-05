@@ -6,6 +6,7 @@ import type { MaterialSnapshot, Result } from '../../shared/contracts';
 import { imagePoint, pixelCrop, type Point, type RectPx } from '../../shared/image-geometry';
 import { MaterialEditor, type MaterialEditorHandle } from './MaterialEditor';
 import { ConfirmDialog } from './ConfirmDialog';
+import { CaptureToolbar } from './CaptureToolbar';
 import { ErrorPopup } from './ErrorPopup';
 import { useLanguage } from './useLanguage';
 import { Icon } from './Icon';
@@ -24,7 +25,6 @@ export function CaptureApp() {
   useEffect(() => { if (renaming) nameInput.current?.select(); }, [renaming]);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
-  const [toolHeight, setToolHeight] = useState(140);
   const image = useRef<HTMLImageElement>(null); const startPoint = useRef<Point | null>(null);
   const editor = useRef<MaterialEditorHandle>(null); const lockedSelection = useRef(false);
   const publishing = useRef(false), cancelling = useRef(false);
@@ -63,15 +63,6 @@ export function CaptureApp() {
     };
     window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true);
   }, [view, renaming]);
-  useEffect(() => {
-    if (!tools) return;
-    const panel = tools.parentElement!;
-    const measure = () => setToolHeight(panel.getBoundingClientRect().height || 140);
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure); observer.observe(panel);
-    return () => observer.disconnect();
-  }, [tools]);
   function point(event: ReactMouseEvent): Point | null {
     if (!image.current || !view) return null;
     const bounds = image.current.getBoundingClientRect();
@@ -126,12 +117,6 @@ export function CaptureApp() {
   const editing = view?.state === 'editing';
   const crop = selection ? { left: (viewport.width - width) / 2 + selection.x * fit,
     top: (viewport.height - height) / 2 + selection.y * fit, width: selection.width * fit, height: selection.height * fit } : null;
-  const toolWidth = Math.min(620, Math.max(0, viewport.width - 16));
-  const toolLeft = crop ? Math.max(8, Math.min(crop.left + crop.width - toolWidth, viewport.width - toolWidth - 8)) : 8;
-  const cropBottom = crop ? crop.top + crop.height : 0;
-  const below = Math.min(cropBottom + 10, viewport.height - toolHeight - 8);
-  const toolTop = below >= cropBottom + 4 ? below : crop && crop.top - toolHeight - 10 >= 8 ? crop.top - toolHeight - 10 :
-    Math.max(8, viewport.height - toolHeight - 8);
   return <main className="capture-selection-root" data-phase={editing ? 'editing' : 'selecting'}>
     {renaming && <ConfirmDialog title={t('命名截图')} confirmLabel={t('保存名称')} tone="primary" focusInput busy={busy} error={nameError} onCancel={() => setRenaming(false)} onConfirm={() => void saveName()}>
       <label className="capture-name-field">{t('名称')}<input ref={nameInput} aria-label={t('截图名称')} aria-invalid={Boolean(nameError)} value={name} maxLength={materialNameMaxLength} disabled={busy} onChange={event => { setName(event.target.value); setNameError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void saveName(); } }}/></label>
@@ -149,13 +134,13 @@ export function CaptureApp() {
         captureLayout={{ scale: fit, toolbar: tools }} /> :
         <button onClick={() => { void window.inknote.materials.get({ materialId: view.material!.materialId }).then(response => setMaterial(read(response))).catch(cause => setError(errorMessage(cause, t('截图未能完成，请重新截图')))); }}>{t('重新读取素材')}</button>}
     </div>}
-    {editing ? <div className="capture-floating-toolbar" role="toolbar" aria-label={t('截图标注工具')} style={{ left: toolLeft, top: toolTop, width: toolWidth }}>
+    {editing ? <CaptureToolbar viewport={viewport} crop={crop}>
       <div ref={setTools} />
       <div className="capture-finish"><button className="capture-name" aria-label={t('重命名截图')} title={material ? t('命名截图：{{1}}', { 1: material.name }) : t('命名截图')} disabled={busy || !material} onClick={() => { setName(material!.name); setNameError(''); setRenaming(true); }}><Icon name="image"/><span>{material?.name}</span><Icon name="edit"/></button><span className="capture-size">{selection?.width} × {selection?.height}</span>
         <button className="capture-close" aria-label={t('关闭截图')} title={t('取消本次截图（Esc），不保留图片和标注')} disabled={busy} onClick={() => void cancel()}>×</button>
         <button disabled={busy || !material} title={t('将截图放入编辑器，按当前保存方式保存笔记')} onClick={() => void finish('draft')}>{t('写笔记')}</button>
         <button className="primary" title={t('保存截图和标注，稍后在素材篮中整理')} disabled={busy || !material} onClick={() => void finish('basket')}>{t('存入素材篮')}</button></div>
-    </div> : <div className="capture-selection-toolbar"><span>{selection ? t('{{1}} × {{2}} 像素', { 1: selection.width, 2: selection.height }) : t('拖动框选 · 松开后直接标注 · Esc 取消')}</span>
+    </CaptureToolbar> : <div className="capture-selection-toolbar"><span>{selection ? t('{{1}} × {{2}} 像素', { 1: selection.width, 2: selection.height }) : t('拖动框选 · 松开后直接标注 · Esc 取消')}</span>
       <button disabled={busy && !publishing.current || cancelling.current} onClick={() => void cancel()}>{t('取消截图')}</button>
       {busy && <span role="status">{t('正在准备标注…')}</span>}
       {error && <button className="primary" disabled={busy || !selection || !loaded} onClick={() => void confirm()}>{t('重试原选区')}</button>}

@@ -58,13 +58,27 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       if(name==='completeImageOutput')payload={...payload,bytes:Buffer.from(payload.bytes)};
       return call(name,payload);
     });
-    await page.addInitScript(()=>{
+    const checkTerminal=process.env.INKNOTE_TERMINAL==='1';
+    await page.addInitScript(({checkTerminal})=>{
       const rpc=(name,payload)=>window.previewCall(name,payload), noop=()=>()=>{};
       const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['search','get','rename','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
       window.quitReveals=0;window.quitConfirmations=0;
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),importClipboard:async()=>{if(window.clipboardFailureMode==='native')throw Error('SQLITE_ERROR at private/notes.db');const code=window.clipboardFailureMode==='unknown'?'FUTURE_CLIPBOARD_FAILURE':'CLIPBOARD_IMAGE_EMPTY';return {ok:false,error:{code,messageKey:code,actions:[]}}},onStateChanged:noop,onCloseRequested:callback=>{window.requestQuit=callback;return()=>{window.requestQuit=undefined}},copyText:async()=>{},confirmClose:async()=>{window.quitConfirmations++;return true}}};
       window.inknote.preferences.getLanguage=()=>rpc('qa.language');
       window.inknote.preferences.setLanguage=language=>rpc('qa.language',language);
+      if(checkTerminal){
+        const fixture=window.terminalFixture={starts:[],writes:[],resizes:[],stops:[]};
+        const listeners=new Set();
+        fixture.emit=event=>{for(const listener of listeners)listener(event);};
+        const success={ok:true,value:undefined};
+        window.inknote.terminal={
+          start:async input=>{fixture.starts.push(input);fixture.emit({id:input.id,type:'output',data:'InkNote terminal ready\r\n'});return success;},
+          write:async input=>{fixture.writes.push(input);return success;},
+          resize:async input=>{fixture.resizes.push(input);return success;},
+          stop:async id=>{fixture.stops.push(id);return success;},
+          onEvent:callback=>{listeners.add(callback);return()=>listeners.delete(callback);},
+        };
+      }
       let desktopState={trayAvailable:true,screenshotShortcutRegistered:false},shortcutAttempts=0;
       const desktopListeners=new Set();
       window.inknote.desktop={showWindow:async()=>{window.quitReveals++},getState:async()=>desktopState,onStateChanged:callback=>{desktopListeners.add(callback);return()=>desktopListeners.delete(callback)},retryScreenshotShortcut:async()=>{
@@ -73,7 +87,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       window.inknoteCapture={onCompleted:noop,begin:async()=>({ok:true,value:{}})};
       for(const [module,methods]of Object.entries(modules))window.inknote[module]=Object.fromEntries(methods.map(name=>[name,payload=>rpc(`${module}.${name}`,payload)]));
       window.inknote.images.completeOutput=p=>rpc('completeImageOutput',{...p,bytes:Array.from(p.bytes)});
-    });
+    },{checkTerminal});
     async function checkManyCollections(kind){
       const module=kind==='笔记集'?'collections':'materialCollections';
       for(let n=1;n<=28;n++)unwrap(await call(module+'.create',{name:'资料分组 '+String(n).padStart(2,'0')}));
@@ -100,6 +114,75 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     async function setMaterialUsage(value){await openMaterialFilter();await page.getByRole('radio',{name:value==='used'?'仅已使用素材':value==='unused'?'仅未使用素材':'全部使用状态',exact:true}).check();await page.getByRole('button',{name:'应用筛选',exact:true}).click();await page.getByRole('dialog',{name:'素材筛选',exact:true}).waitFor({state:'hidden'});}
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.locator('.list-item').first().waitFor();
+    if(checkTerminal){
+      const toggle=page.getByRole('button',{name:'终端',exact:true});
+      const editor=page.locator('.cm-content');
+      await page.locator('.list-item').first().click();await editor.focus();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await page.keyboard.press('Control+Shift+Backquote');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await page.keyboard.press('Control+Backquote');
+      const pane=page.locator('.terminal-panes'); await pane.waitFor();
+      await page.waitForFunction(()=>window.terminalFixture.starts.length===1);
+      const opened=await page.evaluate(()=>window.terminalFixture.starts[0]);
+      assert.ok(opened.noteId&&opened.cols>2&&opened.rows>1,JSON.stringify(opened));
+      await page.waitForFunction(()=>document.activeElement?.matches('.terminal-surface textarea'));
+      await page.keyboard.press('Control+c');
+      await page.waitForFunction(id=>window.terminalFixture.writes.some(input=>input.id===id&&input.data==='\x03'),opened.id);
+      const divider=page.getByRole('separator',{name:'调整终端高度'});
+      const oldHeight=(await pane.boundingBox()).height, grip=await divider.boundingBox();
+      await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();
+      await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2-70,{steps:7});await page.mouse.up();
+      assert.ok((await pane.boundingBox()).height>oldHeight+30);
+      await page.waitForFunction(()=>window.terminalFixture.resizes.length>0);
+      await page.keyboard.press('Control+Backquote');await pane.waitFor({state:'hidden'});
+      assert.ok(await editor.evaluate(node=>node===document.activeElement));
+      assert.equal(await page.evaluate(()=>window.terminalFixture.stops.length),0);
+      await page.keyboard.press('Control+Backquote');await pane.waitFor();
+      assert.equal(await page.evaluate(()=>window.terminalFixture.starts.length),1);
+      const firstTab=page.getByRole('tab',{name:'终端 1',exact:true});
+      await page.getByRole('button',{name:'新建终端',exact:true}).click();
+      await page.waitForFunction(()=>window.terminalFixture.starts.length===2);
+      const second=await page.evaluate(()=>window.terminalFixture.starts[1]);
+      assert.equal(second.noteId,opened.noteId);
+      assert.notEqual(second.id,opened.id);
+      const secondTab=page.getByRole('tab',{name:'终端 2',exact:true});
+      assert.equal(await secondTab.getAttribute('aria-selected'),'true');
+      await page.evaluate(({first,second})=>{
+        window.terminalFixture.emit({id:first,type:'output',data:'First session background output\r\n'});
+        window.terminalFixture.emit({id:second,type:'output',data:'Second session output\r\n'});
+      },{first:opened.id,second:second.id});
+      const contents=page.locator('.terminal-pane:visible .xterm-rows');
+      await contents.getByText('Second session output',{exact:true}).waitFor();
+      assert.doesNotMatch(await contents.innerText(),/First session background output/);
+      await secondTab.press('ArrowLeft');
+      assert.equal(await firstTab.getAttribute('aria-selected'),'true');
+      assert.ok(await firstTab.evaluate(node=>node===document.activeElement));
+      await contents.getByText('First session background output',{exact:true}).waitFor();
+      assert.doesNotMatch(await contents.innerText(),/Second session output/);
+      await secondTab.click();
+      await page.waitForFunction(()=>document.activeElement?.matches('.terminal-pane:not([hidden]) textarea'));
+      await page.keyboard.type('Z');
+      await page.waitForFunction(id=>window.terminalFixture.writes.some(input=>input.id===id&&input.data==='Z'),second.id);
+      await page.setViewportSize({width:940,height:640});
+      await page.screenshot({path:'.cache/terminal-tabs-narrow.png'});
+      await page.getByRole('button',{name:'结束终端',exact:true}).click();
+      await secondTab.waitFor({state:'detached'});
+      await page.waitForFunction(id=>window.terminalFixture.stops.includes(id),second.id);
+      assert.deepEqual(await page.evaluate(()=>window.terminalFixture.stops),[second.id]);
+      assert.equal(await firstTab.getAttribute('aria-selected'),'true');
+      await contents.getByText('First session background output',{exact:true}).waitFor();
+      await page.evaluate(id=>window.terminalFixture.emit({id,type:'exit'}),opened.id);
+      await page.getByText('终端已结束',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'重新启动终端',exact:true}).click();
+      await page.waitForFunction(()=>window.terminalFixture.starts.length===3);
+      assert.equal(await firstTab.getAttribute('aria-selected'),'true');
+      await page.getByRole('button',{name:'结束终端',exact:true}).click();
+      await pane.waitFor({state:'hidden'});
+      assert.ok(await editor.evaluate(node=>node===document.activeElement));
+      assert.deepEqual(errors,[]);
+      console.log('TERMINAL_UI_PASS: shortcuts, resize, tab keyboard navigation, parallel input/output, isolated close and restart');return;
+    }
     if(checkLanguage){
       await page.getByRole('button',{name:'New Note',exact:true}).waitFor();
       assert.equal(await page.locator('html').getAttribute('lang'),'en-US');

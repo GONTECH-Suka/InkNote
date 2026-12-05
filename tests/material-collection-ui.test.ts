@@ -151,7 +151,7 @@ test('pasting into a filtered collection keeps filters, inherits the collection 
     expect(p.button('清除素材集范围').title).toBe('课程图片');
     expect((p.host.querySelector('[aria-label="搜索素材"]') as HTMLInputElement).value).toBe('不可能匹配的名字');
     expect(p.host.querySelectorAll('.material-card')).toHaveLength(0);
-    await p.click('查看'); await p.wait(() => p.host.querySelector('.basket-heading h1')?.textContent?.startsWith('截图 ') === true);
+    await p.click('查看'); await p.wait(() => p.host.querySelector('.basket-heading h1')?.textContent?.startsWith('Screenshot ') === true);
     expect(p.button('清除素材集范围')).toBeUndefined();
     expect((p.host.querySelector('[aria-label="搜索素材"]') as HTMLInputElement).value).toBe('');
     expect(p.host.querySelector('.material-card')?.getAttribute('data-material-id')).toBe(imported);
@@ -170,7 +170,7 @@ test('deleting the target collection during clipboard import still reveals the s
       const imported = await p.importImage(input?.materialCollectionId); id = imported.materialId;
       return { ok: true, value: imported };
     };
-    await p.click('粘贴图片'); await p.wait(() => p.host.querySelector('.basket-heading h1')?.textContent?.startsWith('截图 ') === true);
+    await p.click('粘贴图片'); await p.wait(() => p.host.querySelector('.basket-heading h1')?.textContent?.startsWith('Screenshot ') === true);
     expect(value(await p.api.materials.get({ materialId: id })).collectionIds).toEqual([]);
     expect(p.button('清除素材集范围')).toBeUndefined();
     expect(p.host.querySelector('.basket-notice[role="alert"]')).toBeNull();

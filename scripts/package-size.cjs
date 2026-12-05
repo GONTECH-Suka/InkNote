@@ -26,7 +26,7 @@ function inspect(folder) {
 }
 function check(report) {
   if (report.archiveBytes > 64 * 1024 ** 2 || report.installedBytes > 450 * 1024 ** 2) throw Error('Package size budget exceeded: app.asar <= 64 MiB, installed files <= 450 MiB');
-  for (const dependency of ['react', 'react-dom', 'react-konva', 'konva', '@codemirror/view', 'playwright', 'electron-vite']) {
+  for (const dependency of ['react', 'react-dom', 'react-konva', 'konva', '@codemirror/view', '@xterm/xterm', '@xterm/addon-fit', 'playwright', 'electron-vite']) {
     if (report.groups[`node_modules/${dependency}`]) throw Error(`Build-only dependency shipped: ${dependency}`);
   }
 }

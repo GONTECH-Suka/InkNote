@@ -409,7 +409,8 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         db.prepare('INSERT INTO assets(id,relative_path,width,height,mime) VALUES (?,?,?,?,?)')
           .run(published.id, published.ref, published.width, published.height, published.mime);
         const createdAt = Date.now(), date = new Date(createdAt), pad = (part: number) => String(part).padStart(2, '0');
-        const name = `${input.importKind === 'clipboard' ? '粘贴图片' : '截图'} ${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+        const label = input.importKind === 'clipboard' ? 'Clipboard Image' : 'Screenshot';
+        const name = `${label} ${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
         db.prepare('INSERT INTO materials(id,original_asset_id,in_basket,basket_order,created_at) VALUES (?,?,0,(SELECT COALESCE(MAX(basket_order),0)+1 FROM materials),?)')
           .run(input.importId, published.id, createdAt);
         db.prepare('UPDATE assets SET material_id=? WHERE id=?').run(input.importId, published.id);

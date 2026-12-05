@@ -16,6 +16,9 @@ import { languageSchema, saveModeSchema } from '../shared/preferences';
 import { t, setLanguage } from '../shared/i18n';
 import { ModelError, modelConfigurationSchema } from '../shared/model';
 import { createDesktopShell } from './desktop-shell';
+import { createTerminalSession } from './terminal-session';
+import { launchTerminal } from './terminal-process';
+import { terminalInput, terminalResize, terminalSessionId, terminalStart } from '../shared/terminal';
 import trayIcon from '../../resources/inknote-tray.png?asset';
 import appIcon from '../../resources/inknote.png?asset';
 
@@ -35,6 +38,7 @@ let serviceAttempt = 0;
 let modelSettings: ReturnType<typeof createEditorPreferences> | null = null;
 let captureWindows: ReturnType<typeof createCaptureWindow> | null = null;
 let desktopShell: ReturnType<typeof createDesktopShell> | null = null;
+const terminal = createTerminalSession();
 const requests = new Map<string, { resolve: (result: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
 const capabilities = new Map<string, { epoch: string; windowId: number; assetId: string; expires: number }>();
 const previewCapabilities = new Map<string, { epoch: string; windowId: number; previewId: string; imageId: string; expires: number }>();
@@ -61,6 +65,7 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
           try {
             if (attempt !== serviceAttempt) throw new Error('SERVICE_START_SUPERSEDED');
             await beforeActivate?.(); if (failed || attempt !== serviceAttempt) throw new Error('SERVICE_EXITED');
+            if (beforeActivate) disposeTerminal();
             const previous = worker; worker = child; root = selectedRoot; wasReady = true; clearTimeout(timer);
             capabilities.clear(); previewCapabilities.clear();
             for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('LIBRARY_EPOCH_CHANGED')); } requests.clear();
@@ -106,6 +111,7 @@ function authorize(event: IpcMainInvokeEvent, allowCapture = false) {
   if (allowCapture && captureWindows?.isOwner(event)) return;
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('UNAUTHORIZED_WINDOW');
 }
+function disposeTerminal() { terminal.stopAll(); }
 function sendCommand(command: ServiceCommand, payload: unknown, ownerId = window?.webContents.id): Promise<unknown> {
   if (!worker || !state.libraryEpoch || !window) return Promise.resolve(error('SERVICE_UNAVAILABLE'));
   const requestId = randomUUID();
@@ -122,6 +128,49 @@ const preferences = createEditorPreferences(app.getPath('userData'), { protectio
 } }); modelSettings = preferences;
 const storedLanguage = await preferences.getLanguage();
 if (storedLanguage.ok) await setLanguage(storedLanguage.value);
+ipcMain.handle('inknote:terminal:start', async (event, epoch: unknown, payload: unknown): Promise<Result<void>> => {
+  authorize(event);
+  const parsed = terminalStart.safeParse(payload);
+  if (!parsed.success) return error('INVALID_COMMAND');
+  const workspace = root, sender = event.sender, frame = event.senderFrame;
+  const current = () => Boolean(workspace && !choosingLibrary && state.state === 'ready' && state.libraryEpoch === epoch &&
+    !sender.isDestroyed() && frame && sender.mainFrame === frame);
+  if (!workspace || !current()) return error('LIBRARY_EPOCH_CHANGED');
+  const { id, noteId, cols, rows } = parsed.data;
+  try {
+    await terminal.start(id, async signal => {
+      const location = noteId ? await sendCommand('locateNoteFile', { noteId }, sender.id) as Result<{ path: string }> : undefined;
+      const cwd = location?.ok ? dirname(location.value.path) : workspace;
+      if (signal.aborted || !current()) throw new Error('LIBRARY_EPOCH_CHANGED');
+      return launchTerminal(join(__dirname, 'terminal-worker.js'), cwd, cols, rows, signal);
+    }, message => { if (!sender.isDestroyed() && sender.mainFrame === frame) sender.send('inknote:terminal:event', message); });
+    return { ok: true, value: undefined };
+  } catch (cause) {
+    const code = cause instanceof Error ? cause.message : '';
+    return error(['TERMINAL_ACTIVE', 'LIBRARY_EPOCH_CHANGED'].includes(code) ? code : 'TERMINAL_START_FAILED');
+  }
+});
+ipcMain.handle('inknote:terminal:write', (event, payload: unknown): Result<void> => {
+  authorize(event);
+  const input = terminalInput.safeParse(payload);
+  if (!input.success) return error('INVALID_COMMAND');
+  try { terminal.write(input.data.id, input.data.data); return { ok: true, value: undefined }; }
+  catch { return error('TERMINAL_IO_FAILED'); }
+});
+ipcMain.handle('inknote:terminal:resize', (event, payload: unknown): Result<void> => {
+  authorize(event);
+  const input = terminalResize.safeParse(payload);
+  if (!input.success) return error('INVALID_COMMAND');
+  try { terminal.resize(input.data.id, input.data.cols, input.data.rows); return { ok: true, value: undefined }; }
+  catch { return error('TERMINAL_IO_FAILED'); }
+});
+ipcMain.handle('inknote:terminal:stop', (event, id: unknown): Result<void> => {
+  authorize(event);
+  const input = terminalSessionId.safeParse(id);
+  if (!input.success) return error('INVALID_COMMAND');
+  try { terminal.stop(input.data); return { ok: true, value: undefined }; }
+  catch { return error('TERMINAL_IO_FAILED'); }
+});
 ipcMain.handle('inknote:preferences:getLanguage', event => { authorize(event, true); return preferences.getLanguage(); });
 ipcMain.handle('inknote:preferences:setLanguage', async (event, input) => {
   authorize(event);
@@ -407,12 +456,16 @@ captureWindows = createCaptureWindow({ session: capturePartition, preload: join(
 window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) event.preventDefault(); });
 window.webContents.on('will-attach-webview', event => event.preventDefault());
+window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+  if (!inPlace && mainFrame) disposeTerminal();
+});
 window.webContents.on('render-process-gone', () => {
+  disposeTerminal();
   capabilities.clear();
   previewCapabilities.clear();
   worker?.postMessage({ command: 'ownerDisconnected', owner: String(window!.webContents.id) });
 });
-window.on('closed', () => { permitClose = true; capabilities.clear(); previewCapabilities.clear(); worker?.kill(); window = null; });
+window.on('closed', () => { permitClose = true; disposeTerminal(); capabilities.clear(); previewCapabilities.clear(); worker?.kill(); window = null; });
 desktopShell = createDesktopShell({ window, icon: nativeImage.createFromPath(trayIcon), enabled: !testMode,
   captureActive: () => Boolean(captureWindows?.isActive()),
   capture: async trigger => choosingLibrary ? error('CAPTURE_BUSY') : captureWindows!.begin(trigger),

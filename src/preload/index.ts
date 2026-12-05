@@ -4,8 +4,13 @@ import type { Command } from '../shared/commands';
 import type { CaptureBridge, CaptureCompleted } from '../shared/capture';
 import type { DesktopState } from '../shared/desktop';
 import type { Language } from '../shared/i18n';
+import type { TerminalEvent } from '../shared/terminal';
 
 let epoch: string | null = null;
+const terminalListeners = new Set<(event: TerminalEvent) => void>();
+ipcRenderer.on('inknote:terminal:event', (_event, message: TerminalEvent) => {
+  for (const listener of terminalListeners) listener(message);
+});
 async function invoke(command: Command, payload: unknown) {
   if (!epoch) {
     const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState');
@@ -14,6 +19,16 @@ async function invoke(command: Command, payload: unknown) {
   return ipcRenderer.invoke('inknote:command', { epoch, command, payload });
 }
 const bridge: InkNoteBridge = {
+  terminal: {
+    start: input => ipcRenderer.invoke('inknote:terminal:start', epoch, input),
+    resize: input => ipcRenderer.invoke('inknote:terminal:resize', input),
+    write: input => ipcRenderer.invoke('inknote:terminal:write', input),
+    stop: id => ipcRenderer.invoke('inknote:terminal:stop', id),
+    onEvent(callback) {
+      terminalListeners.add(callback);
+      return () => { terminalListeners.delete(callback); };
+    },
+  },
   desktop: {
     showWindow: () => ipcRenderer.invoke('inknote:desktop:showWindow'),
     getState: () => ipcRenderer.invoke('inknote:desktop:getState'),
