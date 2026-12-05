@@ -12,7 +12,8 @@ import { captureConfirmSchema, captureFinishSchema, captureIdSchema, captureCont
 import { imageHeaders, rendererOrigin } from './resource-policy';
 import { serviceStartupCode } from '../shared/service-startup';
 import { createEditorPreferences } from './preferences';
-import { saveModeSchema } from '../shared/preferences';
+import { languageSchema, saveModeSchema } from '../shared/preferences';
+import { t, setLanguage } from '../shared/i18n';
 import { ModelError, modelConfigurationSchema } from '../shared/model';
 import { createDesktopShell } from './desktop-shell';
 import trayIcon from '../../resources/inknote-tray.png?asset';
@@ -119,6 +120,21 @@ await app.whenReady();
 const preferences = createEditorPreferences(app.getPath('userData'), { protection: {
   available: () => safeStorage.isAsyncEncryptionAvailable(), encrypt: text => safeStorage.encryptStringAsync(text), decrypt: bytes => safeStorage.decryptStringAsync(bytes),
 } }); modelSettings = preferences;
+const storedLanguage = await preferences.getLanguage();
+if (storedLanguage.ok) setLanguage(storedLanguage.value);
+ipcMain.handle('inknote:preferences:getLanguage', event => { authorize(event, true); return preferences.getLanguage(); });
+ipcMain.handle('inknote:preferences:setLanguage', async (event, input) => {
+  authorize(event);
+  const parsed = languageSchema.safeParse(input);
+  if (!parsed.success) return error('INVALID_PREFERENCES');
+  const result = await preferences.setLanguage(parsed.data);
+  if (result.ok) {
+    setLanguage(result.value);
+    desktopShell?.refreshMenu();
+    for (const target of BrowserWindow.getAllWindows()) target.webContents.send('inknote:preferences:languageChanged', result.value);
+  }
+  return result;
+});
 ipcMain.handle('inknote:model:getConfiguration', event => { authorize(event); return preferences.model.getConfiguration(); });
 ipcMain.handle('inknote:model:configure', (event, input) => { authorize(event); const parsed = modelConfigurationSchema.safeParse(input); return parsed.success ? preferences.model.configure(parsed.data) : error('INVALID_MODEL_CONFIGURATION'); });
 ipcMain.handle('inknote:model:listModels', (event, input) => { authorize(event); return preferences.model.listModels(input); });
@@ -191,9 +207,9 @@ ipcMain.handle('inknote:runtime:showNoteMenu', async (event, epoch: unknown, inp
   const action = await new Promise<NoteMenuAction | 'reveal'>(resolve => {
     let selected: NoteMenuAction | 'reveal' = 'dismissed';
     const menu = Menu.buildFromTemplate([
-      { label: '在资源管理器中显示', click: () => { selected = 'reveal'; } },
+      { label: t('在资源管理器中显示'), click: () => { selected = 'reveal'; } },
       { type: 'separator' },
-      { label: '设置笔记集', click: () => { selected = 'collections'; } },
+      { label: t('设置笔记集'), click: () => { selected = 'collections'; } },
     ]);
     menu.popup({ window: owner, callback: () => resolve(selected) });
   });
@@ -216,7 +232,7 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   choosingLibrary = true;
   const previousRoot = root; let settingsTouched = false;
   try {
-    const picked = await dialog.showOpenDialog(window!, { title: root ? '更换 InkNote 工作区' : '选择 InkNote 本地笔记库目录', properties: ['openDirectory', 'createDirectory'] });
+    const picked = await dialog.showOpenDialog(window!, { title: root ? t('更换 InkNote 工作区') : t('选择 InkNote 本地笔记库目录'), properties: ['openDirectory', 'createDirectory'] });
     if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(picked.filePaths[0]);
     if (root && state.state === 'ready') {
@@ -245,7 +261,7 @@ ipcMain.handle('inknote:runtime:backupLibrary', async event => {
   if (!root || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
   choosingLibrary = true;
   try {
-    const selected = await dialog.showSaveDialog(window!, { title: '备份当前工作区', defaultPath: `InkNote-${new Date().toISOString().slice(0,10)}.inknote`, filters: [{ name: 'InkNote 工作区备份', extensions: ['inknote'] }] });
+    const selected = await dialog.showSaveDialog(window!, { title: t('备份当前工作区'), defaultPath: `InkNote-${new Date().toISOString().slice(0,10)}.inknote`, filters: [{ name: t('InkNote 工作区备份'), extensions: ['inknote'] }] });
     if (selected.canceled || !selected.filePath) return error('CANCELLED');
     return await sendCommand('backupWorkspace', { destination: selected.filePath });
   } catch { return error('BACKUP_FAILED'); }
@@ -254,7 +270,7 @@ ipcMain.handle('inknote:runtime:backupLibrary', async event => {
 ipcMain.handle('inknote:runtime:chooseNoteFile', async event => {
   authorize(event); const selectedRoot = root, epoch = state.libraryEpoch;
   if (!selectedRoot || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
-  const selected = await dialog.showOpenDialog(window!, { title: '选择改名或移动后的笔记', defaultPath: join(selectedRoot, 'notes'), properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md'] }] });
+  const selected = await dialog.showOpenDialog(window!, { title: t('选择改名或移动后的笔记'), defaultPath: join(selectedRoot, 'notes'), properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md'] }] });
   if (selected.canceled || !selected.filePaths.length) return error('CANCELLED');
   if (epoch !== state.libraryEpoch) return error('LIBRARY_EPOCH_CHANGED');
   const target = await realpath(selected.filePaths[0]), notesRoot = await realpath(join(selectedRoot, 'notes'));
@@ -268,9 +284,9 @@ ipcMain.handle('inknote:runtime:importLibrary', async event => {
   choosingLibrary = true;
   const previousRoot = root; let settingsTouched = false;
   try {
-    const source = await dialog.showOpenDialog(window!, { title: '选择工作区备份', properties: ['openFile'], filters: [{ name: 'InkNote 工作区备份', extensions: ['inknote'] }] });
+    const source = await dialog.showOpenDialog(window!, { title: t('选择工作区备份'), properties: ['openFile'], filters: [{ name: t('InkNote 工作区备份'), extensions: ['inknote'] }] });
     if (source.canceled || !source.filePaths.length) return error('CANCELLED');
-    const target = await dialog.showOpenDialog(window!, { title: '选择一个新的空文件夹', properties: ['openDirectory', 'createDirectory'] });
+    const target = await dialog.showOpenDialog(window!, { title: t('选择一个新的空文件夹'), properties: ['openDirectory', 'createDirectory'] });
     if (target.canceled || !target.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(target.filePaths[0]);
     await startService(selectedRoot, false, async () => {
@@ -408,6 +424,6 @@ await window.loadURL(uiUrl);
 }
 void boot().catch(async cause => {
   if (testMode) await writeFile(join(process.cwd(), '.cache/main-startup-error.txt'), String(cause?.stack ?? cause));
-  else dialog.showErrorBox('InkNote', '应用启动失败，请检查本地运行环境后重试');
+  else dialog.showErrorBox('InkNote', t('应用启动失败，请检查本地运行环境后重试'));
   app.exit(1);
 });

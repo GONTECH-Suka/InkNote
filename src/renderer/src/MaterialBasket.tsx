@@ -1,3 +1,4 @@
+import { getLanguage, t } from '../../shared/i18n';
 import { createPortal } from 'react-dom';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { MaterialSnapshot, Result } from '../../shared/contracts';
@@ -23,7 +24,7 @@ import { materialNameMaxLength, normalizeMaterialName } from '../../shared/mater
 export interface BasketHandle { flush(): Promise<void> }
 export interface PreparedMaterialNote { seedId: string; insertionMarkdown: string }
 const api = window.inknote;
-function read<T>(result: Result<T>): T { return resultValue(result, '素材操作未能完成，请刷新后重试'); }
+function read<T>(result: Result<T>): T { return resultValue(result, t('素材操作未能完成，请刷新后重试')); }
 export const MaterialBasket = forwardRef<BasketHandle, {
   view?: MaterialBrowserView; onViewChange?(view: MaterialBrowserView): void;
   onUse(seed: PreparedMaterialNote, target?: MaterialNoteTarget): Promise<void>; initialMaterialId?: string; retainedAssetIds?: string[]; currentNote?: CurrentMaterialNote; onBusyChange?(busy: boolean): void; sidebarTarget?: HTMLDivElement | null;
@@ -80,7 +81,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     if (!mounted.current) return;
     const matches = read(await api.materials.search({ ...materialFilters(latestView.current), materialId, limit: 1 }));
     if (matches.items.length) { setDetail(material); setAddedId(undefined); }
-    else { setAddedId(materialId); setNoticeInfo(true); setNotice('素材已添加'); }
+    else { setAddedId(materialId); setNoticeInfo(true); setNotice(t('素材已添加')); }
   }
   useEffect(() => {
     if (initialMaterialId) void run(() => focusAdded(initialMaterialId));
@@ -128,69 +129,69 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   const unavailable = busy || loading;
   const dateLabel = noteDateLabel(view.dateRange);
   const directory = <>
-    <div className="material-discovery-row"><label className="material-search"><Icon name="search"/><input aria-label="搜索素材" placeholder="搜索素材" value={queryDraft} maxLength={200} disabled={unavailable} onChange={event => setQueryDraft(event.target.value)} />{queryDraft && <button type="button" aria-label="清除素材搜索" title="清除搜索" disabled={unavailable} onClick={() => void changeView({ ...view, query: '' })}><Icon name="close"/></button>}</label>
+    <div className="material-discovery-row"><label className="material-search"><Icon name="search"/><input aria-label={t('搜索素材')} placeholder={t('搜索素材')} value={queryDraft} maxLength={200} disabled={unavailable} onChange={event => setQueryDraft(event.target.value)} />{queryDraft && <button type="button" aria-label={t('清除素材搜索')} title={t('清除搜索')} disabled={unavailable} onClick={() => void changeView({ ...view, query: '' })}><Icon name="close"/></button>}</label>
       <MaterialFilters view={view} groups={groups} disabled={unavailable} onApply={(next, reportError) => changeView({ ...next, query: queryDraft }, undefined, reportError)}/>
       <MaterialCollectionControls groups={groups} busy={unavailable} perform={run} refresh={() => load()}/>
     </div>
     {(view.scope !== 'all' || dateLabel || view.usage !== 'all') && <div className="material-active-filters" role="status">
-      {view.scope !== 'all' && <button disabled={unavailable} aria-label="清除素材集范围" title={groups.find(group => group.id === view.scope)?.name ?? '未加入素材集'} onClick={() => void changeView({ ...view, scope: 'all' })}><Icon name="folder"/><span>{groups.find(group => group.id === view.scope)?.name ?? '未加入素材集'}</span><Icon name="close"/></button>}
-      {view.usage !== 'all' && <button disabled={unavailable} aria-label="清除素材使用状态" onClick={() => void changeView({ ...view, usage: 'all' })}><span>{view.usage === 'used' ? '已使用' : '未使用'}</span><Icon name="close"/></button>}
-      {dateLabel && <button disabled={unavailable} aria-label="清除素材日期筛选" onClick={() => void changeView({ ...view, dateRange: emptyNoteDates })}><Icon name="clock"/><span>{dateLabel}</span><Icon name="close"/></button>}
-      {(dateLabel || view.usage !== 'all' || view.query) && <button className="material-clear-filters" disabled={unavailable} onClick={() => void changeView({ ...view, query: '', dateRange: emptyNoteDates, usage: 'all' })}>清空筛选</button>}
+      {view.scope !== 'all' && <button disabled={unavailable} aria-label={t('清除素材集范围')} title={groups.find(group => group.id === view.scope)?.name ?? t('未加入素材集')} onClick={() => void changeView({ ...view, scope: 'all' })}><Icon name="folder"/><span>{groups.find(group => group.id === view.scope)?.name ?? t('未加入素材集')}</span><Icon name="close"/></button>}
+      {view.usage !== 'all' && <button disabled={unavailable} aria-label={t('清除素材使用状态')} onClick={() => void changeView({ ...view, usage: 'all' })}><span>{view.usage === 'used' ? t('已使用') : t('未使用')}</span><Icon name="close"/></button>}
+      {dateLabel && <button disabled={unavailable} aria-label={t('清除素材日期筛选')} onClick={() => void changeView({ ...view, dateRange: emptyNoteDates })}><Icon name="clock"/><span>{dateLabel}</span><Icon name="close"/></button>}
+      {(dateLabel || view.usage !== 'all' || view.query) && <button className="material-clear-filters" disabled={unavailable} onClick={() => void changeView({ ...view, query: '', dateRange: emptyNoteDates, usage: 'all' })}>{t('清空筛选')}</button>}
     </div>}
     <div className="basket-controls">
-      <IconButton icon="refresh" label="刷新" disabled={unavailable} onClick={() => void run(load)} />
+      <IconButton icon="refresh" label={t('刷新')} disabled={unavailable} onClick={() => void run(load)} />
       <button className="basket-paste" disabled={unavailable} onClick={() => void run(async () => {
         const result = await api.runtime.importClipboard(materialCaptureContext(latestView.current));
         if (!result.ok && result.error.code === 'CLIPBOARD_IMAGE_EMPTY') { setNoticeInfo(true); setNotice(userMessage(result.error.code)); return; }
         await focusAdded(read(result).materialId);
-      })}><Icon name="clipboard" />粘贴图片</button>
+      })}><Icon name="clipboard" />{t('粘贴图片')}</button>
     </div>
-    <div className="material-list" aria-label="素材列表">
-      <label className="select-page"><input type="checkbox" checked={rows.length > 0 && selected.length === rows.length} disabled={unavailable || !rows.length} onChange={event => setSelected(event.target.checked ? rows.map(item => item.id) : [])} />全选当前页（{rows.length} 项）</label>
-      {!rows.length && <p className="empty">{loading ? '正在读取素材…' : '没有符合条件的素材'}</p>}
+    <div className="material-list" aria-label={t('素材列表')}>
+      <label className="select-page"><input type="checkbox" checked={rows.length > 0 && selected.length === rows.length} disabled={unavailable || !rows.length} onChange={event => setSelected(event.target.checked ? rows.map(item => item.id) : [])} />{t('全选当前页（')}{rows.length}{t(' 项）')}</label>
+      {!rows.length && <p className="empty">{loading ? t('正在读取素材…') : t('没有符合条件的素材')}</p>}
       {rows.map((material, index) => <div className={`material-card ${detail?.id === material.id ? 'selected' : ''}${selected.includes(material.id) ? ' is-checked' : ''}`} key={material.id} data-material-id={material.id}>
-        <div className="material-thumbnail"><SafeImage source={`../assets/${material.originalAssetId}.png`} alt="" loading="lazy" /><button className="material-thumbnail-open" aria-label={`预览素材 ${index + 1}`} aria-description={material.name} title={material.name} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))} /></div>
-        <div className="material-card-title"><input aria-label={`选择素材 ${index + 1}`} type="checkbox" checked={selected.includes(material.id)} disabled={unavailable} onChange={event => setSelected(old => event.target.checked ? [...old, material.id] : old.filter(id => id !== material.id))} />
+        <div className="material-thumbnail"><SafeImage source={`../assets/${material.originalAssetId}.png`} alt="" loading="lazy" /><button className="material-thumbnail-open" aria-label={t('预览素材 {1}', index + 1)} aria-description={material.name} title={material.name} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))} /></div>
+        <div className="material-card-title"><input aria-label={t('选择素材 {1}', index + 1)} type="checkbox" checked={selected.includes(material.id)} disabled={unavailable} onChange={event => setSelected(old => event.target.checked ? [...old, material.id] : old.filter(id => id !== material.id))} />
           <button className="quiet" title={material.name} aria-pressed={detail?.id === material.id} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))}>{material.name}</button>
-          <span className={`material-usage ${material.used ? 'used' : 'unused'}`}>{material.used ? '已使用' : '未使用'}</span></div>
-        <p className="muted" title={new Date(material.createdAt).toLocaleString('zh-CN')}>{material.width} × {material.height}<span>{new Date(material.createdAt).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</span></p>
-        <div className="material-card-actions">{selected.includes(material.id) && <span className="selection-order">写入顺序 {selected.indexOf(material.id) + 1}</span>}
-          <IconButton icon="folder" label={`设置素材集：${material.name}`} disabled={unavailable} onClick={() => organize([material.id])} />
-          <IconButton icon="edit" label="重命名素材" title={`重命名「${material.name}」`} disabled={unavailable} onClick={() => { setError(''); setNameInvalid(false); setName(material.name); setRenaming(material); }} />
-          <IconButton icon="trash" label="删除素材" className="danger" disabled={busy || material.used} title={material.used ? '有笔记引用，移除全部引用后才能删除' : '删除该图片素材'} onClick={() => { setError(''); setDeleting([material.id]); }} /></div>
+          <span className={`material-usage ${material.used ? 'used' : 'unused'}`}>{material.used ? t('已使用') : t('未使用')}</span></div>
+        <p className="muted" title={new Date(material.createdAt).toLocaleString(getLanguage())}>{material.width} × {material.height}<span>{new Date(material.createdAt).toLocaleDateString(getLanguage(), { month: '2-digit', day: '2-digit' })}</span></p>
+        <div className="material-card-actions">{selected.includes(material.id) && <span className="selection-order">{t('写入顺序 ')}{selected.indexOf(material.id) + 1}</span>}
+          <IconButton icon="folder" label={t('设置素材集：{1}', material.name)} disabled={unavailable} onClick={() => organize([material.id])} />
+          <IconButton icon="edit" label={t('重命名素材')} title={t('重命名「{1}」', material.name)} disabled={unavailable} onClick={() => { setError(''); setNameInvalid(false); setName(material.name); setRenaming(material); }} />
+          <IconButton icon="trash" label={t('删除素材')} className="danger" disabled={busy || material.used} title={material.used ? t('有笔记引用，移除全部引用后才能删除') : t('删除该图片素材')} onClick={() => { setError(''); setDeleting([material.id]); }} /></div>
       </div>)}
-      <div className="basket-pages">{cursor && <button disabled={unavailable} onClick={() => changeView(view)}>回到首页</button>}{nextCursor && <button disabled={unavailable} onClick={() => changeView(view, nextCursor)}>下一页</button>}</div>
+      <div className="basket-pages">{cursor && <button disabled={unavailable} onClick={() => changeView(view)}>{t('回到首页')}</button>}{nextCursor && <button disabled={unavailable} onClick={() => changeView(view, nextCursor)}>{t('下一页')}</button>}</div>
     </div>
   </>;
-  return <section className="basket-overlay" aria-label="素材篮">
-    <header className="toolbar basket-heading"><div className="basket-heading-title"><Icon name="basket" /><h1 title={detail?.name}>{sidebarTarget !== undefined ? detail?.name ?? '素材详情' : '素材篮'}</h1><details className="basket-guide" ref={guide} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}><summary aria-label="素材使用说明" title="素材使用说明"><Icon name="help" /></summary><p>已使用素材须移除所有笔记引用后才能删除</p></details></div></header>
+  return <section className="basket-overlay" aria-label={t('素材篮')}>
+    <header className="toolbar basket-heading"><div className="basket-heading-title"><Icon name="basket" /><h1 title={detail?.name}>{sidebarTarget !== undefined ? detail?.name ?? t('素材详情') : t('素材篮')}</h1><details className="basket-guide" ref={guide} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}><summary aria-label={t('素材使用说明')} title={t('素材使用说明')}><Icon name="help" /></summary><p>{t('已使用素材须移除所有笔记引用后才能删除')}</p></details></div></header>
     {!deleting && !choosingNote && !renaming && !memberships && <ErrorPopup message={error} onDismiss={() => setError('')} returnFocus={() => lastAction.current} />}
-    {notice && <BasketNotice action={addedId ? { label: '查看', onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={`notice:${notice}`} message={notice} informational={noticeInfo} onDismiss={() => setNotice('')} />}
+    {notice && <BasketNotice action={addedId ? { label: t('查看'), onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={`notice:${notice}`} message={notice} informational={noticeInfo} onDismiss={() => setNotice('')} />}
     {sidebarTarget && createPortal(directory, sidebarTarget)}
-    <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`} >{sidebarTarget === undefined && directory}<div className="material-detail">{detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updated => { setDetail(updated); setRows(old => old.map(item => item.id === updated.id ? updated : item)); }} /> : <div className="material-detail-empty"><Icon name="image" /><h2>选择一张图片</h2><p>查看、标注，或选中多张写入笔记</p></div>}</div></div>
-    <footer className="basket-footer"><span>{selected.length ? `已选择 ${selected.length} 项${selectedUsed ? ' · 已使用素材不能删除' : ''}` : detail ? '使用当前图片' : '选择素材，整理成一篇笔记'}</span>{useIds.length > 0 && <div className="actions"><IconButton icon="folder" label="设置素材集" disabled={unavailable} onClick={() => organize(useIds)} />
-      {selected.length > 0 && <><IconButton icon="close" label="取消选择" disabled={unavailable} onClick={() => setSelected([])} />
-      <IconButton icon="trash" label="删除所选" className="danger" disabled={busy || selectedUsed} title={selectedUsed ? '请取消选择已使用素材后再删除' : '删除选中的未使用素材'} onClick={() => { setError(''); setDeleting(selected); }} /></>}
-      <ActionMenu label="写入笔记" variant={onOrganize ? undefined : 'primary'} upwards disabled={unavailable} items={[
-        { label: '写入新笔记', icon: 'plus', onClick: () => void run(() => useMaterials()) },
-        { label: '加入笔记', icon: 'notes', onClick: () => { setError(''); setChoosingNote([...useIds]); } },
+    <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`} >{sidebarTarget === undefined && directory}<div className="material-detail">{detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updated => { setDetail(updated); setRows(old => old.map(item => item.id === updated.id ? updated : item)); }} /> : <div className="material-detail-empty"><Icon name="image" /><h2>{t('选择一张图片')}</h2><p>{t('查看、标注，或选中多张写入笔记')}</p></div>}</div></div>
+    <footer className="basket-footer"><span>{selected.length ? t('已选择 {1} 项{2}', selected.length, selectedUsed ? t(' · 已使用素材不能删除') : '') : detail ? t('使用当前图片') : t('选择素材，整理成一篇笔记')}</span>{useIds.length > 0 && <div className="actions"><IconButton icon="folder" label={t('设置素材集')} disabled={unavailable} onClick={() => organize(useIds)} />
+      {selected.length > 0 && <><IconButton icon="close" label={t('取消选择')} disabled={unavailable} onClick={() => setSelected([])} />
+      <IconButton icon="trash" label={t('删除所选')} className="danger" disabled={busy || selectedUsed} title={selectedUsed ? t('请取消选择已使用素材后再删除') : t('删除选中的未使用素材')} onClick={() => { setError(''); setDeleting(selected); }} /></>}
+      <ActionMenu label={t('写入笔记')} variant={onOrganize ? undefined : 'primary'} upwards disabled={unavailable} items={[
+        { label: t('写入新笔记'), icon: 'plus', onClick: () => void run(() => useMaterials()) },
+        { label: t('加入笔记'), icon: 'notes', onClick: () => { setError(''); setChoosingNote([...useIds]); } },
       ]} />{onOrganize && <button className="primary basket-ai-action" disabled={unavailable} onClick={() => void run(async () => {
-        if (useIds.length > 10) throw new UserFacingError('一次最多整理 10 张图片，请减少选择');
+        if (useIds.length > 10) throw new UserFacingError(t('一次最多整理 10 张图片，请减少选择'));
         await onOrganize(await prepareMaterials(useIds));
-      })}><Icon name="sparkles" />AI整理</button>}</div>}</footer>
+      })}><Icon name="sparkles" />{t('AI整理')}</button>}</div>}</footer>
     {memberships && <MaterialMembershipDialog materials={memberships} groups={groups} busy={busy} error={error} onClose={() => { setMemberships(null); setError(''); }} onApply={changes => void run(async () => {
       if (changes.length) read(await api.materialCollections.updateMemberships({ materialIds: memberships.map(item => item.id), changes }));
       await load(); setSelected([]); setMemberships(null);
     })} />}
     {choosingNote && <MaterialNotePicker current={currentNote} materialCount={choosingNote.length} busy={busy} error={error} onClearError={() => setError('')} onClose={() => { setChoosingNote(null); setError(''); }} onChoose={target => void run(() => useMaterials(target, choosingNote))} />}
-    {renaming && <ConfirmDialog title="重命名素材" confirmLabel="保存名称" tone="primary" focusInput busy={busy} error={error} onCancel={() => { setRenaming(null); setError(''); }} onConfirm={saveName}>
-      <label className="collection-name-field">名称<input ref={nameInput} aria-label="素材名称" aria-invalid={nameInvalid} value={name} maxLength={materialNameMaxLength} disabled={unavailable} onChange={event => { setName(event.target.value); setNameInvalid(false); setError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveName(); } }} /></label>
+    {renaming && <ConfirmDialog title={t('重命名素材')} confirmLabel={t('保存名称')} tone="primary" focusInput busy={busy} error={error} onCancel={() => { setRenaming(null); setError(''); }} onConfirm={saveName}>
+      <label className="collection-name-field">{t('名称')}<input ref={nameInput} aria-label={t('素材名称')} aria-invalid={nameInvalid} value={name} maxLength={materialNameMaxLength} disabled={unavailable} onChange={event => { setName(event.target.value); setNameInvalid(false); setError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveName(); } }} /></label>
     </ConfirmDialog>}
-    {deleting && <ConfirmDialog title={`删除 ${deleting.length} 项图片素材？`} confirmLabel="确认删除" busy={busy} error={error} onCancel={() => { setDeleting(null); setError(''); }} onConfirm={() => void run(async () => {
+    {deleting && <ConfirmDialog title={t('删除 {1} 项图片素材？', deleting.length)} confirmLabel={t('确认删除')} busy={busy} error={error} onCancel={() => { setDeleting(null); setError(''); }} onConfirm={() => void run(async () => {
       const result = read(await api.materials.remove({ materialIds: deleting, expectedBasketRevision: revision, retainedAssetIds }));
       if (detail && deleting.includes(detail.id)) setDetail(null); setSelected([]); setDeleting(null);
-      setNotice(result.pendingCount ? '素材已移除，部分图片文件暂未清理，重启后会重试' : result.retainedCount ? '素材已删除，当前打开文件仍用到的图片资源已保留' : '已删除素材及未引用图片'); await load();
-    })}><p>删除后无法恢复，正在编辑的笔记所用图片会保留</p></ConfirmDialog>}
+      setNotice(result.pendingCount ? t('素材已移除，部分图片文件暂未清理，重启后会重试') : result.retainedCount ? t('素材已删除，当前打开文件仍用到的图片资源已保留') : t('已删除素材及未引用图片')); await load();
+    })}><p>{t('删除后无法恢复，正在编辑的笔记所用图片会保留')}</p></ConfirmDialog>}
   </section>;
 });

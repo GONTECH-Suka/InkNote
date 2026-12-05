@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import type { ContentBlock } from '../../shared/composition';
 import { useMemo } from 'react';
 import { flattenBlocks } from '../../shared/composition';
@@ -12,15 +13,15 @@ export function SourceSelection({ markdown, blocks, selected, disabled, onChange
   function tree(items: ContentBlock[], inherited = false) { return items.map(block => {
     const checked = selectedIds.has(block.id), included = inherited || checked;
     return <section className={`candidate-preview-block candidate-kind-${block.kind}${checked ? ' is-selected' : ''}`} key={`${block.kind}:${block.id}`}>
-      <label className="candidate-block-tools"><input type="checkbox" aria-label={`选择发送内容：${block.label}`} checked={included} disabled={disabled || inherited} onChange={event => {
+      <label className="candidate-block-tools"><input type="checkbox" aria-label={t('选择发送内容：{1}', ['table', 'list', 'code'].includes(block.kind) ? t(block.label) : block.label)} checked={included} disabled={disabled || inherited} onChange={event => {
         const descendants = new Set(flattenBlocks(block.children).map(child => child.id));
         onChange(event.target.checked ? [...selected.filter(id => !descendants.has(id) && id !== block.id), block.id] : selected.filter(id => id !== block.id));
       }} /></label>
-      {block.children.length ? <>{block.kind === 'heading' ? <MarkdownContent markdown={markdown.slice(block.from, block.children[0].from)} /> : <span className="candidate-group-label">整组列表</span>}
+      {block.children.length ? <>{block.kind === 'heading' ? <MarkdownContent markdown={markdown.slice(block.from, block.children[0].from)} /> : <span className="candidate-group-label">{t('整组列表')}</span>}
         <div className="candidate-section-children">{tree(block.children, included)}</div></> : block.kind === 'definition' ? <pre>{markdown.slice(block.from, block.to)}</pre> : <MarkdownContent markdown={markdown.slice(block.from, block.to)} />}
     </section>;
   }); }
-  return <div className="source-selection" aria-label="选择发送原文"><header className="source-selection-toolbar"><div className="source-selection-title"><Icon name="notes" /><span>选择发送内容</span></div><div className="source-selection-actions"><button disabled={disabled} onClick={onAll}><Icon name="check" />全选</button><button disabled={disabled} onClick={onClear}>清空</button></div></header>
+  return <div className="source-selection" aria-label={t('选择发送原文')}><header className="source-selection-toolbar"><div className="source-selection-title"><Icon name="notes" /><span>{t('选择发送内容')}</span></div><div className="source-selection-actions"><button disabled={disabled} onClick={onAll}><Icon name="check" />{t('全选')}</button><button disabled={disabled} onClick={onClear}>{t('清空')}</button></div></header>
     <article className="source-selection-content"><div className="candidate-outline">{tree(blocks)}</div></article>
   </div>;
 }

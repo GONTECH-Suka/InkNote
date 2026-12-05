@@ -1,8 +1,10 @@
+import { t } from '../../shared/i18n';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { EditorState, Compartment, Transaction, StateEffect, StateField } from '@codemirror/state';
 import { EditorView, keymap, placeholder, drawSelection } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, isolateHistory, invertedEffects, undo, redo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
+import { useLanguage } from './useLanguage';
 
 // Preserve the unchanged ranges so non-history updates (e.g. save appending an
 // attachment) can map earlier undo steps without swallowing the whole document.
@@ -18,13 +20,16 @@ const attachments = StateField.define<readonly string[]>({ create: () => [], upd
   for (const effect of transaction.effects) if (effect.is(setAttachments)) value = [...effect.value]; return value;
 } });
 export interface EditorHandle { replace(text: string, attachmentIds?: string[]): void; undo(): void; redo(): void }
-export interface EditorSession { state?: EditorState; editable: Compartment; listener: Compartment; scrollTop: number }
-export const createEditorSession = (): EditorSession => ({ editable: new Compartment(), listener: new Compartment(), scrollTop: 0 });
+export interface EditorSession { state?: EditorState; editable: Compartment; listener: Compartment; language: Compartment; scrollTop: number }
+export const createEditorSession = (): EditorSession => ({ editable: new Compartment(), listener: new Compartment(), language: new Compartment(), scrollTop: 0 });
+const editorCopy = () => [EditorView.contentAttributes.of({ 'aria-label': t('Markdown 编辑器') }),
+  placeholder(t('# 笔记标题\n\n写下你的观察、问题和想法……'))];
 export const Editor = forwardRef<EditorHandle, { session: EditorSession; value: string; attachmentIds?: string[]; readOnly: boolean; onChange: (text: string, attachmentIds?: string[]) => void }>(function Editor({ session, value, attachmentIds = [], readOnly, onChange }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const changed = useRef(onChange); changed.current = onChange;
   const syncing = useRef(false);
+  const language = useLanguage();
   useImperativeHandle(ref, () => ({
     replace(text, ids) { const editor = view.current; if (editor && !editor.state.readOnly) editor.dispatch({ changes: documentChange(editor.state.doc.toString(), text), effects: ids ? setAttachments.of(ids) : [], annotations: isolateHistory.of('full') }); },
     undo() { if (view.current && !view.current.state.readOnly) undo(view.current); },
@@ -40,8 +45,7 @@ export const Editor = forwardRef<EditorHandle, { session: EditorSession; value: 
       attachments.init(() => [...attachmentIds]),
       invertedEffects.of(transaction => transaction.effects.some(effect => effect.is(setAttachments)) ? [setAttachments.of(transaction.startState.field(attachments))] : []),
       session.editable.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-      EditorView.contentAttributes.of({ 'aria-label': 'Markdown 编辑器' }),
-      placeholder('# 笔记标题\n\n写下你的观察、问题和想法……'),
+      session.language.of(editorCopy()),
       session.listener.of(listener),
     ] }) });
     view.current = editor;
@@ -65,5 +69,6 @@ export const Editor = forwardRef<EditorHandle, { session: EditorSession; value: 
   useEffect(() => { view.current?.dispatch({ effects: session.editable.reconfigure([
     EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
   ]) }); }, [readOnly]);
+  useEffect(() => { view.current?.dispatch({ effects: session.language.reconfigure(editorCopy()) }); }, [language]);
   return <div className="editor-host" ref={host} />;
 });

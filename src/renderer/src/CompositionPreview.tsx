@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { documentBlocks, imageOccurrences } from '../../shared/composition';
 import { markdownImages } from '../../shared/markdown';
@@ -22,16 +23,16 @@ export function ImagePlacementMenu({ markdown, attachmentIds, placement, disable
     return () => document.removeEventListener('mousedown', dismiss);
   }, []);
   function place(input: Placement) { if (selectedImage(placement, input)) onCancel(); else onPlace(input); }
-  return (occurrences.length > 0 || attachments.length > 0) && <details ref={picker} className="composition-images" aria-label="图片位置" onToggle={event => setOpen(event.currentTarget.open)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false; }} onKeyDown={event => {
+  return (occurrences.length > 0 || attachments.length > 0) && <details ref={picker} className="composition-images" aria-label={t('图片位置')} onToggle={event => setOpen(event.currentTarget.open)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false; }} onKeyDown={event => {
     if (event.key === 'Escape' && picker.current?.open) { event.preventDefault(); event.stopPropagation(); picker.current.open = false; picker.current.querySelector('summary')?.focus(); }
-  }}><summary><Icon name="image" />图片</summary><div className="composition-image-list">
+  }}><summary><Icon name="image" />{t('图片')}</summary><div className="composition-image-list">
     {occurrences.map((image, index) => {
       const input = { markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } }, active = selectedImage(placement, input);
-      return <div key={`${image.assetId}:${image.from}`}>{open && <SafeImage source={`../assets/${image.assetId}.png`} alt={`正文图片 ${index + 1}`} />}<button aria-pressed={active} aria-label={`${active ? '取消移动' : '从列表移动'}图片 ${index + 1}`} disabled={disabled} onClick={() => place(input)}>{active ? '取消移动' : '移动图片'} {index + 1}</button></div>;
+      return <div key={`${image.assetId}:${image.from}`}>{open && <SafeImage source={`../assets/${image.assetId}.png`} alt={t('正文图片 {1}', index + 1)} />}<button aria-pressed={active} aria-label={t('{1}图片 {2}', active ? t('取消移动') : t('从列表移动'), index + 1)} disabled={disabled} onClick={() => place(input)}>{active ? t('取消移动') : t('移动图片')} {index + 1}</button></div>;
     })}
     {attachments.map((id, index) => {
-      const input = { markdown: `![图片](../assets/${id}.png)`, snapshot: markdown }, active = selectedImage(placement, input);
-      return <div key={id}>{open && <SafeImage source={`../assets/${id}.png`} alt={`待放置图片 ${index + 1}`} />}<button aria-pressed={active} disabled={disabled} onClick={() => place(input)}>{active ? '取消插入' : '插入'}图片 {index + 1}</button></div>;
+      const input = { markdown: t('![图片](../assets/{1}.png)', id), snapshot: markdown }, active = selectedImage(placement, input);
+      return <div key={id}>{open && <SafeImage source={`../assets/${id}.png`} alt={t('待放置图片 {1}', index + 1)} />}<button aria-pressed={active} disabled={disabled} onClick={() => place(input)}>{active ? t('取消插入') : t('插入')}{t('图片 ')}{index + 1}</button></div>;
     })}
   </div></details>;
 }
@@ -51,14 +52,14 @@ export function CompositionPreview({ markdown, placement, offset, disabled, onPi
   }, [markdown]);
   function place(input: Placement) { if (selectedImage(placement, input)) onCancel(); else onPlace(input); }
   function gap(position: number, index: number) { return placement && <div className={`insertion-gap${offset === position ? ' chosen' : ''}`}>
-    {offset === position ? <section className="placement-preview" aria-label="插入预览"><span>将放在这里</span><MarkdownContent markdown={placement.markdown} /><div className="actions"><button className="primary" disabled={disabled} onClick={onConfirm}>确认插入</button>{!placement.jobId && <button onClick={onCancel}>取消插入</button>}</div></section> :
-      <button className="insertion-target" disabled={disabled} aria-label={`插入位置 ${index + 1}`} onClick={() => onPick(position)}>＋ 插入到这里</button>}
+    {offset === position ? <section className="placement-preview" aria-label={t('插入预览')}><span>{t('将放在这里')}</span><MarkdownContent markdown={placement.markdown} /><div className="actions"><button className="primary" disabled={disabled} onClick={onConfirm}>{t('确认插入')}</button>{!placement.jobId && <button onClick={onCancel}>{t('取消插入')}</button>}</div></section> :
+      <button className="insertion-target" disabled={disabled} aria-label={t('插入位置 {1}', index + 1)} onClick={() => onPick(position)}>{t('＋ 插入到这里')}</button>}
   </div>; }
   return <div className="composition-preview">
-      <article aria-label="笔记编排预览">{blocks.map((block, index) => <Fragment key={block.key}>
+      <article aria-label={t('笔记编排预览')}>{blocks.map((block, index) => <Fragment key={block.key}>
         {gap(block.from, index)}<section className="composition-block"><MarkdownContent markdown={block.markdown} />{block.images.map((image, imageIndex) => {
           const input = { markdown: image.markdown, snapshot: markdown, move: { from: image.from, to: image.to } }, active = selectedImage(placement, input);
-          return <IconButton key={image.from} icon={active ? 'close' : 'move'} aria-pressed={active} className="image-move-handle" style={{ right: 8 + imageIndex * 36 }} label={`${active ? '取消移动' : '移动'}图片 ${occurrences.indexOf(image) + 1}`} disabled={disabled} onClick={() => place(input)} />;
+          return <IconButton key={image.from} icon={active ? 'close' : 'move'} aria-pressed={active} className="image-move-handle" style={{ right: 8 + imageIndex * 36 }} label={t('{1}图片 {2}', active ? t('取消移动') : t('移动'), occurrences.indexOf(image) + 1)} disabled={disabled} onClick={() => place(input)} />;
         })}</section>
       </Fragment>)}{gap(markdown.length, blocks.length)}</article>
     </div>;

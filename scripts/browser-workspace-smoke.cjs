@@ -56,7 +56,7 @@ const assert = require('node:assert/strict');
     });
     await page.addInitScript(() => {
       const call = (name, payload) => window.workspaceRPC(name, payload), noop = () => () => {};
-      window.inknote = { preferences: { get: async () => ({ ok: true, value: { saveMode: 'manual' } }) }, runtime: {
+      window.inknote = { preferences: { get: async () => ({ ok: true, value: { saveMode: 'manual' } }), getLanguage: async () => ({ ok: true, value: 'zh-CN' }) }, runtime: {
         getState: () => call('state'), backupLibrary: () => call('backup'), importLibrary: () => call('import'), onStateChanged: noop, onCloseRequested: noop,
       } };
       for (const [module, methods] of Object.entries({ collections: ['list'], notes: ['search', 'read', 'save', 'getExternalState', 'resolveExternalChange', 'rememberExternalMerge', 'getExternalRecovery'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {

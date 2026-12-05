@@ -1,4 +1,5 @@
 import type { Result } from '../../shared/contracts';
+import { t } from '../../shared/i18n';
 
 const messages: Record<string, string> = {
   "EXTERNAL_CHANGE": "文件已在外部修改，请查看差异后再保存",
@@ -199,7 +200,7 @@ const fallbackMessage = '操作未能完成，请稍后重试';
 /** Only application-authored copy may pass through an error boundary unchanged. */
 export class UserFacingError extends Error {}
 export function userMessage(code: string | undefined, fallback = fallbackMessage): string {
-  return code && Object.hasOwn(messages, code) ? messages[code] : fallback;
+  return t(code && Object.hasOwn(messages, code) ? messages[code] : fallback);
 }
 export function errorMessage(cause: unknown, fallback = fallbackMessage): string {
   if (cause instanceof UserFacingError) return cause.message;
