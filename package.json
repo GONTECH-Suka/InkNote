@@ -73,6 +73,7 @@
     "better-sqlite3": "^13.2.0",
     "chokidar": "^6.0.0",
     "get-windows": "^10.0.0",
+    "i18next": "^27.2.3",
     "openai": "^7.65.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",

@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 const LEFT_MIN = 320, RIGHT_MIN = 310, HANDLE = 8, DEFAULT_RATIO = .55;
@@ -18,10 +19,10 @@ export function CompositionSplit({ composing, aside, children }: { composing: bo
   const style = active && !stacked ? { '--composition-left': `${effective}fr`, '--composition-right': `${1 - effective}fr` } as CSSProperties : undefined;
   return <div ref={host} style={style} className={composing ? `composition-layout${active ? ' with-candidate' : ''}${stacked && active ? ' is-stacked' : ''}${resizing ? ' is-resizing' : ''}` : 'reading-layout'}>
     {children}
-    {active && !stacked && <div className="composition-divider" role="separator" aria-label="调整笔记与 AI 侧栏宽度" aria-orientation="vertical"
+    {active && !stacked && <div className="composition-divider" role="separator" aria-label={t('调整笔记与 AI 侧栏宽度')} aria-orientation="vertical"
       aria-valuemin={Math.round(minimum * 100)} aria-valuemax={Math.round(maximum * 100)} aria-valuenow={Math.round(effective * 100)}
-      aria-valuetext={`笔记 ${Math.round(effective * 100)}%，AI 侧栏 ${Math.round((1 - effective) * 100)}%`} tabIndex={0}
-      title="拖动调整两栏宽度，双击恢复默认比例" onDoubleClick={() => setRatio(DEFAULT_RATIO)}
+      aria-valuetext={t('笔记 {{1}}%，AI 侧栏 {{2}}%', { 1: Math.round(effective * 100), 2: Math.round((1 - effective) * 100) })} tabIndex={0}
+      title={t('拖动调整两栏宽度，双击恢复默认比例')} onDoubleClick={() => setRatio(DEFAULT_RATIO)}
       onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); dragging.current = event.pointerId; setResizing(true); }}
       onPointerMove={event => {
         if (dragging.current !== event.pointerId || !host.current) return;

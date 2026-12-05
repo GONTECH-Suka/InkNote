@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n';
 import { errorMessage, UserFacingError } from '../user-feedback';
 import { SelectValue } from '../SelectValue';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
@@ -46,10 +47,10 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
     let active = true; let loaded: HTMLImageElement | null = null;
     setImage(null); setError('');
     void window.inknote.runtime.getAssetUrl(material.originalAssetId).then(async response => {
-      if (!response.ok) throw new UserFacingError('原图缺失或不可读，文字和标注仍保留');
+      if (!response.ok) throw new UserFacingError(t('原图缺失或不可读，文字和标注仍保留'));
       loaded = await loadLocalImage(response.value.url);
       if (active) setImage(loaded); else loaded.src = '';
-    }).catch(cause => { if (active) setError(errorMessage(cause, '图片暂时无法读取，请重新打开后重试')); });
+    }).catch(cause => { if (active) setError(errorMessage(cause, t('图片暂时无法读取，请重新打开后重试'))); });
     return () => { active = false; if (loaded) loaded.src = ''; };
   }, [material.originalAssetId, retry]);
   const rectFor = (start: Point, end: Point): RectPx => pixelCrop({ x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
@@ -135,23 +136,23 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
   }
   const drawing = tool === 'pen' || tool === 'rect' || tool === 'highlight';
   const captureTools = <><div className="annotation-tools">{(['select', 'pen', 'rect', 'highlight', 'question'] as Tool[]).map(value => <button
-      key={value} title={toolHints[value]} disabled={readOnly} aria-pressed={tool === value} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{toolNames[value]}</button>)}
+      key={value} title={t(toolHints[value])} disabled={readOnly} aria-pressed={tool === value} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{t(toolNames[value])}</button>)}
       <div className="annotation-more" ref={more} onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMoreOpen(false); more.current?.querySelector('button')?.focus(); }
       }}>
-        <button disabled={readOnly} aria-expanded={moreOpen} aria-controls={moreId} title="批注与裁剪工具"
-          aria-pressed={tool === 'crop' || tool === 'comment'} onClick={() => setMoreOpen(!moreOpen)}>{tool === 'crop' || tool === 'comment' ? toolNames[tool] : '更多'}</button>
-        {moreOpen && <div className="annotation-more-options" id={moreId} role="group" aria-label="更多标注工具">{(['comment', 'crop'] as Tool[]).map(value =>
-          <button key={value} disabled={readOnly} title={toolHints[value]} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{toolNames[value]}</button>)}</div>}
+        <button disabled={readOnly} aria-expanded={moreOpen} aria-controls={moreId} title={t('批注与裁剪工具')}
+          aria-pressed={tool === 'crop' || tool === 'comment'} onClick={() => setMoreOpen(!moreOpen)}>{tool === 'crop' || tool === 'comment' ? t(toolNames[tool]) : t('更多')}</button>
+        {moreOpen && <div className="annotation-more-options" id={moreId} role="group" aria-label={t('更多标注工具')}>{(['comment', 'crop'] as Tool[]).map(value =>
+          <button key={value} disabled={readOnly} title={t(toolHints[value])} onClick={() => { setTool(value); setMoreOpen(false); onToolChange?.(); }}>{t(toolNames[value])}</button>)}</div>}
       </div>
-      {drawing && <input aria-label="标注颜色" title={tool === 'highlight' ? '高亮颜色' : '线条颜色'} type="color" value={color} disabled={readOnly} onChange={event => setColor(event.target.value)} />}
-      {(tool === 'pen' || tool === 'rect') && <label className="annotation-style-control">粗细<select aria-label="线宽" title="线条粗细" value={width} disabled={readOnly} onChange={event => setWidth(Number(event.target.value))}><SelectValue/>{[2, 4, 8, 12].map((size, index) => <option key={size} value={size}>{['细', '中', '粗', '加粗'][index]}</option>)}</select></label>}
-      <button disabled={readOnly || !canUndo} title="撤销上一步标注" onClick={undo}>撤销</button>{canRedo && <button disabled={readOnly} title="恢复刚撤销的标注" onClick={redo}>重做</button>}
-      {selected && tool === 'select' && <button disabled={readOnly} onClick={remove}>删除标注</button>}
-      </div><p className="annotation-instructions">{toolHints[tool]}</p></>;
+      {drawing && <input aria-label={t('标注颜色')} title={tool === 'highlight' ? t('高亮颜色') : t('线条颜色')} type="color" value={color} disabled={readOnly} onChange={event => setColor(event.target.value)} />}
+      {(tool === 'pen' || tool === 'rect') && <label className="annotation-style-control">{t('粗细')}<select aria-label={t('线宽')} title={t('线条粗细')} value={width} disabled={readOnly} onChange={event => setWidth(Number(event.target.value))}><SelectValue/>{[2, 4, 8, 12].map((size, index) => <option key={size} value={size}>{[t('细'), t('中'), t('粗'), t('加粗')][index]}</option>)}</select></label>}
+      <button disabled={readOnly || !canUndo} title={t('撤销上一步标注')} onClick={undo}>{t('撤销')}</button>{canRedo && <button disabled={readOnly} title={t('恢复刚撤销的标注')} onClick={redo}>{t('重做')}</button>}
+      {selected && tool === 'select' && <button disabled={readOnly} onClick={remove}>{t('删除标注')}</button>}
+      </div><p className="annotation-instructions">{t(toolHints[tool])}</p></>;
   return <section className="annotation-editor">
     {captureLayout ? captureLayout.toolbar && createPortal(captureTools, captureLayout.toolbar) : <MaterialAnnotationToolbar tool={tool} disabled={readOnly} onTool={value=>{setTool(value);onToolChange?.();}} color={color} onColor={setColor} width={width} onWidth={setWidth} zoom={zoom} onZoom={setZoom} zoomOptions={[Math.min(1,420/material.width),.25,.5,1,1.5].filter((value,index,array)=>array.indexOf(value)===index)} undo={undo} redo={redo} canUndo={canUndo} canRedo={canRedo} canDelete={Boolean(selected)&&tool==='select'} onDelete={remove} onAddText={onAddText} saveStatus={saveStatus}/>}
-    {error ? <div className="disabled-resource">{error}<button onClick={() => setRetry(retry + 1)}>重新读取原图</button></div> : !image ? <p className="empty">正在读取原图…</p> :
+    {error ? <div className="disabled-resource">{error}<button onClick={() => setRetry(retry + 1)}>{t('重新读取原图')}</button></div> : !image ? <p className="empty">{t('正在读取原图…')}</p> :
       <div className="annotation-viewport" ref={focus} tabIndex={0} onKeyDown={event => {
         if (event.target !== event.currentTarget || readOnly) return;
         if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); remove(); }
@@ -162,6 +163,6 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
         <Layer ref={overlay} clipWidth={material.width} clipHeight={material.height} listening={!readOnly} />
         <Layer ref={draftLayer} listening={false} />
       </Stage></div>}
-    {!captureLayout && <p className="muted">{material.width} × {material.height} 像素</p>}
+    {!captureLayout && <p className="muted">{material.width} × {material.height}{t(' 像素')}</p>}
   </section>;
 }

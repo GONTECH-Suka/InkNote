@@ -1,7 +1,8 @@
+import { t } from '../../shared/i18n';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ErrorPopup } from './ErrorPopup';
 
-export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '取消', busy, error, onCancel, onConfirm, tone = 'danger',focusInput=false,className='' }: {
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = t('取消'), busy, error, onCancel, onConfirm, tone = 'danger',focusInput=false,className='' }: {
   title: string; children?: ReactNode; confirmLabel: string; busy: boolean; error: string;
   onCancel(): void; onConfirm(): void;
   tone?: 'danger' | 'primary'; cancelLabel?: string;
@@ -20,7 +21,7 @@ export function ConfirmDialog({ title, children, confirmLabel, cancelLabel = '�
     onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
     <h2 id={titleId}>{title}</h2>{children && <div className="confirm-description">{children}</div>}
     <div className="actions"><button ref={cancel} disabled={busy} onClick={onCancel}>{cancelLabel}</button>
-      <button ref={action} className={tone === 'danger' ? 'danger-button' : 'primary'} disabled={busy} onClick={() => { setAttempt(value => value + 1); onConfirm(); }}>{busy ? '正在处理…' : confirmLabel}</button></div>
+      <button ref={action} className={tone === 'danger' ? 'danger-button' : 'primary'} disabled={busy} onClick={() => { setAttempt(value => value + 1); onConfirm(); }}>{busy ? t('正在处理…') : confirmLabel}</button></div>
     <ErrorPopup key={attempt} message={busy ? '' : error} returnFocus={() => focusInput ? dialog.current?.querySelector('input') : action.current} />
   </dialog>;
 }

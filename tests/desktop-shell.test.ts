@@ -20,6 +20,7 @@ vi.mock('electron', async () => {
 });
 import { app, dialog } from 'electron';
 import { createDesktopShell } from '../src/main/desktop-shell';
+import { setLanguage } from '../src/shared/i18n';
 
 class Window extends EventEmitter {
   visible = true; minimized = false; focused = false;
@@ -34,6 +35,19 @@ class Window extends EventEmitter {
 }
 type TestTray = EventEmitter & { menu: MenuItemConstructorOptions[]; destroyed: boolean; tooltip: string };
 beforeEach(() => { app.removeAllListeners(); os.trays = []; os.shortcutAvailable = true; os.shortcut = undefined; os.trayFails = false; vi.clearAllMocks(); });
+
+test('changing language rebuilds the menu on the same tray', async () => {
+  const window = new Window();
+  const shell = createDesktopShell({ window: window as unknown as BrowserWindow, icon: {} as NativeImage, capture: async () => ({ ok: true, value: undefined }) });
+  try {
+    await setLanguage('en-US'); shell.refreshMenu();
+    expect(os.trays).toHaveLength(1);
+    const tray = os.trays[0] as TestTray;
+    expect(tray.menu.map(item => item.label).filter(Boolean)).toEqual(['Open InkNote', 'Capture', 'Quit']);
+    await setLanguage('zh-CN'); shell.refreshMenu();
+    expect(tray.menu.map(item => item.label).filter(Boolean)).toEqual(['打开 InkNote', '截图', '退出']);
+  } finally { await setLanguage('zh-CN'); shell.dispose(); }
+});
 
 test('closing keeps the desktop session resident, and tray open restores the same window', () => {
   const window = new Window();

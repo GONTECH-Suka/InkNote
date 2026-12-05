@@ -3,6 +3,7 @@ import type { InkNoteBridge, RuntimeState } from '../shared/bridge';
 import type { Command } from '../shared/commands';
 import type { CaptureBridge, CaptureCompleted } from '../shared/capture';
 import type { DesktopState } from '../shared/desktop';
+import type { Language } from '../shared/i18n';
 
 let epoch: string | null = null;
 async function invoke(command: Command, payload: unknown) {
@@ -35,7 +36,16 @@ const bridge: InkNoteBridge = {
     get: input => invoke('generation.get', input), latest: input => invoke('generation.latest', input), cancel: input => invoke('generation.cancel', input),
     retryPersist: input => invoke('generation.retryPersist', input), getCandidate: input => invoke('generation.getCandidate', input), resolveCandidate: input => invoke('generation.resolveCandidate', input),
   },
-  preferences: { get: () => ipcRenderer.invoke('inknote:preferences:get'), setSaveMode: input => ipcRenderer.invoke('inknote:preferences:setSaveMode', input) },
+  preferences: {
+    get: () => ipcRenderer.invoke('inknote:preferences:get'), setSaveMode: input => ipcRenderer.invoke('inknote:preferences:setSaveMode', input),
+    getLanguage: () => ipcRenderer.invoke('inknote:preferences:getLanguage'),
+    setLanguage: language => ipcRenderer.invoke('inknote:preferences:setLanguage', language),
+    onLanguageChanged(callback) {
+      const listener = (_event: unknown, language: Language) => callback(language);
+      ipcRenderer.on('inknote:preferences:languageChanged', listener);
+      return () => ipcRenderer.removeListener('inknote:preferences:languageChanged', listener);
+    },
+  },
   images: {
     inspect: input => invoke('images.inspect', input),
     prepareOutput: input => invoke('images.prepareOutput', input),

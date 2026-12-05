@@ -5,6 +5,7 @@ import type { DraftSnapshot, MaterialSnapshot, Result } from '../shared/contract
 import type { CapturedMaterial, CaptureCompleted, CaptureView } from '../shared/capture';
 import { createDesktopCapture } from './desktop-capture';
 import { createCapture } from './capture-session';
+import { t } from '../shared/i18n';
 
 export type ServiceCommand = Command | 'discardCaptured' | 'backupWorkspace' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage' | 'locateNoteFile';
 interface Options {
@@ -73,7 +74,7 @@ export function createCaptureWindow(options: Options) {
       if (!valid()) { await controller.cancel({ captureSessionId: started.value.captureSessionId }); return fail('LIBRARY_EPOCH_CHANGED'); }
       id = started.value.captureSessionId; frameCap = randomUUID(); allowClose = false; connected = false;
       const bounds = started.value.display!.bounds;
-      window = new BrowserWindow({ ...bounds, title: 'InkNote 截图', frame: false, resizable: false, movable: false,
+      window = new BrowserWindow({ ...bounds, title: t('InkNote 截图'), frame: false, resizable: false, movable: false,
         alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#18251e', show: false,
         webPreferences: { preload: options.preload, session: options.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
       const captureUrl = `${options.uiUrl.replace(/#.*$/, '')}#capture`;

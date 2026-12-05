@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n';
 import ReactMarkdown from 'react-markdown';
 import { memo } from 'react';
 import type { Components } from 'react-markdown';
@@ -7,6 +8,7 @@ import type { Root, Element } from 'hast';
 import type { Root as MarkdownRoot } from 'mdast';
 import { localAssetPath } from '../../shared/markdown';
 import { SafeImage } from './SafeImage';
+import { useLanguage } from './useLanguage';
 
 // Stable component identities keep unchanged images mounted as the Markdown text changes.
 const components: Components = {
@@ -21,7 +23,7 @@ function disabledHtml() {
   return (tree: MarkdownRoot) => {
     visit(tree, 'html', (node, index, parent) => {
       if (index === undefined || !parent) return;
-      const text = { type: 'text' as const, value: `外部资源或 HTML 内容已禁用：${node.value}` };
+      const text = { type: 'text' as const, value: t('外部资源或 HTML 内容已禁用：{{1}}', { 1: node.value }) };
       parent.children[index] = ['root', 'blockquote', 'listItem', 'footnoteDefinition'].includes(parent.type)
         ? { type: 'paragraph', children: [text], data: { hProperties: { className: ['disabled-resource'] } } }
         : text;
@@ -49,6 +51,7 @@ function stableImageParagraphs(renderers: Components) {
 }
 
 export const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
+  useLanguage();
   const renderers = { ...components };
   return <ReactMarkdown remarkPlugins={[remarkGfm, disabledHtml]} rehypePlugins={[stableImageParagraphs(renderers)]} skipHtml urlTransform={url => localAssetPath(url) ? url : ''} components={renderers}>
     {markdown}
