@@ -15,7 +15,7 @@ dialog.settings-dialog {
 .settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); height: 100%; min-height: 0; }
 .settings-rail { display: flex; flex-direction: column; padding: 28px 14px 22px; background: #eef0e7; border-right: 1px solid #e1e5d8; }
 .settings-brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; }
-.settings-brand>span { display: grid; place-items: center; width: 32px; height: 36px; flex-shrink: 0; border-radius: 9px; background: #355c46; color: #fafaf6; font: italic bold 28px Georgia, serif; }
+.settings-brand>span { display: grid; place-items: center; width: 32px; height: 36px; border-radius: 9px; background: #355c46; color: #fafaf6; font: italic bold 28px Georgia, serif; }
 .settings-brand strong { display: block; color: #355c46; font: 21px Georgia, serif; letter-spacing: -.5px; }
 .settings-brand small { display: block; margin-top: 4px; color: #88917f; font-size: 12px; letter-spacing: 2px; }
 .settings-rail nav { display: grid; gap: 6px; margin-top:30px; }
@@ -34,8 +34,6 @@ dialog.settings-dialog {
 .settings-page-heading { margin-bottom: 23px; }
 .settings-page-heading h2 { margin: 0; color: #2f4c37; font-size: 27px; font-weight: 500; letter-spacing: -1px; line-height: 1.4; }
 .settings-page-heading p { margin-top: 9px; color: #8a9480; font-size: 14px; line-height: 1.8; }
-.settings-language-row { border-bottom: 1px solid var(--ink-border); padding-bottom: 16px; margin-bottom: 16px; }
-html[lang=en-US] .settings-brand small { letter-spacing: 0; }
 .settings-card { min-width: 0; padding: 22px; background: #fffefa; border: 1px solid #e3e7dc; border-radius: 10px; box-shadow: 0 2px 3px #243c2203; }
 .settings-card-heading { display: flex; align-items: center; gap: 11px; margin-bottom: 22px; }
 .settings-section-icon { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; color: #789367; background: #edf2e6; border-radius: 9px; }

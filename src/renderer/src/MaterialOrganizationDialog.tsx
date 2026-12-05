@@ -1,4 +1,3 @@
-import { t } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { DraftSnapshot } from '../../shared/contracts';
 import type { MaterialSelection } from '../../shared/material-organization';
@@ -34,12 +33,12 @@ export function MaterialOrganizationDialog({ draft, current, open, settingsOpen,
     if (working.current) return;
     working.current = true; setBusy(true); setError('');
     try { await action(); }
-    catch (cause) { setError(errorMessage(cause, t('暂时无法写入整理结果，请重试'))); }
+    catch (cause) { setError(errorMessage(cause, '暂时无法写入整理结果，请重试')); }
     finally { working.current = false; setBusy(false); }
   }
   function requestDiscard() { if (!working.current) { setDiscard(true); setError(''); } }
   return <>
-    <dialog className="material-organization-dialog" ref={dialog} tabIndex={-1} aria-label={t('整理所选素材')} onCancel={event => { event.preventDefault(); requestDiscard(); }}>
+    <dialog className="material-organization-dialog" ref={dialog} tabIndex={-1} aria-label="整理所选素材" onCancel={event => { event.preventDefault(); requestDiscard(); }}>
       {open && !settingsOpen && !adding && !discard && <ErrorPopup message={error} onDismiss={() => setError('')} />}
       <GenerationDialog draftId={draft.id} expectedDraftSeq={draft.editSeq} initialMarkdown={draft.bodyMarkdown} currentMarkdown={draft.bodyMarkdown}
         onPrepare={async () => ({ seq: draft.editSeq, markdown: draft.bodyMarkdown })} onClose={requestDiscard} onSettings={onSettings} settingsOpen={settingsOpen}
@@ -51,7 +50,7 @@ export function MaterialOrganizationDialog({ draft, current, open, settingsOpen,
     </dialog>
     {open && adding !== null && <MaterialNotePicker generated current={current} busy={busy} error={error} onClearError={() => setError('')}
       onClose={() => { setError(''); setAdding(null); }} onChoose={target => void run(() => onAdopt(adding, target))} />}
-    {open && discard && <ConfirmDialog title={t('放弃本次整理？')} confirmLabel={t('放弃整理')} cancelLabel={t('继续整理')} busy={busy} error={error}
-      onCancel={() => { setDiscard(false); setError(''); }} onConfirm={() => void run(onDiscard)}><p>{t('本次整理结果会被清除，原素材和标注会保留')}</p></ConfirmDialog>}
+    {open && discard && <ConfirmDialog title="放弃本次整理？" confirmLabel="放弃整理" cancelLabel="继续整理" busy={busy} error={error}
+      onCancel={() => { setDiscard(false); setError(''); }} onConfirm={() => void run(onDiscard)}><p>本次整理结果会被清除，原素材和标注会保留</p></ConfirmDialog>}
   </>;
 }

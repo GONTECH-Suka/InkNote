@@ -1,4 +1,3 @@
-import { t } from '../../shared/i18n';
 import { errorMessage, resultValue, userMessage } from './user-feedback';
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { CaptureView } from '../../shared/capture';
@@ -7,14 +6,12 @@ import { imagePoint, pixelCrop, type Point, type RectPx } from '../../shared/ima
 import { MaterialEditor, type MaterialEditorHandle } from './MaterialEditor';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorPopup } from './ErrorPopup';
-import { useLanguage } from './useLanguage';
 import { Icon } from './Icon';
 import { materialNameMaxLength, normalizeMaterialName } from '../../shared/materials';
 
-function read<T>(result: Result<T>): T { return resultValue(result, t('截图未能完成，请重新截图')); }
+function read<T>(result: Result<T>): T { return resultValue(result, '截图未能完成，请重新截图'); }
 
 export function CaptureApp() {
-  useLanguage();
   const capture = window.inknoteCapture;
   const [view, setView] = useState<CaptureView | null>(null); const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [material, setMaterial] = useState<MaterialSnapshot | null>(null); const [selection, setSelection] = useState<RectPx | null>(null);
@@ -30,7 +27,7 @@ export function CaptureApp() {
   const publishing = useRef(false), cancelling = useRef(false);
   useEffect(() => {
     let active = true;
-    if (!capture) { setError(t('截图暂时无法使用，请重新启动应用后再试')); return; }
+    if (!capture) { setError('截图暂时无法使用，请重新启动应用后再试'); return; }
     void capture.getSession().then(async result => {
       const session = read(result); if (!active) return;
       setView(session.view); setFrameUrl(session.frameUrl);
@@ -38,7 +35,7 @@ export function CaptureApp() {
         const snapshot = read(await window.inknote.materials.get({ materialId: session.view.material.materialId }));
         if (active) setMaterial(snapshot);
       }
-    }).catch(cause => { if (active) setError(errorMessage(cause, t('截图未能完成，请重新截图'))); });
+    }).catch(cause => { if (active) setError(errorMessage(cause, '截图未能完成，请重新截图')); });
     const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener('resize', resize);
     return () => { active = false; window.removeEventListener('resize', resize); };
@@ -50,7 +47,7 @@ export function CaptureApp() {
     try {
       read(await capture.cancel({ captureSessionId: view.captureSessionId }));
     }
-    catch (cause) { cancelling.current = false; setError(errorMessage(cause, t('截图未能取消，请重试'))); setBusy(false); }
+    catch (cause) { cancelling.current = false; setError(errorMessage(cause, '截图未能取消，请重试')); setBusy(false); }
   }
   const cancelRef = useRef(cancel); cancelRef.current = cancel;
   useEffect(() => window.inknote.runtime.onCloseRequested(() => { void cancelRef.current(); }), []);
@@ -96,7 +93,7 @@ export function CaptureApp() {
       if (cancelling.current) return;
       setView({ ...view, state: 'editing', material: captured });
       setMaterial(read(await window.inknote.materials.get({ materialId: captured.materialId })));
-    } catch (cause) { if (!cancelling.current) setError(errorMessage(cause, t('截图未能完成，请重新截图'))); }
+    } catch (cause) { if (!cancelling.current) setError(errorMessage(cause, '截图未能完成，请重新截图')); }
     finally { publishing.current = false; if (!cancelling.current) setBusy(false); }
   }
   async function finish(action: 'basket' | 'draft') {
@@ -108,7 +105,7 @@ export function CaptureApp() {
       const snapshot = read(await window.inknote.materials.get({ materialId: material.id }));
       read(await capture.finish({ captureSessionId: view.captureSessionId, action, expectedEditSeq: snapshot.editSeq,
         ...(output ? { outputAssetId: output.assetId } : {}) }));
-    } catch (cause) { setError(errorMessage(cause, t('截图未能完成，请重新截图'))); setBusy(false); }
+    } catch (cause) { setError(errorMessage(cause, '截图未能完成，请重新截图')); setBusy(false); }
   }
   async function saveName() {
     if (busy || !material) return;
@@ -133,32 +130,32 @@ export function CaptureApp() {
   const toolTop = below >= cropBottom + 4 ? below : crop && crop.top - toolHeight - 10 >= 8 ? crop.top - toolHeight - 10 :
     Math.max(8, viewport.height - toolHeight - 8);
   return <main className="capture-selection-root" data-phase={editing ? 'editing' : 'selecting'}>
-    {renaming && <ConfirmDialog title={t('命名截图')} confirmLabel={t('保存名称')} tone="primary" focusInput busy={busy} error={nameError} onCancel={() => setRenaming(false)} onConfirm={() => void saveName()}>
-      <label className="capture-name-field">{t('名称')}<input ref={nameInput} aria-label={t('截图名称')} aria-invalid={Boolean(nameError)} value={name} maxLength={materialNameMaxLength} disabled={busy} onChange={event => { setName(event.target.value); setNameError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void saveName(); } }}/></label>
+    {renaming && <ConfirmDialog title="命名截图" confirmLabel="保存名称" tone="primary" focusInput busy={busy} error={nameError} onCancel={() => setRenaming(false)} onConfirm={() => void saveName()}>
+      <label className="capture-name-field">名称<input ref={nameInput} aria-label="截图名称" aria-invalid={Boolean(nameError)} value={name} maxLength={materialNameMaxLength} disabled={busy} onChange={event => { setName(event.target.value); setNameError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void saveName(); } }}/></label>
     </ConfirmDialog>}
-    <div className="capture-selection" aria-label={t('截图选区')} onMouseDown={event => {
+    <div className="capture-selection" aria-label="截图选区" onMouseDown={event => {
       if (editing || !loaded || busy || lockedSelection.current || event.button !== 0) return;
       startPoint.current = point(event); setSelection(null);
     }} onMouseMove={event => select(event)} onMouseUp={event => select(event, true)} onMouseLeave={event => select(event, true)}>
-      {frameUrl && <img ref={image} draggable={false} alt={t('冻结屏幕')} src={frameUrl} onLoad={() => setLoaded(true)} onError={() => setError(t('截图画面无法读取，请取消后重新截图'))}
+      {frameUrl && <img ref={image} draggable={false} alt="冻结屏幕" src={frameUrl} onLoad={() => setLoaded(true)} onError={() => setError('截图画面无法读取，请取消后重新截图')}
         style={{ width, height, left: (viewport.width - width) / 2, top: (viewport.height - height) / 2 }} />}
       {crop && <div className="capture-selection-box" style={crop} />}
     </div>
-    {editing && crop && <div className="capture-inline-editor" role="region" aria-label={t('截图原位标注')} style={crop}>
+    {editing && crop && <div className="capture-inline-editor" role="region" aria-label="截图原位标注" style={crop}>
       {material ? <MaterialEditor key={material.id} ref={editor} material={material} readOnly={busy} onSaved={setMaterial}
         captureLayout={{ scale: fit, toolbar: tools }} /> :
-        <button onClick={() => { void window.inknote.materials.get({ materialId: view.material!.materialId }).then(response => setMaterial(read(response))).catch(cause => setError(errorMessage(cause, t('截图未能完成，请重新截图')))); }}>{t('重新读取素材')}</button>}
+        <button onClick={() => { void window.inknote.materials.get({ materialId: view.material!.materialId }).then(response => setMaterial(read(response))).catch(cause => setError(errorMessage(cause, '截图未能完成，请重新截图'))); }}>重新读取素材</button>}
     </div>}
-    {editing ? <div className="capture-floating-toolbar" role="toolbar" aria-label={t('截图标注工具')} style={{ left: toolLeft, top: toolTop, width: toolWidth }}>
+    {editing ? <div className="capture-floating-toolbar" role="toolbar" aria-label="截图标注工具" style={{ left: toolLeft, top: toolTop, width: toolWidth }}>
       <div ref={setTools} />
-      <div className="capture-finish"><button className="capture-name" aria-label={t('重命名截图')} title={material ? t('命名截图：{1}', material.name) : t('命名截图')} disabled={busy || !material} onClick={() => { setName(material!.name); setNameError(''); setRenaming(true); }}><Icon name="image"/><span>{material?.name}</span><Icon name="edit"/></button><span className="capture-size">{selection?.width} × {selection?.height}</span>
-        <button className="capture-close" aria-label={t('关闭截图')} title={t('取消本次截图（Esc），不保留图片和标注')} disabled={busy} onClick={() => void cancel()}>×</button>
-        <button disabled={busy || !material} title={t('将截图放入编辑器，按当前保存方式保存笔记')} onClick={() => void finish('draft')}>{t('写笔记')}</button>
-        <button className="primary" title={t('保存截图和标注，稍后在素材篮中整理')} disabled={busy || !material} onClick={() => void finish('basket')}>{t('存入素材篮')}</button></div>
-    </div> : <div className="capture-selection-toolbar"><span>{selection ? t('{1} × {2} 像素', selection.width, selection.height) : t('拖动框选 · 松开后直接标注 · Esc 取消')}</span>
-      <button disabled={busy && !publishing.current || cancelling.current} onClick={() => void cancel()}>{t('取消截图')}</button>
-      {busy && <span role="status">{t('正在准备标注…')}</span>}
-      {error && <button className="primary" disabled={busy || !selection || !loaded} onClick={() => void confirm()}>{t('重试原选区')}</button>}
+      <div className="capture-finish"><button className="capture-name" aria-label="重命名截图" title={material ? `命名截图：${material.name}` : '命名截图'} disabled={busy || !material} onClick={() => { setName(material!.name); setNameError(''); setRenaming(true); }}><Icon name="image"/><span>{material?.name}</span><Icon name="edit"/></button><span className="capture-size">{selection?.width} × {selection?.height}</span>
+        <button className="capture-close" aria-label="关闭截图" title="取消本次截图（Esc），不保留图片和标注" disabled={busy} onClick={() => void cancel()}>×</button>
+        <button disabled={busy || !material} title="将截图放入编辑器，按当前保存方式保存笔记" onClick={() => void finish('draft')}>写笔记</button>
+        <button className="primary" title="保存截图和标注，稍后在素材篮中整理" disabled={busy || !material} onClick={() => void finish('basket')}>存入素材篮</button></div>
+    </div> : <div className="capture-selection-toolbar"><span>{selection ? `${selection.width} × ${selection.height} 像素` : '拖动框选 · 松开后直接标注 · Esc 取消'}</span>
+      <button disabled={busy && !publishing.current || cancelling.current} onClick={() => void cancel()}>取消截图</button>
+      {busy && <span role="status">正在准备标注…</span>}
+      {error && <button className="primary" disabled={busy || !selection || !loaded} onClick={() => void confirm()}>重试原选区</button>}
     </div>}
     {!renaming && <ErrorPopup message={error} />}
   </main>;

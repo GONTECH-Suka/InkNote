@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
-import { languageSchema, saveModeSchema, type EditorPreferences } from '../shared/preferences';
-import { defaultLanguage, type Language } from '../shared/i18n';
+import { saveModeSchema, type EditorPreferences } from '../shared/preferences';
 import type { Result } from '../shared/contracts';
 import { ModelError, modelConfigurationSchema, modelListInputSchema, normalizeModelBaseURL, type CredentialProtection, type ModelConfigurationInput, type ModelListInput, type ModelRuntime, type ModelTestKind, type ModelTestResult, type PublicModelConfiguration } from '../shared/model';
 import { fetchModelList } from './model-list';
@@ -70,12 +69,6 @@ export function createEditorPreferences(directory: string, options: { protection
   };
   return {
     get: () => result(async () => { await queue.catch(() => {}); const data = await read(); return { saveMode: saveModeSchema.parse(data.editorSaveMode ?? 'manual') }; }),
-    getLanguage: () => result(async () => { await queue.catch(() => {}); return languageSchema.catch(defaultLanguage).parse((await read()).language); }),
-    setLanguage: (input: Language) => result(() => mutate(async () => {
-      const language = languageSchema.parse(input);
-      await write(path, { ...await read(), language });
-      return language;
-    })),
     setSaveMode: (input: EditorPreferences) => result(() => mutate(async () => {
         const saveMode = saveModeSchema.parse(input.saveMode); const data = await read();
         await write(path, { ...data, editorSaveMode: saveMode });

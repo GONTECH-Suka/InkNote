@@ -9,7 +9,7 @@ dialog.image-viewer{width:calc(100vw - 40px);height:calc(100vh - 40px);max-width
 .image-viewer-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .image-viewer-tools button{font-size:14px;padding:6px 10px}
 .image-viewer-tools output{min-width:44px;text-align:center;font-size:13px}
-.image-viewer-tools>.image-viewer-close{margin-left:auto}
+.image-viewer-tools>[aria-label="关闭图片查看"]{margin-left:auto}
 .image-viewer-stage{flex:1;min-height:0;overflow:auto;padding:16px;display:grid;align-items:start;justify-items:center;background:#e9eae3}
 .image-viewer-stage img{max-width:none;max-height:none;display:block;object-fit:contain;align-self:center}
 .image-viewer-stage p{padding:24px}

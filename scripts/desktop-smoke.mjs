@@ -31,14 +31,11 @@ async function launch() {
   console.log('Window created:', page.url());
   page.setDefaultTimeout(15_000);
   page.on('pageerror', cause => console.error('Renderer error:', cause.message));
+  await page.getByRole('button', { name: '新建笔记', exact: true }).waitFor();
   return page;
 }
 try {
   let page = await launch();
-  await page.getByRole('button', { name: 'New Note', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
-  await page.getByRole('button', { name: '完成', exact: true }).click();
   const security = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences());
   assert.equal(security.sandbox, true);
   assert.equal(security.contextIsolation, true);

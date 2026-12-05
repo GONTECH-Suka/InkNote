@@ -1,4 +1,3 @@
-import { t } from '../../shared/i18n';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { MaterialCollection } from '../../shared/materials';
 import { Icon } from './Icon';
@@ -39,10 +38,10 @@ export function MaterialFilters({ view, groups, disabled, onApply }: {
     return () => document.removeEventListener('pointerdown', outside);
   }, [open, disabled]);
   return <div className="material-filter-control" onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) close(); }}>
-    <button ref={trigger} type="button" className={`material-filter-trigger${active ? ' is-active' : ''}`} aria-label={t('筛选素材')} aria-description={active ? t('已应用 {1} 项筛选条件', active) : undefined} title={active ? t('筛选素材（{1} 项条件）', active) : t('筛选素材')} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} disabled={disabled} onClick={() => { if (open) close(); else { setDraft(view); setValidation(''); setOpen(true); } }}>
+    <button ref={trigger} type="button" className={`material-filter-trigger${active ? ' is-active' : ''}`} aria-label="筛选素材" aria-description={active ? `已应用 ${active} 项筛选条件` : undefined} title={active ? `筛选素材（${active} 项条件）` : '筛选素材'} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} disabled={disabled} onClick={() => { if (open) close(); else { setDraft(view); setValidation(''); setOpen(true); } }}>
       <Icon name="filter"/>{active > 0 && <span className="material-filter-count">{active}</span>}
     </button>
-    {open && <form ref={panel} id={id} role="dialog" aria-label={t('素材筛选')} className="material-filter-panel" style={position} onKeyDownCapture={event => {
+    {open && <form ref={panel} id={id} role="dialog" aria-label="素材筛选" className="material-filter-panel" style={position} onKeyDownCapture={event => {
       if (event.key === 'Escape' && (event.target as Element).closest('select')?.matches(':open')) event.stopPropagation();
     }} onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
@@ -53,22 +52,22 @@ export function MaterialFilters({ view, groups, disabled, onApply }: {
         void onApply(draft, setValidation).then(ok => { if (ok) { restoreFocus.current = true; setOpen(false); } });
       } catch (cause) { setValidation(errorMessage(cause)); }
     }}>
-      <header><h2>{t('筛选素材')}</h2><button type="button" className="material-filter-reset" disabled={disabled} onClick={() => { setDraft({ ...draft, usage: 'all', dateRange: emptyNoteDates }); setValidation(''); }}>{t('重置')}</button></header>
+      <header><h2>筛选素材</h2><button type="button" className="material-filter-reset" disabled={disabled} onClick={() => { setDraft({ ...draft, usage: 'all', dateRange: emptyNoteDates }); setValidation(''); }}>重置</button></header>
       <div className="material-filter-fields">
-      <label className="material-filter-scope">{t('查看范围')}<select aria-label={t('素材查看范围')} value={draft.scope} disabled={disabled} onChange={event => setDraft({ ...draft, scope: event.target.value })}>
-        <SelectValue/><option value="all">{t('全部素材')}</option><option value="uncollected">{t('未加入素材集')}</option>{groups.map(group => <option value={group.id} key={group.id}>{group.name}</option>)}
+      <label className="material-filter-scope">查看范围<select aria-label="素材查看范围" value={draft.scope} disabled={disabled} onChange={event => setDraft({ ...draft, scope: event.target.value })}>
+        <SelectValue/><option value="all">全部素材</option><option value="uncollected">未加入素材集</option>{groups.map(group => <option value={group.id} key={group.id}>{group.name}</option>)}
       </select></label>
-      <fieldset><legend>{t('使用状态')}</legend><div className="material-status-segments">{([['all', t('全部'), t('全部使用状态')], ['unused', t('未使用'), t('仅未使用素材')], ['used', t('已使用'), t('仅已使用素材')]] as const).map(([usage, label, aria]) =>
+      <fieldset><legend>使用状态</legend><div className="material-status-segments">{([['all', '全部', '全部使用状态'], ['unused', '未使用', '仅未使用素材'], ['used', '已使用', '仅已使用素材']] as const).map(([usage, label, aria]) =>
         <label key={usage} className={draft.usage === usage ? 'is-selected' : ''}><input type="radio" name={`${id}-usage`} aria-label={aria} checked={draft.usage === usage} disabled={disabled} onChange={() => setDraft({ ...draft, usage })}/><span>{label}</span></label>
       )}</div></fieldset>
-      <fieldset><legend>{t('采集日期')}</legend><div className="material-date-options">{([['all', t('不限')], ['today', t('今天')], ['7d', t('最近 7 天')], ['30d', t('最近 30 天')], ['custom', t('自定义')]] as const).map(([preset, label]) =>
-        <label key={preset} className={draft.dateRange.preset === preset ? 'is-selected' : ''}><input type="radio" name={`${id}-date`} aria-label={t('采集日期：{1}', label)} checked={draft.dateRange.preset === preset} disabled={disabled} onChange={() => { setDraft({ ...draft, dateRange: { ...draft.dateRange, preset } }); setValidation(''); }}/><span>{label}</span></label>
+      <fieldset><legend>采集日期</legend><div className="material-date-options">{([['all', '不限'], ['today', '今天'], ['7d', '最近 7 天'], ['30d', '最近 30 天'], ['custom', '自定义']] as const).map(([preset, label]) =>
+        <label key={preset} className={draft.dateRange.preset === preset ? 'is-selected' : ''}><input type="radio" name={`${id}-date`} aria-label={`采集日期：${label}`} checked={draft.dateRange.preset === preset} disabled={disabled} onChange={() => { setDraft({ ...draft, dateRange: { ...draft.dateRange, preset } }); setValidation(''); }}/><span>{label}</span></label>
       )}</div>
-        {draft.dateRange.preset === 'custom' && <div className="material-date-inputs"><label>{t('开始')}<input type="date" aria-label={t('采集开始日期')} min="1970-01-01" value={draft.dateRange.from} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, from: event.target.value } }); setValidation(''); }}/></label><label>{t('结束')}<input type="date" aria-label={t('采集结束日期')} min="1970-01-01" value={draft.dateRange.to} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, to: event.target.value } }); setValidation(''); }}/></label></div>}
+        {draft.dateRange.preset === 'custom' && <div className="material-date-inputs"><label>开始<input type="date" aria-label="采集开始日期" min="1970-01-01" value={draft.dateRange.from} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, from: event.target.value } }); setValidation(''); }}/></label><label>结束<input type="date" aria-label="采集结束日期" min="1970-01-01" value={draft.dateRange.to} disabled={disabled} onChange={event => { setDraft({ ...draft, dateRange: { ...draft.dateRange, to: event.target.value } }); setValidation(''); }}/></label></div>}
       </fieldset>
       <ErrorPopup message={validation} onDismiss={() => setValidation('')} />
       </div>
-      <footer><button type="button" disabled={disabled} onClick={() => close(true)}>{t('取消')}</button><button type="submit" className="primary" disabled={disabled}>{disabled ? t('正在更新…') : t('应用筛选')}</button></footer>
+      <footer><button type="button" disabled={disabled} onClick={() => close(true)}>取消</button><button type="submit" className="primary" disabled={disabled}>{disabled ? '正在更新…' : '应用筛选'}</button></footer>
     </form>}
   </div>;
 }

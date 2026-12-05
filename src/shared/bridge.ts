@@ -1,7 +1,6 @@
 import type { LibrarySession } from '../service/library';
 import type { AssetView, Result } from './contracts';
 import type { EditorPreferences } from './preferences';
-import type { Language } from './i18n';
 import type { ListedModel, ModelConfigurationInput, ModelListInput, PublicModelConfiguration } from './model';
 import type { GenerationJob } from './generation';
 import type { DesktopBridge } from './desktop';
@@ -18,9 +17,6 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; model?: 
 }; preferences: {
   get(): Promise<Result<EditorPreferences>>;
   setSaveMode(input: EditorPreferences): Promise<Result<EditorPreferences>>;
-  getLanguage?(): Promise<Result<Language>>;
-  setLanguage?(language: Language): Promise<Result<Language>>;
-  onLanguageChanged?(callback: (language: Language) => void): () => void;
 }; runtime: {
   getState(): Promise<RuntimeState>;
   chooseNoteFile?(): Promise<Result<{ relativePath: string }>>;

@@ -21,10 +21,10 @@ function imagesIn(tree: Root): { assetId: string; extension: 'png' | 'jpg' }[] {
 function titleIn(tree: Root): string {
   const heading = tree.children.find(node => node.type === 'heading' && node.depth === 1);
   const text = (node: RootContent): string => 'children' in node ? node.children.map(child => text(child as RootContent)).join('') : 'value' in node ? node.value : 'alt' in node ? (node.alt ?? '') : '';
-  return heading ? text(heading).trim() : '';
+  return heading ? text(heading).trim() || '未命名笔记' : '未命名笔记';
 }
 export function markdownImages(body: string) { return imagesIn(parser.parse(body) as Root); }
-export function markdownTitle(body: string) { return titleIn(parser.parse(body) as Root) || '未命名笔记'; }
+export function markdownTitle(body: string) { return titleIn(parser.parse(body) as Root); }
 export function markdownMetadata(body: string) {
   const tree = parser.parse(body) as Root;
   return { title: titleIn(tree), images: imagesIn(tree) };

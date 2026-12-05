@@ -12,7 +12,6 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
   await mkdir('.cache', {recursive:true});
   const folder = await mkdtemp(join(tmpdir(), 'inknote-overlay-preview-'));
   const epoch = randomUUID(), sessionId = randomUUID();
-  const english = process.env.INKNOTE_CAPTURE_LANGUAGE === '1';
   const canvas = createCanvas(1920,1080), ctx = canvas.getContext('2d');
   ctx.fillStyle='#e7edf4'; ctx.fillRect(0,0,1920,1080); ctx.fillStyle='#263442'; ctx.fillRect(0,0,1920,65);
   ctx.fillStyle='#fff'; ctx.font='26px Arial'; ctx.fillText('Example desktop · Reading notes',32,43);
@@ -40,34 +39,18 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
       if(name==='completeImageOutput')payload={...payload,bytes:Buffer.from(payload.bytes)};
       return command(name,payload);
     });
-    await page.addInitScript(({frameUrl,sessionId,english})=>{
+    await page.addInitScript(({frameUrl,sessionId})=>{
       const call=(name,payload)=>window.previewCall(name,payload);
       const noop=()=>()=>{};
       window.failAnnotationSave=false;window.captureCancelled=false;
       window.inknote={materials:{get:p=>call('materials.get',p),rename:p=>call('materials.rename',p),updateAnnotations:p=>window.failAnnotationSave?Promise.resolve({ok:false,error:{code:'SERVICE_UNAVAILABLE',messageKey:'SERVICE_UNAVAILABLE',actions:[]}}):call('materials.updateAnnotations',p)},images:{prepareOutput:p=>call('images.prepareOutput',p),completeOutput:p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>call('url',id),onCloseRequested:noop,onStateChanged:noop}};
-      window.inknote.preferences={getLanguage:async()=>({ok:true,value:english?'en-US':'zh-CN'})};
       window.inknoteCapture={getSession:async()=>({ok:true,value:{frameUrl,view:{captureSessionId:sessionId,state:'selecting',width:1920,height:1080,display:{id:'42',bounds:{x:-1280,y:0,width:1280,height:720},scaleFactor:1.5,rotation:0},material:null}}}),confirm:p=>call('confirm',p),cancel:async()=>{const result=await call('cancel');if(result.ok)window.captureCancelled=true;return result},finish:async()=>({ok:true,value:{materialId:'preview',action:'basket'}})};
-    },{frameUrl:`data:image/png;base64,${bytes.toString('base64')}`,sessionId,english});
+    },{frameUrl:`data:image/png;base64,${bytes.toString('base64')}`,sessionId});
     await page.goto(`http://127.0.0.1:${server.address().port}/#capture`);
-    await page.getByAltText(english?'Screen Snapshot':'冻结屏幕').waitFor();
+    await page.getByAltText('冻结屏幕').waitFor();
     await page.mouse.move(80,60);await page.mouse.down();await page.mouse.move(1120,560);await page.mouse.up();
-    await page.getByRole('region',{name:english?'Capture Annotation':'截图原位标注'}).waitFor();
+    await page.getByRole('region',{name:'截图原位标注'}).waitFor();
     try {await page.locator('.konvajs-content').waitFor({timeout:5000});}catch(e){console.log(await page.locator('body').innerText());console.log(errors);throw e}
-    if(english){
-      const tools=page.getByRole('toolbar',{name:'Capture Tools',exact:true});
-      assert.equal(await page.locator('html').getAttribute('lang'),'en-US');
-      assert.equal(await tools.getByRole('button',{name:'Pen',exact:true}).getAttribute('aria-pressed'),'true');
-      await tools.getByRole('button',{name:'Save to Materials',exact:true}).waitFor();
-      await tools.getByRole('button',{name:'Rename Capture',exact:true}).click();
-      const rename=page.getByRole('alertdialog',{name:'Name Capture',exact:true});
-      await rename.getByRole('textbox',{name:'Capture Name',exact:true}).waitFor();
-      await rename.getByRole('button',{name:'Save Name',exact:true}).waitFor();
-      await page.keyboard.press('Escape');await rename.waitFor({state:'hidden'});
-      await page.keyboard.press('Escape');await page.waitForFunction(()=>window.captureCancelled);
-      assert.deepEqual(errors,[]);
-      console.log('CAPTURE_LANGUAGE_PASS: persisted English, capture tools, naming dialog and keyboard cancellation');
-      return;
-    }
     assert.equal(await page.getByRole('button',{name:'画笔',exact:true}).getAttribute('aria-pressed'),'true');
     await page.getByRole('button',{name:'重命名截图',exact:true}).click();
     await page.getByRole('textbox',{name:'截图名称',exact:true}).fill('课堂截图 · 推导过程');await page.getByRole('textbox',{name:'截图名称',exact:true}).press('Enter');

@@ -47,13 +47,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     await new Promise(r=>server.listen(0,'127.0.0.1',r));
     browser=await chromium.launch({executablePath:process.env.INKNOTE_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
     const page=await browser.newPage({viewport:{width:1280,height:860},deviceScaleFactor:1});const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    const checkLanguage=process.env.INKNOTE_LANGUAGE==='1';
-    let language=checkLanguage?null:'zh-CN';
     await page.exposeFunction('previewCall',async(name,payload)=>{
-      if(name==='qa.language') {
-        if(payload) language=payload;
-        return language ? {ok:true,value:language} : undefined;
-      }
       if(name==='qa.assetUrl'){const result=await call('inspectAsset',{assetId:payload});if(!result.ok||result.value.availability!=='ready')return {ok:false,error:{code:'IMAGE_NOT_READY',messageKey:'IMAGE_NOT_READY',actions:[]}};assetUrlRequests++;return {ok:true,value:{url:`http://127.0.0.1:${server.address().port}/qa-image/${payload}?cap=${assetUrlRequests}`}}}
       if(name==='completeImageOutput')payload={...payload,bytes:Buffer.from(payload.bytes)};
       return call(name,payload);
@@ -63,8 +57,6 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['search','get','rename','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
       window.quitReveals=0;window.quitConfirmations=0;
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),importClipboard:async()=>{if(window.clipboardFailureMode==='native')throw Error('SQLITE_ERROR at private/notes.db');const code=window.clipboardFailureMode==='unknown'?'FUTURE_CLIPBOARD_FAILURE':'CLIPBOARD_IMAGE_EMPTY';return {ok:false,error:{code,messageKey:code,actions:[]}}},onStateChanged:noop,onCloseRequested:callback=>{window.requestQuit=callback;return()=>{window.requestQuit=undefined}},copyText:async()=>{},confirmClose:async()=>{window.quitConfirmations++;return true}}};
-      window.inknote.preferences.getLanguage=()=>rpc('qa.language');
-      window.inknote.preferences.setLanguage=language=>rpc('qa.language',language);
       let desktopState={trayAvailable:true,screenshotShortcutRegistered:false},shortcutAttempts=0;
       const desktopListeners=new Set();
       window.inknote.desktop={showWindow:async()=>{window.quitReveals++},getState:async()=>desktopState,onStateChanged:callback=>{desktopListeners.add(callback);return()=>desktopListeners.delete(callback)},retryScreenshotShortcut:async()=>{
@@ -100,43 +92,6 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     async function setMaterialUsage(value){await openMaterialFilter();await page.getByRole('radio',{name:value==='used'?'仅已使用素材':value==='unused'?'仅未使用素材':'全部使用状态',exact:true}).check();await page.getByRole('button',{name:'应用筛选',exact:true}).click();await page.getByRole('dialog',{name:'素材筛选',exact:true}).waitFor({state:'hidden'});}
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.locator('.list-item').first().waitFor();
-    if(checkLanguage){
-      await page.getByRole('button',{name:'New Note',exact:true}).waitFor();
-      assert.equal(await page.locator('html').getAttribute('lang'),'en-US');
-      await page.setViewportSize({width:940,height:640});
-      await page.locator('.list-item').first().click();
-      await page.locator('.cm-content').press('ControlOrMeta+End');
-      await page.keyboard.insertText('\n\nUnsaved through language changes');
-      await page.evaluate(()=>{window.localeFixtureEditor=document.querySelector('.cm-content')});
-      await page.getByRole('button',{name:'Settings',exact:true}).click();
-      const settings=page.getByRole('dialog',{name:'Settings',exact:true});
-      await settings.getByLabel('Language',{exact:true}).selectOption('zh-CN');
-      await page.getByLabel('语言',{exact:true}).selectOption('en-US');
-      await settings.getByLabel('Language',{exact:true}).waitFor();
-      assert.equal(await page.locator('html').getAttribute('lang'),'en-US');
-      assert.ok(await settings.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
-      await page.waitForFunction(()=>{
-        const selected=document.querySelector('select[aria-label="Save Mode"] selectedcontent');
-        return !CSS.supports('appearance:base-select') || selected?.textContent==='Manual Save';
-      });
-      await page.screenshot({path:'.cache/english-settings.png'});
-      await settings.getByLabel('Language',{exact:true}).selectOption('zh-CN');
-      await page.getByLabel('语言',{exact:true}).selectOption('en-US');
-      await settings.getByRole('button',{name:'Done',exact:true}).click();
-      assert.equal(await page.getByRole('textbox',{name:'Markdown Editor',exact:true}).count(),1);
-      assert.ok(await page.evaluate(()=>window.localeFixtureEditor===document.querySelector('.cm-content')));
-      assert.match(await page.locator('.cm-content').innerText(),/Unsaved through language changes/);
-      await page.getByRole('button',{name:'Save',exact:true}).click();
-      await page.locator('.document-meta').getByText('Saved',{exact:true}).waitFor();
-      await page.reload();
-      await page.getByRole('button',{name:'Open Materials',exact:true}).click();
-      await page.getByRole('button',{name:'Paste Image',exact:true}).click();
-      await page.getByText('No image in the clipboard, copy an image first',{exact:true}).waitFor();
-      assert.equal(await page.locator('html').getAttribute('lang'),'en-US');
-      assert.deepEqual(errors,[]);
-      console.log('LANGUAGE_PASS: English default, instant language switching, unchanged editor session, startup language and translated feedback');
-      return;
-    }
     await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content').waitFor();
     assert.equal(await page.locator('.writing-toolbar').getByRole('heading').count(),0,'the editor toolbar should not repeat the file tab title');
     assert.equal(await page.getByRole('tab',{name:'未命名笔记',exact:true}).count(),1,'the note name remains available in its file tab');

@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  test: { include: ['tests/**/*.test.ts'], environment: 'node', pool: 'threads', setupFiles: ['tests/setup-language.ts'] },
+  test: { include: ['tests/**/*.test.ts'], environment: 'node', pool: 'threads' },
 });

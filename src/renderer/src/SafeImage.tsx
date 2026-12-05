@@ -1,4 +1,3 @@
-import { t } from '../../shared/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { ImageViewer } from './ImageViewer';
 import { localAssetPath } from '../../shared/markdown';
@@ -18,10 +17,10 @@ export function SafeImage({ source, alt, loading }: { source: string; alt: strin
     }).catch(() => { if (active) setMissing(true); });
     return () => { active = false; };
   }, [asset?.assetId, retry]);
-  if (!asset) return <span className="disabled-resource">{t('外部或未知图片已禁用 · ')}{alt || t('图片')}</span>;
-  if (!url || missing) return <span className="disabled-resource">{missing ? t('图片缺失或不可读，原引用仍保留') : t('正在读取本地图片…')} · {alt}
-    {missing && <button onClick={() => setRetry(retry + 1)}>{t('重新读取')}</button>}</span>;
-  return <><img ref={image} className="note-image" src={url} alt={alt} loading={loading} role="button" tabIndex={0} aria-label={t('查看图片：{1}', alt || t('图片'))} title={t('点击查看大图')} onClick={() => setOpen(true)} onKeyDown={event => {
+  if (!asset) return <span className="disabled-resource">外部或未知图片已禁用 · {alt || '图片'}</span>;
+  if (!url || missing) return <span className="disabled-resource">{missing ? '图片缺失或不可读，原引用仍保留' : '正在读取本地图片…'} · {alt}
+    {missing && <button onClick={() => setRetry(retry + 1)}>重新读取</button>}</span>;
+  return <><img ref={image} className="note-image" src={url} alt={alt} loading={loading} role="button" tabIndex={0} aria-label={`查看图片：${alt || '图片'}`} title="点击查看大图" onClick={() => setOpen(true)} onKeyDown={event => {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setOpen(true); }
   }} onError={() => setMissing(true)} />{open && <ImageViewer assetId={asset.assetId} alt={alt} onClose={() => { setOpen(false); image.current?.focus(); }} />}</>;
 }
