@@ -78,6 +78,17 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     unwrap(await call('drafts.save',{draftId:file.id,leaseId:editor.leaseId,editSeq:1,content:{bodyMarkdown:`# 截图记录\n\n保留我的原始问题。\n\n![截图](../assets/${image.asset.assetId}.png)`,attachmentAssetIds:[]}}));
     const saved=unwrap(await call('notes.save',{draftId:file.id,expectedEditSeq:1}));unwrap(await call('drafts.close',{draftId:file.id,leaseId:editor.leaseId,action:'retain'}));
     browser=await chromium.launch({executablePath:process.env.INKNOTE_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});page=await browser.newPage({viewport:{width:1280,height:860}});const errors=[];page.on('pageerror',error=>errors.push(error.message));
+    async function assertReviewActions(scope) {
+      const footer = scope.locator('.generation-panel-footer');
+      const back = footer.getByRole('button', { name: '返回选择', exact: true });
+      const send = footer.getByRole('button', { name: '发送并生成', exact: true });
+      await send.waitFor();
+      const [backBox, sendBox] = await Promise.all([back.boundingBox(), send.boundingBox()]);
+      assert.ok(backBox && sendBox && backBox.x + backBox.width <= sendBox.x);
+      assert.equal(backBox.y, sendBox.y, 'the review actions share one row');
+      assert.equal(backBox.height, sendBox.height, 'the review actions share a button height');
+      assert.equal(await scope.getByRole('region', { name: '发送内容确认' }).getByRole('img').count(), 0);
+    }
     await page.exposeFunction('modelCall',async(command,payload)=>{
       if(command==='configuration.get')return result(publicConfig());
       if(command==='configuration.list') {
@@ -127,10 +138,11 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       await send.waitFor();
       assert.equal(requests.length,0);
       assert.equal(await page.getByRole('tab').count(),0);
-      await dialog.locator('.material-source-card').first().getByRole('img').waitFor();
+      await assertReviewActions(dialog);
       assert.match(await dialog.locator('.material-source-card').nth(1).innerText(),/为什么图表开始时下跌/);
       assert.match(await dialog.locator('.material-source-card').nth(0).innerText(),/这张图的结论是什么/);
       await page.setViewportSize({width:940,height:640});
+      await assertReviewActions(dialog);
       assert.ok(await send.isVisible());
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
       const sendButton = await send.boundingBox();
@@ -138,19 +150,6 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       const secondTitle = await dialog.locator('.material-source-card h4').nth(1).boundingBox();
       assert.ok(sendButton.width < 220 && sendButton.x > content.x + content.width / 2, 'the send button stays compact and right-aligned');
       assert.ok(secondTitle.y + secondTitle.height <= content.y + content.height, 'the second material heading is visible without scrolling at 940 × 640');
-      const thumbnail = dialog.getByRole('button',{name:'放大素材 1',exact:true});
-      const frozenUrl = await thumbnail.getByRole('img').getAttribute('src');
-      await thumbnail.focus();
-      await page.keyboard.press('Enter');
-      const viewer = page.getByRole('dialog',{name:'图片查看',exact:true});
-      const fullImage = viewer.getByRole('img');
-      await fullImage.waitFor();
-      assert.equal(await fullImage.getAttribute('src'), frozenUrl, 'zoom uses the exact approved preview image');
-      await viewer.getByRole('button',{name:'放大图片',exact:true}).click();
-      await page.keyboard.press('Escape');
-      await viewer.waitFor({state:'hidden'});
-      assert.ok(await thumbnail.evaluate(node => node === document.activeElement));
-      assert.ok(await dialog.isVisible());
       assert.equal(requests.length,0);
       await page.screenshot({path:'.cache/material-organization-browser.png'});
       await send.click();
@@ -392,7 +391,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.getByRole('button',{name:'全选',exact:true}).click();
     const pictureBlock=await page.locator('.source-selection .candidate-preview-block').filter({has:page.locator('img')}).last().evaluate(node=>({block:node.getBoundingClientRect().width,image:node.querySelector('img').getBoundingClientRect().width}));
     assert.ok(pictureBlock.block-pictureBlock.image<20,'image-only selection background must fit the image instead of filling the row');
-    await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await page.getByRole('button',{name:'发送并生成',exact:true}).waitFor();
+    await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await assertReviewActions(page);
     const originalApproval=await page.getByLabel('待发送 Markdown',{exact:true}).inputValue();assert.match(originalApproval,/保留我的原始问题/);
     assert.equal(await page.getByLabel('待发送 Markdown',{exact:true}).getAttribute('readonly'),'');
     await page.screenshot({path:'.cache/generation-ready.png'});
@@ -406,8 +405,8 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     assert.equal(await page.getByRole('radio',{name:'截图解读',exact:true}).isDisabled(),true);
     await page.getByRole('checkbox',{name:'发送图片 image_1',exact:true}).check();
     await page.getByRole('button',{name:'预览发送内容',exact:true}).click();
-    await page.waitForFunction(()=>{const image=document.querySelector('img[alt="发送图片 image_1"]');return image?.complete&&image.naturalWidth>0});
-    await checkImageFrame();
+    await page.setViewportSize({width:940,height:640});await assertReviewActions(page);
+    await page.setViewportSize({width:1280,height:860});
     await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog',{name:'设置',exact:true}).waitFor();
     await page.getByLabel('模型名称',{exact:true}).fill('vision-test-updated');await page.getByRole('button',{name:'保存模型配置',exact:true}).click();
     await page.getByText('模型配置已保存',{exact:true}).waitFor();await page.getByRole('button',{name:'关闭设置',exact:true}).click();

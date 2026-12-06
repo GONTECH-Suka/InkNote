@@ -8,7 +8,7 @@ import { generationFixture, value } from './support/generation-fixture';
 import { createEditorPreferences } from '../src/main/preferences';
 import { join } from 'node:path';
 import { createModelTransport } from '../src/service/model/transport';
-test('the page previews approved Markdown and images, keeps prompts hidden, then appends an explicitly accepted candidate', async () => {
+test('the review shows approved Markdown and sibling footer actions while sending the selected image', async () => {
   // The real SDK still calls the local HTTP server; jsdom only needs its browser-environment check adapted.
   const fixture = await generationFixture({ modelTransport: createModelTransport({ allowBrowser: true }) }), host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
   try {
@@ -28,7 +28,10 @@ test('the page previews approved Markdown and images, keeps prompts hidden, then
     expect(button('AI 助手')).toBeDefined(); await act(async () => button('AI 助手').click()); await settle(() => Boolean(button('全选')) && !button('全选').disabled);
     expect(fixture.requests).toHaveLength(0); expect(host.querySelector('[aria-label="输出 Markdown 模板"]')).toBeNull(); expect(host.querySelectorAll('input[name="generation-purpose"]')).toHaveLength(4);
     await act(async () => button('全选').click()); await act(async () => button('预览发送内容').click()); await settle(() => Boolean(button('发送并生成')) && !button('发送并生成').disabled);
-    await settle(() => Boolean(host.querySelector('img[alt="发送图片 image_1"]')));
+    const review = host.querySelector('[aria-label="发送内容确认"]')!;
+    expect(review.querySelectorAll('img')).toHaveLength(0);
+    expect(button('返回选择').parentElement).toBe(button('发送并生成').parentElement);
+    expect(button('返回选择').closest('.generation-panel-footer')).not.toBeNull();
     expect(host.textContent).toContain('可能计费');
     const taskInput = host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!;
     expect(taskInput.disabled).toBe(false);

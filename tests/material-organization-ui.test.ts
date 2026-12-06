@@ -48,7 +48,9 @@ test('selected materials open the send confirmation without a note and the resul
     await p.wait(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
     const source = p.host.querySelector<HTMLTextAreaElement>('[aria-label="待发送 Markdown"]')!.value;
     expect(source).toMatch(/素材 1[\s\S]*第 1 张图的问题[\s\S]*素材 2[\s\S]*第 2 张图的问题/);
-    await p.wait(() => p.host.querySelectorAll('.material-source-card img').length === 2);
+    expect(p.host.querySelectorAll('[aria-label="发送内容确认"] img')).toHaveLength(0);
+    expect(p.button('返回选择').parentElement).toBe(p.button('发送并生成').parentElement);
+    expect(p.button('返回选择').closest('.generation-panel-footer')).not.toBeNull();
     expect([...p.host.querySelectorAll('.material-source-card')].map(x => x.textContent)).toEqual([
       expect.stringContaining('第 1 张图的问题'), expect.stringContaining('第 2 张图的问题'),
     ]);

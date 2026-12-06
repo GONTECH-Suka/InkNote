@@ -16,39 +16,19 @@ import { SafeImage } from './SafeImage';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorPopup } from './ErrorPopup';
 import { MarkdownContent } from './MarkdownContent';
-import { ImageViewer } from './ImageViewer';
 import { useWorkspaceImages } from './workspace-images';
 
 export interface GenerationDialogHandle { beforeLeave(proceed: () => void): void; hasSelection(): boolean }
 
-function PreviewImage({ previewId, imageId, zoom }: { previewId: string; imageId: string; zoom?: { label: string; asset: GenerationPreview['images'][number]['asset'] } }) {
-  const [url, setUrl] = useState(''), [error, setError] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  useEffect(() => { let active = true; void window.inknote.runtime.getGenerationImageUrl?.({ previewId, imageId }).then(result => { if (active) { try { setUrl(modelValue(result).url); } catch (cause) { setError(errorMessage(cause, t('AI 助手暂时无法完成这次操作，请稍后重试'))); } } }).catch(() => { if (active) setError(t('发送图片不可读，请重新准备')); }); return () => { active = false; }; }, [previewId, imageId]);
-  const frozen = useMemo(() => zoom && url ? { url, asset: zoom.asset } : undefined, [url, zoom?.asset]);
-  if (!url) return <span role={error ? 'alert' : 'status'}>{error || t('正在读取发送图片…')}</span>;
-  const thumbnail = <img src={url} alt={t('发送图片 {{1}}', { 1: imageId })} />;
-  if (!zoom || !frozen) return thumbnail;
-  return <>
-    <button type="button" className="material-preview-zoom" title={t('放大核对发送图片')} aria-label={t('放大{{1}}', { 1: zoom.label })}
-      onClick={() => setExpanded(true)}>{thumbnail}<span className="material-preview-zoom-icon"><Icon name="search" /></span></button>
-    {expanded && <ImageViewer frozen={frozen} alt={zoom.label} onClose={() => setExpanded(false)} />}
-  </>;
-}
 function MaterialSourceReview({ preview }: { preview: GenerationPreview }) {
-  const assets = new Map(preview.images.map(image => [image.imageId, image.asset]));
-  return <div className="material-source-review">{preview.materialGroups?.map(group => {
+  const groups = preview.materialGroups?.filter(group => group.markdown.trim());
+  if (!groups?.length) return null;
+  return <div className="material-source-review">{groups.map(group => {
     const number = /^素材 (\d+)$/.exec(group.label)?.[1];
     const label = number ? t('素材 {{1}}', { 1: number }) : group.label;
     return <article className="material-source-card" key={group.label}>
       <h4>{label}{!group.imageIds.length && t(' · 图片未发送')}</h4>
-      <div className={`material-source-card-body${group.imageIds.length && group.markdown ? ' with-image' : ''}`}>
-        {group.imageIds.length > 0 && <div className="material-source-thumbnails">{group.imageIds.map(imageId => {
-          const asset = assets.get(imageId);
-          return <PreviewImage key={imageId} previewId={preview.previewId} imageId={imageId} zoom={asset ? { label, asset } : undefined} />;
-        })}</div>}
-        {group.markdown && <div className="material-source-copy"><MarkdownContent markdown={group.markdown} /></div>}
-      </div>
+      <div className="material-source-copy"><MarkdownContent markdown={group.markdown} /></div>
     </article>;
   })}</div>;
 }
@@ -174,8 +154,10 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
     ? (firstWarning ? generationWarningMessage(firstWarning) : t('部分生成内容需核对')) + incompleteOutput + (remainingWarnings > 0 ? t('，另有 {{1}} 项需核对', { 1: remainingWarnings }) : '') : '';
   const failure = error || (job?.errorCode ? modelMessage(job.errorCode) : !job ? limitHint : '') || '';
   const sendActions = <div className={`generation-send-footer${materialActions ? ' material-send-footer' : ''}`}><p className="generation-consent">{t('发送所选资料和内置规则，可能计费')}</p>
-    <div className="actions generation-send-action">{preview ?
-      <button className="primary" disabled={busy || sourceStale} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>{t('发送并生成')}</button> :
+    <div className="actions generation-send-action">{preview ? <>
+      <button type="button" disabled={busy} onClick={invalidatePreview}>{t('返回选择')}</button>
+      <button type="button" className="primary" disabled={busy || sourceStale} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>{t('发送并生成')}</button>
+    </> :
       <button className="primary" disabled={busy || sourceStale || !configuration || Boolean(inputError) || Boolean(limitHint)} onClick={() => void run(prepare)}>{t('预览发送内容')}</button>}</div></div>;
   const picker = <SourceSelection markdown={source.markdown} blocks={document.blocks} resolve={resolveImage} selected={blockIds} disabled={busy || Boolean(preview)} onChange={ids => { setBlockIds(ids); invalidatePreview(); }}
     onAll={() => { setBlockIds(document.blocks.map(block => block.id)); setImageChoices(Object.fromEntries(available.map(image => [image.asset.assetId, true]))); invalidatePreview(); }}
@@ -200,12 +182,10 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
       {(!materialActions || !preview) && <p className="generation-selection-summary" role="status">{t('已选 ')}{markdown.length.toLocaleString(getLanguage())}{t(' 字符 · ')}{selected.length}{t(' 张图片')}{preview ? t(' · {{1}} KB 请求', { 1: (preview.requestBytes / 1024).toFixed(1) }) : ''}</p>}
       {materialActions && preview ? null : sourceTarget ? createPortal(picker, sourceTarget) : picker}
       {preview ? <section className="generation-approved" aria-label={t('发送内容确认')}>
-        {materialActions ? <header className="material-review-heading"><div className="material-review-title"><h3>{t('确认发送内容')}</h3><span role="status">{preview.images.length}{t(' 张图片')}</span></div><button className="quiet" disabled={busy} onClick={invalidatePreview}>{t('返回选择')}</button></header> : <h3>{t('确认发送内容')}</h3>}{materialActions ? <>
+        {materialActions ? <header className="material-review-heading"><h3>{t('确认发送内容')}</h3><span role="status">{preview.images.length}{t(' 张图片')}</span></header> : <h3>{t('确认发送内容')}</h3>}{materialActions ? <>
         <MaterialSourceReview preview={preview} />
         <details className="material-source-raw"><summary>{t('查看发送原文')}</summary><label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label></details>
-      </> : <><label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label>
-        <div className="generation-images">{preview.images.map(image => <div key={image.imageId}><span>{image.imageId}</span><PreviewImage previewId={preview.previewId} imageId={image.imageId} /></div>)}</div></>}
-        {!materialActions && <button className="quiet" disabled={busy} onClick={invalidatePreview}>{t('返回选择')}</button>}</section> : <section className="generation-source-images" aria-label={t('选择发送图片')}><h3>{t('图片素材')}</h3><div className="generation-images">{available.map(image => <label className="generation-image-choice" key={image.imageId}><input aria-label={t('发送图片 {{1}}', { 1: image.imageId })} type="checkbox" checked={selected.includes(image.asset.assetId)} disabled={busy} onChange={event => { setImageChoices(old => ({ ...old, [image.asset.assetId]: event.target.checked })); invalidatePreview(); }} /><span>{image.imageId}</span><SafeImage source={`../assets/${image.asset.assetId}.${image.asset.mime === 'image/png' ? 'png' : 'jpg'}`} alt={t('可选图片 {{1}}', { 1: image.imageId })} /></label>)}</div>
+      </> : <label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label>}</section> : <section className="generation-source-images" aria-label={t('选择发送图片')}><h3>{t('图片素材')}</h3><div className="generation-images">{available.map(image => <label className="generation-image-choice" key={image.imageId}><input aria-label={t('发送图片 {{1}}', { 1: image.imageId })} type="checkbox" checked={selected.includes(image.asset.assetId)} disabled={busy} onChange={event => { setImageChoices(old => ({ ...old, [image.asset.assetId]: event.target.checked })); invalidatePreview(); }} /><span>{image.imageId}</span><SafeImage source={`../assets/${image.asset.assetId}.${image.asset.mime === 'image/png' ? 'png' : 'jpg'}`} alt={t('可选图片 {{1}}', { 1: image.imageId })} /></label>)}</div>
         </section>}
       {actionsTarget ? createPortal(sendActions, actionsTarget) : sendActions}
     </>}
