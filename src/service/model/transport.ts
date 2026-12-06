@@ -15,18 +15,23 @@ export function modelPayload(model: string, request: ApprovedModelRequest): Chat
 }
 export function createModelTransport(options: { timeoutMs?: number; allowBrowser?: boolean } = {}) {
   async function execute(config: RequestModelConfiguration, payload: ChatCompletionCreateParamsNonStreaming, signal: AbortSignal): Promise<{ text: string; finishReason: string | null }> {
-    const client = new OpenAI({ apiKey: config.token, baseURL: config.baseURL, maxRetries: 0, timeout: options.timeoutMs ?? 120000, logLevel: 'off', dangerouslyAllowBrowser: options.allowBrowser ?? false,
-      fetch: (url, init) => fetch(url, { ...init, redirect: 'manual' }),
+    const timeout = options.timeoutMs ?? 120000;
+    const deadline = AbortSignal.timeout(timeout);
+    const requestSignal = AbortSignal.any([signal, deadline]);
+    const client = new OpenAI({ apiKey: config.token, baseURL: config.baseURL, maxRetries: 0, timeout, logLevel: 'off', dangerouslyAllowBrowser: options.allowBrowser ?? false,
+      // Keep the deadline attached to the response body, including SDK error parsing.
+      fetch: (url, init) => fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, requestSignal]) : requestSignal, redirect: 'manual' }),
     });
     try {
-      const response = await client.chat.completions.create(payload, { signal });
+      const response = await client.chat.completions.create(payload, { signal: requestSignal });
+      requestSignal.throwIfAborted();
       const choice = response?.choices?.[0], text = choice?.message?.content;
       if (typeof text !== 'string' || !text.trim() || text.length > 200000) throw new ModelError('MODEL_RESPONSE_INVALID');
       return { text, finishReason: choice.finish_reason ?? null };
     } catch (cause) {
       if (cause instanceof ModelError) throw cause;
       if (signal.aborted) throw new ModelError('MODEL_CANCELLED');
-      if (cause instanceof OpenAI.APIConnectionTimeoutError) throw new ModelError('MODEL_TIMEOUT');
+      if (deadline.aborted || cause instanceof OpenAI.APIConnectionTimeoutError) throw new ModelError('MODEL_TIMEOUT');
       if (cause instanceof OpenAI.APIError) {
         const status = cause.status ?? 0;
         throw new ModelError(status >= 300 && status < 400 ? 'MODEL_REDIRECT_BLOCKED' : status === 401 || status === 403 ? 'MODEL_AUTH_FAILED' : status === 429 ? 'MODEL_RATE_LIMITED' : status === 404 ? 'MODEL_ENDPOINT_INVALID' :

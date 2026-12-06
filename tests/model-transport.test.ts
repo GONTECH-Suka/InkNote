@@ -44,6 +44,21 @@ test('timeout and explicit cancellation terminate a stalled request without retr
     await expect(operation).rejects.toThrow('MODEL_CANCELLED'); expect(requests).toBe(2);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve())); }
 });
+test('the deadline covers a stalled HTTP error body after the headers arrive', async () => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const server = createServer((_req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.write('{');
+    timer = setTimeout(() => res.end('}'), 400);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  try {
+    const config = { revision: 'r', baseURL: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, model: 'vision', token: 'local-token' };
+    await expect(createModelTransport({ timeoutMs: 150 }).test(config, 'text', new AbortController().signal)).rejects.toThrow('MODEL_TIMEOUT');
+  } finally {
+    clearTimeout(timer); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 test('an HTTP 200 response without assistant content is a protocol error rather than a network failure',async()=>{
   const server=createServer((_req,res)=>{res.setHeader('Content-Type','application/json');res.end('{"unexpected":true}');});server.listen(0,'127.0.0.1');await once(server,'listening');
   try{await expect(createModelTransport().test({revision:'r',baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`,model:'vision',token:'local-token'},'text',new AbortController().signal)).rejects.toThrow('MODEL_RESPONSE_INVALID');}

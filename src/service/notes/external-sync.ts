@@ -67,24 +67,28 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     const revision = bytes ? hash(bytes) : 'missing';
     if (closed) throw new BusinessError('LIBRARY_EPOCH_CHANGED');
     if (currentRef() !== row.relative_path || requireIndexed && hasOperation()) return unreadable;
-    const indexed = db.prepare('SELECT content_hash,status FROM note_files WHERE note_id=?').get(draft.targetNoteId) as { content_hash: string | null; status: string } | undefined;
+    const indexed = db.prepare('SELECT content_hash,status,mtime FROM note_files WHERE note_id=?').get(draft.targetNoteId) as { content_hash: string | null; status: string; mtime: number } | undefined;
     if (!bytes) {
       if (indexed?.status !== 'missing' && !hasOperation()) db.prepare(`INSERT INTO note_files VALUES (?,NULL,0,'missing') ON CONFLICT(note_id) DO UPDATE SET status='missing'`).run(draft.targetNoteId);
       return { kind: 'missing', diskRevision: revision, diskBody: null, baseBody: baseline?.base_body ?? null };
     }
     const body = bytes.toString('utf8');
     // Index disk contents without touching the active editing buffer.
-    if (!hasOperation() && (indexed?.status !== 'present' || indexed?.content_hash !== revision)) {
+    if (!hasOperation()) {
+      const contentChanged = indexed?.status !== 'present' || indexed.content_hash !== revision;
       let mtime: number;
       try {
         mtime = Math.trunc((await stat(await files.path(row.relative_path, 'notes'))).mtimeMs);
-        const confirmed = await files.read(row.relative_path, 'notes');
-        if (!confirmed?.equals(bytes)) return unreadable;
+        if (contentChanged || indexed.mtime !== mtime) {
+          const confirmed = await files.read(row.relative_path, 'notes');
+          if (!confirmed?.equals(bytes)) return unreadable;
+        }
       } catch { return unreadable; }
       if (closed) throw new BusinessError('LIBRARY_EPOCH_CHANGED');
       if (currentRef() !== row.relative_path || hasOperation()) return unreadable;
-      db.transaction(() => {
-        if (indexed?.content_hash !== revision) projectNote(db, { id: draft.targetNoteId!, ref: row.relative_path, body, updatedAt: mtime });
+      if (contentChanged || indexed.mtime !== mtime) db.transaction(() => {
+        if (contentChanged) projectNote(db, { id: draft.targetNoteId!, ref: row.relative_path, body, updatedAt: mtime });
+        else db.prepare('UPDATE notes SET updated_at=? WHERE id=?').run(mtime, draft.targetNoteId);
         record(draft.targetNoteId!, revision, mtime);
       })();
     }

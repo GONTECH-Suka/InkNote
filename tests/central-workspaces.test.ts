@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -13,17 +13,62 @@ import Database from 'better-sqlite3';
 import { generationFixture } from './support/generation-fixture';
 import { sourceDocument } from '../src/shared/composition';
 
+test('a backup with a large workspace asset can be restored byte for byte', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  const source = join(folder, 'large-asset.inknote'), name = 'large-local-image.bmp';
+  const width = 4_480, height = 3_920, pixels = width * height * 3;
+  const image = Buffer.alloc(pixels + 54);
+  image.write('BM'); image.writeUInt32LE(image.length, 2); image.writeUInt32LE(54, 10);
+  image.writeUInt32LE(40, 14); image.writeUInt32LE(width, 18); image.writeUInt32LE(height, 22);
+  image.writeUInt16LE(1, 26); image.writeUInt16LE(24, 28); image.writeUInt32LE(pixels, 34);
+  image[image.length - 1] = 255;
+  await writeFile(join(a, 'assets', name), image);
+  value(await library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  expect((await readFile(join(b, 'assets', name))).equals(image)).toBe(true);
+}, 15_000);
+
 test('a previous schema-ten backup imports after adding external editing metadata', async () => {
   const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
   const noteId = await save(library, '# Older backup');
   const source = join(folder, 'old-format.inknote'); value(await library.backup({ destination: source }));
   const records = gunzipSync(await readFile(source)).toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  records[0].version = 1;
   records[0].schemaVersion = 10;
-  const body = records.filter(row => row.type !== 'end' && !['external_edits','note_files'].includes(row.table)).map(row => `${JSON.stringify(row)}\n`).join('');
+  const name = (await readdir(join(a, 'notes')))[0], ref = `notes/${name}`, bytes = await readFile(join(a, ref));
+  const legacyFile = { type: 'file', ref, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.toString('base64') };
+  const metadata = records.filter(row => row.type === 'header' || row.type === 'row' && !['external_edits','note_files'].includes(row.table));
+  const body = [...metadata, legacyFile].map(row => `${JSON.stringify(row)}\n`).join('');
   await writeFile(source, gzipSync(body + JSON.stringify({ type: 'end', sha256: createHash('sha256').update(body).digest('hex') }) + '\n'));
   await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
   expect(value(await (await open(b, dataRoot, true)).connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# Older backup');
 });
+test('restoring a backup preserves modification dates when the files are reconciled', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
+  const noteId = await save(library, '# Timestamp');
+  const name = (await readdir(join(a, 'notes')))[0], time = 1_700_000_000;
+  await utimes(join(a, 'notes', name), time, time);
+  const source = join(folder, 'dated.inknote'); value(await library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true);
+  value(await restored.reconcileNotes());
+  expect(value(await restored.connect('read').notes.read({ noteId })).updatedAt).toBe(time * 1000);
+});
+test('backup restores an adopted external note larger than the editor input limit', async () => {
+  const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
+  const noteId = await save(library, '# Long note');
+  const draft = value(await api.drafts.open({ intent: 'edit', noteId }));
+  value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  const ref = join('notes', (await readdir(join(a, 'notes')))[0]);
+  const body = '# Long note\n\n' + 'word '.repeat(400_001);
+  await writeFile(join(a, ref), body);
+  const state = value(await api.notes.getExternalState({ draftId: draft.id }));
+  value(await api.notes.resolveExternalChange({ draftId: draft.id, expectedEditSeq: draft.editSeq, diskRevision: state.diskRevision, resolutionId: randomUUID(), action: 'adopt' }));
+  const source = join(folder, 'long-note.inknote');
+  value(await library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  expect((await readFile(join(b, ref), 'utf8')) === body).toBe(true);
+}, 15_000);
 test('malformed recovery metadata is rejected even with valid archive checksums', async () => {
   const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot), api = library.connect('window');
   const noteId = await save(library, '# Recovery source');

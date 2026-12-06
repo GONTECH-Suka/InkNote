@@ -87,6 +87,7 @@
   "笔记": "Notes",
   "笔记 {{1}}%，AI 侧栏 {{2}}%": "Note {{1}}%, AI panel {{2}}%",
   "笔记、图片或 AI 结果缺失，备份未完成": "Notes, images, or AI results are missing, so the backup could not finish",
+  "工作区记录过大，无法完成备份": "A workspace record is too large to back up",
   "笔记编排预览": "Note Layout Preview",
   "笔记操作未能完成，请稍后重试": "Note action failed — Try again shortly",
   "笔记查看范围": "Note Scope",

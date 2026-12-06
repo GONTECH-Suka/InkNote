@@ -124,14 +124,26 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     const row = db.prepare('SELECT * FROM save_operations WHERE operation_id=?').get(id) as Operation | undefined;
     return row ?? fail('OPERATION_NOT_FOUND');
   };
+  const needsConflictResolution = (op: Operation) => Boolean(op.target_note_id && op.error_code === 'EXTERNAL_CHANGE');
   const operationView = (op: Operation): SaveView => {
     if (op.phase === 'applied') return JSON.parse(op.result_json!) as SaveView;
     return { state: op.phase === 'preparing' ? 'saving' : op.phase === 'prepared' ? 'pendingRecovery' : 'aborted',
       operationId: op.operation_id, attemptNo: op.attempt_no,
-      allowedActions: op.phase === 'aborted' ? ['retry'] : op.phase === 'prepared' ? ['retry', 'defer', 'abortUnwritten', 'saveAsNew'] : [],
+      allowedActions: op.phase === 'aborted' && !needsConflictResolution(op) ? ['retry'] : op.phase === 'prepared' ? ['retry', 'defer', 'abortUnwritten', 'saveAsNew'] : [],
       ...(op.error_code ? { errorCode: op.error_code } : {}) };
   };
-  const finish = (op: Operation, body: string): SaveView => db.transaction(() => {
+  async function releaseConflictingSave(op: Operation): Promise<SaveView> {
+    if (!op.target_note_id) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
+    const released = db.transaction(() => {
+      const updated = db.prepare(`UPDATE save_operations SET phase='aborted',error_code='EXTERNAL_CHANGE',stage_ref=NULL
+        WHERE operation_id=? AND attempt_no=? AND phase='prepared'`).run(op.operation_id, op.attempt_no);
+      if (updated.changes) db.prepare('UPDATE drafts SET active_operation_id=NULL WHERE id=? AND active_operation_id=?').run(op.draft_id, op.operation_id);
+      return updated.changes > 0;
+    })();
+    if (released && op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
+    return operationView(getOperation(op.operation_id));
+  }
+  const finish = (op: Operation, body: string, mtime: number): SaveView => db.transaction(() => {
     const current = getOperation(op.operation_id);
     if (current.attempt_no !== op.attempt_no || current.phase !== 'prepared') return operationView(current);
     const draft = getDraft(op.draft_id);
@@ -140,7 +152,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     projectNote(db, { id: op.note_id, ref: op.target_ref, body, updatedAt: now });
     catalog.applyDraft(op.draft_id,op.note_id);
     external.loaded(op.draft_id, body);
-    external.record(op.note_id, op.expected_hash!);
+    external.record(op.note_id, op.expected_hash!, mtime);
     const decisionWarnings = materials.applyDecisions(op.pending_effects_json ? JSON.parse(op.pending_effects_json) as FrozenDecision[] : []);
     db.prepare(`UPDATE drafts SET intent='edit',target_note_id=?,body_markdown=?,attachment_asset_ids='[]',input_material_seqs='[]',decisions_json='[]',
       edit_seq=edit_seq+1,saved_seq=edit_seq+1,context_epoch=context_epoch+1,active_operation_id=NULL,
@@ -156,6 +168,17 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       .run(JSON.stringify(view), op.operation_id, op.attempt_no);
     return view;
   })();
+  async function commitSavedTarget(op: Operation): Promise<SaveView> {
+    const info = await stat(await files.path(op.target_ref, 'notes')).catch(cause => {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw cause;
+    });
+    const bytes = await files.read(op.target_ref, 'notes');
+    if (!info || !bytes || hash(bytes) !== op.expected_hash) return releaseConflictingSave(op);
+    const saved = finish(op, bytes.toString('utf8'), info.mtimeMs);
+    if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
+    return saved;
+  }
   const execute = async (op: Operation): Promise<SaveView> => {
     try {
       const draft = getDraft(op.draft_id);
@@ -192,13 +215,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         .run(base ? hash(base) : null, hash(bytes), stageRef, hasMissingOldImage ? '["EXISTING_IMAGE_NOT_READY"]' : null, op.operation_id, op.attempt_no);
       op = getOperation(op.operation_id);
       const check = await files.read(op.target_ref, 'notes');
-      if ((check ? hash(check) : null) !== op.base_hash) return operationView(op);
+      if ((check ? hash(check) : null) !== op.base_hash) return await releaseConflictingSave(op);
       await files.write(op.target_ref, bytes, 'notes');
-      const written = await files.read(op.target_ref, 'notes');
-      if (!written || hash(written) !== op.expected_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
-      const saved = finish(op, body);
-      await files.cleanStage(stageRef).catch(() => {});
-      return saved;
+      return await commitSavedTarget(op);
     } catch (error) {
       const current = getOperation(op.operation_id);
       if (current.phase === 'preparing') db.transaction(() => {
@@ -227,22 +246,15 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     try {
       const target = await files.read(op.target_ref, 'notes');
       const currentHash = target ? hash(target) : null;
-      const commit = async (bytes: Buffer) => {
-        const saved = finish(op, bytes.toString('utf8'));
-        if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
-        return saved;
-      };
-      if (target && currentHash === op.expected_hash) return commit(target);
-      if (currentHash !== op.base_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
+      if (target && currentHash === op.expected_hash) return await commitSavedTarget(op);
+      if (currentHash !== op.base_hash) return await releaseConflictingSave(op);
       const stage = op.stage_ref ? await files.read(op.stage_ref) : null;
       if (!stage || hash(stage) !== op.expected_hash) return { ...operationView(op), errorCode: 'STAGE_NOT_AVAILABLE' };
       const latest = await files.read(op.target_ref, 'notes');
-      if (latest && hash(latest) === op.expected_hash) return commit(latest);
-      if ((latest ? hash(latest) : null) !== op.base_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
+      if (latest && hash(latest) === op.expected_hash) return await commitSavedTarget(op);
+      if ((latest ? hash(latest) : null) !== op.base_hash) return await releaseConflictingSave(op);
       await files.write(op.target_ref, stage, 'notes');
-      const written = await files.read(op.target_ref, 'notes');
-      if (!written || hash(written) !== op.expected_hash) return { ...operationView(op), errorCode: 'TARGET_CHANGED' };
-      return commit(written);
+      return await commitSavedTarget(op);
     } catch { return { ...operationView(getOperation(op.operation_id)), errorCode: 'SAVE_RETRY_FAILED' }; }
   };
   // A preparing operation has never been allowed to write its target.
@@ -254,10 +266,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   for (const op of pending) {
     try {
       const target = await files.read(op.target_ref, 'notes');
-      if (target && hash(target) === op.expected_hash) {
-        finish(op, target.toString('utf8'));
-        if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
-      }
+      const currentHash = target ? hash(target) : null;
+      if (target && currentHash === op.expected_hash) await commitSavedTarget(op);
+      else if (op.target_note_id && currentHash !== op.base_hash) await releaseConflictingSave(op);
     } catch { /* Retain the operation and its lock when a file cannot be inspected. */ }
   }
   async function completeDeletion(noteId: string, ref: string, expectedHash: string | null) {
@@ -731,22 +742,29 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             if (state.diskRevision !== input.diskRevision || latest.editSeq !== input.expectedEditSeq || latest.activeOperationId) return fail('EXTERNAL_CHANGE');
             if (input.action === 'copy') {
               const copyApi = library.connect(owner);
-              const opened = journal?.id === input.resolutionId && journal.copyDraftId
-                ? await copyApi.drafts.get({ draftId: journal.copyDraftId }) : await copyApi.drafts.open({ intent: 'create' });
+              const existingCopy: string | undefined = journal?.id === input.resolutionId ? journal.copyDraftId : undefined;
+              const opened = existingCopy ? await copyApi.drafts.get({ draftId: existingCopy }) : await copyApi.drafts.open({ intent: 'create' });
               if (!opened.ok) return fail(opened.error.code);
-              const copyBody = journal?.id === input.resolutionId ? journal.copyBody ?? input.bodyMarkdown ?? draft.bodyMarkdown : input.bodyMarkdown ?? draft.bodyMarkdown;
+              const copyBody = (existingCopy ? journal.copyBody : undefined) ?? input.bodyMarkdown ?? draft.bodyMarkdown;
               external.writeJournal(draft.id, { id: input.resolutionId, before: draft, disk: state.diskBody, createdAt: Date.now(), copyDraftId: opened.value.id, copyBody });
               const editor = await copyApi.drafts.acquireEditor({ draftId: opened.value.id }); if (!editor.ok) return fail(editor.error.code);
-              if (!opened.value.targetNoteId) {
+              if (opened.value.editSeq === 0) {
                 const staged = await copyApi.drafts.save({ draftId: opened.value.id, leaseId: editor.value.leaseId, editSeq: 1,
                   content: { bodyMarkdown: copyBody, attachmentAssetIds: input.attachmentAssetIds ?? draft.attachmentAssetIds } });
                 if (!staged.ok) return fail(staged.error.code);
               }
-              const saved = await copyApi.notes.save({ draftId: opened.value.id, expectedEditSeq: 1 });
-              if (!saved.ok || saved.value.state !== 'saved') return fail('SAVE_RETRY_FAILED');
-              if (draft.targetNoteId) db.prepare(`INSERT OR IGNORE INTO note_collection_memberships
-                SELECT ?,collection_id FROM note_collection_memberships WHERE note_id=?`).run(saved.value.noteId, draft.targetNoteId);
+              if (!opened.value.targetNoteId) {
+                const saved = await copyApi.notes.save({ draftId: opened.value.id, expectedEditSeq: 1 });
+                if (!saved.ok) return fail('SAVE_RETRY_FAILED');
+                if (saved.value.state !== 'saved') {
+                  if (!existingCopy || !saved.value.allowedActions.includes('retry')) return fail('SAVE_RETRY_FAILED');
+                  const recovered = await copyApi.notes.recover({ operationId: saved.value.operationId, expectedAttempt: saved.value.attemptNo, action: 'retry' });
+                  if (!recovered.ok || recovered.value.state !== 'applied') return fail('SAVE_RETRY_FAILED');
+                }
+              }
               const output = { draft: getDraft(opened.value.id), saveAsNew: true };
+              if (draft.targetNoteId) db.prepare(`INSERT OR IGNORE INTO note_collection_memberships
+                SELECT ?,collection_id FROM note_collection_memberships WHERE note_id=?`).run(output.draft.targetNoteId, draft.targetNoteId);
               external.writeJournal(draft.id, { id: input.resolutionId, before: draft, disk: state.diskBody, createdAt: Date.now(), result: output });
               return output;
             }
@@ -818,17 +836,28 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               if (input.action === 'defer' || op.phase === 'applied') return recoveryView(operationView(op));
               if (running.has(op.operation_id)) return recoveryView(await running.get(op.operation_id)!);
               if (input.action === 'saveAsNew') {
+                if (op.phase === 'prepared' && op.target_note_id) {
+                  const target = await files.read(op.target_ref, 'notes');
+                  const currentHash = target ? hash(target) : null;
+                  if (currentHash !== op.expected_hash && currentHash !== op.base_hash) {
+                    await releaseConflictingSave(op);
+                    op = getOperation(op.operation_id);
+                  }
+                }
                 if (op.recovery_draft_id) return { ...recoveryView(operationView(op)), draftId: op.recovery_draft_id };
                 const bytes = op.stage_ref ? await files.read(op.stage_ref) : null;
-                const body = bytes && hash(bytes) === op.expected_hash ? bytes.toString('utf8') : getDraft(op.draft_id).bodyMarkdown;
+                const original = getDraft(op.draft_id);
+                const frozen = bytes && hash(bytes) === op.expected_hash;
+                const body = frozen ? bytes.toString('utf8') : original.bodyMarkdown;
+                const attachments = !frozen && op.error_code === 'EXTERNAL_CHANGE' ? original.attachmentAssetIds : [];
                 const draftId = db.transaction(() => {
                   const existing = getOperation(op.operation_id).recovery_draft_id;
                   if (existing) return existing;
                   const id = randomUUID();
                   db.prepare(`INSERT INTO drafts(id,intent,lifecycle,body_markdown,attachment_asset_ids,edit_seq,context_epoch,updated_at)
-                    VALUES (?,'create','active',?,'[]',0,0,?)`).run(id, body, Date.now());
+                    VALUES (?,'create','active',?,?,0,0,?)`).run(id, body, JSON.stringify(attachments), Date.now());
                   db.prepare("UPDATE save_operations SET recovery_draft_id=?,pending_effects_json='[]' WHERE operation_id=?").run(id, op.operation_id);
-                  db.prepare("UPDATE drafts SET decisions_json='[]' WHERE id=?").run(op.draft_id);
+                  if (op.error_code !== 'EXTERNAL_CHANGE') db.prepare("UPDATE drafts SET decisions_json='[]' WHERE id=?").run(op.draft_id);
                   return id;
                 })();
                 return { ...recoveryView(operationView(op)), draftId,
@@ -838,8 +867,11 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
                 try {
                   const target = await files.read(op.target_ref, 'notes');
                   const currentHash = target ? hash(target) : null;
-                  if (target && currentHash === op.expected_hash) return recoveryView(finish(op, target.toString('utf8')));
-                  if (currentHash !== op.base_hash) return { ...recoveryView(operationView(op)), state: 'unresolved' };
+                  if (target && currentHash === op.expected_hash) return recoveryView(await commitSavedTarget(op));
+                  if (currentHash !== op.base_hash) {
+                    const view = await releaseConflictingSave(op);
+                    return view.state === 'aborted' ? recoveryView(view) : { ...recoveryView(view), state: 'unresolved' };
+                  }
                   db.transaction(() => {
                     const changed = db.prepare("UPDATE save_operations SET phase='aborted',error_code='USER_ABORTED_UNWRITTEN' WHERE operation_id=? AND attempt_no=? AND phase='prepared'")
                       .run(op.operation_id, op.attempt_no);
@@ -848,7 +880,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
                   return recoveryView(operationView(getOperation(op.operation_id)));
                 } catch { return recoveryView(operationView(op)); }
               }
-              if (op.phase === 'aborted' && input.action === 'retry') {
+              if (op.phase === 'aborted' && !needsConflictResolution(op) && input.action === 'retry') {
                 const draft = getDraft(op.draft_id);
                 if (draft.editSeq !== op.submitted_seq || draft.intent !== op.intent || draft.targetNoteId !== op.target_note_id ||
                     draft.contextEpoch !== op.context_epoch || draft.activeOperationId) return fail('SAVE_RETRY_CONTEXT_CHANGED');

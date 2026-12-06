@@ -88,5 +88,11 @@ export function createCapture(adapter: CaptureAdapter) {
       if (session.pending || session.cancelRequested) return failure('CAPTURE_BUSY');
       session = null; await adapter.restore(); return { ok: true, value: undefined };
     },
+    async abandonCancelled({ captureSessionId }: { captureSessionId: string }) {
+      if (session?.view.captureSessionId !== captureSessionId || !session.cancelRequested || session.pending || session.cancelling) return;
+      // The service keeps unpublished captures pending and retries their cleanup on reopen.
+      session = null;
+      await adapter.restore();
+    },
   };
 }

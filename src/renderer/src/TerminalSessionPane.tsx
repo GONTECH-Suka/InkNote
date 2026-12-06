@@ -25,7 +25,7 @@ export function TerminalSessionPane({ api, tabId, noteId, visible, focusOnShow, 
     let disposeEngine: (() => void) | undefined;
     void Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]).then(([{ Terminal }, { FitAddon }]) => {
       if (disposed || !surface.current) return;
-      const terminal = new Terminal({ cursorBlink: true, scrollback: 2000, fontSize: 14,
+      const terminal = new Terminal({ disableStdin: true, cursorBlink: true, scrollback: 2000, fontSize: 14,
         fontFamily: 'Cascadia Mono, Consolas, Microsoft YaHei, monospace',
         theme: { background: '#202823', foreground: '#e5ece4', cursor: '#e5ece4', selectionBackground: '#4d675a' } });
       const fit = new FitAddon();
@@ -33,7 +33,7 @@ export function TerminalSessionPane({ api, tabId, noteId, visible, focusOnShow, 
       terminal.open(surface.current);
       const input = terminal.onData(data => {
         const id = session.current;
-        if (!id) return;
+        if (!id || terminal.options.disableStdin) return;
         // Forward long pastes in order, without splitting UTF-16 surrogate pairs.
         for (let offset = 0; offset < data.length;) {
           let end = Math.min(offset + terminalInputLimit, data.length);
@@ -50,7 +50,7 @@ export function TerminalSessionPane({ api, tabId, noteId, visible, focusOnShow, 
       const unsubscribe = api.onEvent(event => {
         if (event.id !== session.current) return;
         if (event.type === 'output') terminal.write(event.data);
-        else { session.current = null; setStatus('ended'); }
+        else { terminal.options.disableStdin = true; session.current = null; setStatus('ended'); }
       });
       disposeEngine = () => { unsubscribe(); input.dispose(); resize.dispose(); terminal.dispose(); };
       setEngine({ terminal, fit });
@@ -72,24 +72,28 @@ export function TerminalSessionPane({ api, tabId, noteId, visible, focusOnShow, 
     if (!visible || !engine || !surface.current) return;
     fitVisible();
     engine.terminal.refresh(0, engine.terminal.rows - 1);
-    if (focusOnShow) engine.terminal.focus();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(fitVisible);
     observer.observe(surface.current);
     return () => observer.disconnect();
-  }, [visible, engine, focusOnShow]);
+  }, [visible, engine]);
+  useEffect(() => {
+    if (visible && status === 'running' && focusOnShow) engine?.terminal.focus();
+  }, [visible, engine, status, focusOnShow]);
 
   async function start() {
     if (!engine || session.current || !visible) return;
     fitVisible();
     const { terminal } = engine;
     terminal.reset();
-    if (focusOnShow) terminal.focus();
     const id = crypto.randomUUID(); session.current = id;
     setStatus('starting'); setError('');
     try {
       resultValue(await api.start({ id, noteId, cols: terminal.cols, rows: terminal.rows }));
-      if (session.current === id) setStatus(status => status === 'starting' ? 'running' : status);
+      if (session.current === id) {
+        terminal.options.disableStdin = false;
+        setStatus('running');
+      }
     } catch (cause) {
       if (session.current !== id) return;
       session.current = null;

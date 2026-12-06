@@ -30,6 +30,7 @@ import type { DraftSnapshot, PageCursor, Result } from '../../shared/contracts';
 import type { RuntimeState } from '../../shared/bridge';
 import type { SaveMode } from '../../shared/preferences';
 import type { CaptureCompleted } from '../../shared/capture';
+import type { ResolveExternalInput } from '../../shared/external-notes';
 import { useOpenFiles, changed, nameOf, mergeDraftResponse, type FileBuffer } from './useOpenFiles';
 import { useExternalNotes } from './useExternalNotes';
 import { ExternalChangeDialog } from './ExternalChangeDialog';
@@ -87,11 +88,26 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const initialized = useRef<string | null>(null);
   const [externalDialog, setExternalDialog] = useState<string | null>(null);
   const [recoveryCopy, setRecoveryCopy] = useState<{ draftId: string; bodyMarkdown: string; attachmentAssetIds: string[] } | null>(null);
+  const pendingExternalCopies = useRef(new Map<string, ResolveExternalInput>());
   const externalNotes = useExternalNotes({ api, epoch: runtime?.libraryEpoch, ready: runtime?.state === 'ready', files: openFiles.all, get: id => get(id), put,
     busy: id => busy || saving.has(id) || compositionBusy || pendingMaterialAdoption.current?.targetDraftId === id,
     blocked: () => inputSelecting || Boolean(placement) || Boolean(closeRequest) || settings || Boolean(externalDialog),
     refresh, stage, cancelTimer });
   async function run(action: () => Promise<void>) { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); } }
+  async function saveExternalCopy(input: Omit<ResolveExternalInput, 'action' | 'resolutionId'>) {
+    const pending = pendingExternalCopies.current;
+    const previous = pending.get(input.draftId);
+    const sameContent = previous && previous.bodyMarkdown === input.bodyMarkdown &&
+      JSON.stringify(previous.attachmentAssetIds) === JSON.stringify(input.attachmentAssetIds);
+    const request = sameContent ? previous : { ...input, action: 'copy' as const, resolutionId: crypto.randomUUID() };
+    pending.set(input.draftId, request);
+    const response = await api.notes.resolveExternalChange(request);
+    if (!response.ok && !['COMMAND_RESULT_UNKNOWN', 'SERVICE_UNAVAILABLE', 'WORKSPACE_BUSY', 'SAVE_RETRY_FAILED'].includes(response.error.code)) {
+      if (pending.get(input.draftId) === request) pending.delete(input.draftId);
+    }
+    await attach(value(response).draft);
+    if (pending.get(input.draftId) === request) pending.delete(input.draftId);
+  }
   function cancelTimer(id: string) { const timer = timers.current.get(id); if (timer) clearTimeout(timer); timers.current.delete(id); }
   function schedule(id: string) {
     cancelTimer(id); const file = get(id);
@@ -251,6 +267,10 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
         const operation = value(await api.notes.save({ draftId: id, expectedEditSeq: staged.editSeq }));
         const record = value(await api.drafts.get({ draftId: id })); const latest = get(id); if (!latest) return false;
         if (operation.state !== 'saved') {
+          if (operation.errorCode === 'EXTERNAL_CHANGE' && record.targetNoteId && !record.activeOperationId) {
+            put({ ...latest, record: mergeDraftResponse(latest, record, initial.revision), operation: undefined, error: undefined });
+            return false;
+          }
           put({ ...latest, record: mergeDraftResponse(latest, record, initial.revision), operation, submittedRevision: initial.revision, error: t('保存未完成，内容仍保留') }); return false;
         }
         const same = latest.revision === initial.revision;
@@ -311,7 +331,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
       const submitted = file.submittedRevision ?? file.revision;
       const newer = latest.revision !== submitted;
       put({ ...latest, record: mergeDraftResponse(latest, record, submitted),
-        operation: operation.state === 'saved' ? undefined : operation,
+        operation: operation.state === 'saved' || operation.errorCode === 'EXTERNAL_CHANGE' && record.targetNoteId && !record.activeOperationId ? undefined : operation,
         text: result.state === 'applied' && !newer ? record.bodyMarkdown : latest.text,
         savedRevision: result.state === 'applied' ? submitted : latest.savedRevision, error: undefined });
       if (result.state === 'applied' && newer) schedule(file.record.id);
@@ -590,6 +610,10 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     }} onResolve={async (action, markdown, diskRevision) => {
       const initial = get(externalDialog)!; cancelTimer(externalDialog);
       const stored = await stage(initial);
+      if (action === 'copy') {
+        await saveExternalCopy({ draftId: externalDialog, expectedEditSeq: stored.editSeq, diskRevision, bodyMarkdown: markdown, attachmentAssetIds: stored.attachmentAssetIds });
+        setExternalDialog(null); setError(''); await refresh(); return;
+      }
       const response = await api.notes.resolveExternalChange({ draftId: externalDialog, expectedEditSeq: stored.editSeq, diskRevision,
         resolutionId: crypto.randomUUID(), action, ...(action !== 'adopt' ? { bodyMarkdown: markdown } : {}) });
       if (!response.ok) {
@@ -606,9 +630,9 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     {recoveryCopy && <ConfirmDialog title={t('恢复副本')} confirmLabel={t('另存副本')} cancelLabel={t('关闭')} tone="primary" busy={busy} error={error} onCancel={() => setRecoveryCopy(null)} onConfirm={() => void run(async () => {
       const file = get(recoveryCopy.draftId); if (!file) return;
       const stored = await stage(file), state = value(await api.notes.getExternalState({ draftId: file.record.id }));
-      const output = value(await api.notes.resolveExternalChange({ draftId: file.record.id, expectedEditSeq: stored.editSeq, diskRevision: state.diskRevision,
-        resolutionId: crypto.randomUUID(), action: 'copy', bodyMarkdown: recoveryCopy.bodyMarkdown, attachmentAssetIds: recoveryCopy.attachmentAssetIds }));
-      await attach(output.draft); setRecoveryCopy(null); await refresh();
+      await saveExternalCopy({ draftId: file.record.id, expectedEditSeq: stored.editSeq, diskRevision: state.diskRevision,
+        bodyMarkdown: recoveryCopy.bodyMarkdown, attachmentAssetIds: recoveryCopy.attachmentAssetIds });
+      setRecoveryCopy(null); await refresh();
     })}><textarea className="external-recovery-body" aria-label={t('恢复副本内容')} readOnly value={recoveryCopy.bodyMarkdown} /></ConfirmDialog>}
     {!settings && !workspaceDialog && !closeRequest && !deletion && !recoveryCopy && <ErrorPopup message={error} onDismiss={() => setError('')} />}
     {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')}>{t('知道了')}</button></div>}

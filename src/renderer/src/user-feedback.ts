@@ -24,6 +24,7 @@ const messages: Record<string, string> = {
   "BACKUP_INCOMPLETE": "备份文件不全，请重新备份后导入",
   "BACKUP_DESTINATION_INVALID": "请将备份保存到笔记、图片和应用数据目录以外的位置",
   "BACKUP_SOURCE_CHANGED": "笔记、图片或 AI 结果缺失，备份未完成",
+  "BACKUP_RECORD_TOO_LARGE": "工作区记录过大，无法完成备份",
   "BACKUP_FAILED": "工作区备份未能完成，请检查保存位置、权限和磁盘空间",
   "INVALID_MATERIAL_COLLECTION_NAME": "素材集名称需为 1–80 个字符，不能只有空格或包含换行",
   "MATERIAL_COLLECTION_NAME_EXISTS": "已有同名素材集，请换一个名称",

@@ -58,3 +58,18 @@ test('closing all terminals also aborts pending startup and disposes a late proc
   expect(running.process.kill).toHaveBeenCalledTimes(1);
   expect(emit).not.toHaveBeenCalled();
 });
+test('a starting terminal retains its newest size and rejects input until the shell is ready', async () => {
+  const controller = createTerminalSession(), { process } = shell();
+  let ready!: (process: ReturnType<typeof shell>['process']) => void;
+  const launch = new Promise<typeof process>(resolve => { ready = resolve; });
+  const start = controller.start('first', () => launch, vi.fn());
+  controller.resize('first', 100, 30);
+  controller.resize('first', 120, 40);
+  expect(() => controller.write('first', 'too early')).toThrow('TERMINAL_STARTING');
+  ready(process);
+  await start;
+  expect(process.resize.mock.calls).toEqual([[120, 40]]);
+  controller.write('first', 'ready');
+  expect(process.write.mock.calls).toEqual([['ready']]);
+  controller.stopAll();
+});

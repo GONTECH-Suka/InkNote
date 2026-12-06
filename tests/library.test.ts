@@ -180,7 +180,7 @@ test('search treats Chinese text and percent or underscore characters literally 
   expect(value(await api.notes.search({ query: '', limit: 1 })).items).toHaveLength(1);
 });
 
-test('recovery preserves an unknown external file and offers one separate draft from the frozen content', async () => {
+test.each(['retry', 'saveAsNew'] as const)('recovery preserves an unknown external file and offers one separate draft from the frozen content: %s', async firstAction => {
   let blocked = false;
   const { root, api } = await setup({ ...disk, async writeAtomic(path, bytes) {
     if (blocked && !path.includes('.staging')) throw new Error('injected note lock');
@@ -196,7 +196,8 @@ test('recovery preserves an unknown external file and offers one separate draft 
   const [filename] = await readdir(join(root, 'notes'));
   await writeFile(join(root, 'notes', filename), '外部写入的未知内容');
   blocked = false;
-  expect(value(await api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: 'retry' })).state).toBe('unresolved');
+  expect(value(await api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: firstAction })).state).toBe('aborted');
+  expect(value(await api.drafts.get({ draftId: draft.id })).activeOperationId).toBeNull();
   expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toBe('外部写入的未知内容');
   const [firstCopy, replayedCopy] = await Promise.all([
     api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: 'saveAsNew' }),
@@ -207,7 +208,7 @@ test('recovery preserves an unknown external file and offers one separate draft 
   expect(value(await api.drafts.get({ draftId: copy.draftId! }))).toMatchObject({ intent: 'create', bodyMarkdown: '# 冻结修改' });
   expect(value(await api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: 'saveAsNew' })).draftId).toBe(copy.draftId);
   expect(await api.notes.recover({ operationId: pending.operationId, expectedAttempt: 0, action: 'abortUnwritten' }))
-    .toMatchObject({ ok: true, value: { state: 'unresolved' } });
+    .toMatchObject({ ok: true, value: { state: 'aborted' } });
 });
 
 test('clipboard material can become an offline note with a portable image attachment that is not silently reinserted', async () => {

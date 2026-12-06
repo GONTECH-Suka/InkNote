@@ -31,6 +31,16 @@ test('locating a saved note follows its moved file and reports when the file goe
   await rm(moved);
   expect(await f.library.locateNoteFile({ noteId: f.noteId })).toMatchObject({ ok: false, error: { code: 'NOTE_FILE_MISSING' } });
 });
+test('touching an external note updates its modification date without changing its contents', async () => {
+  const f = await fixture();
+  const previous = value(await f.api.notes.read({ noteId: f.noteId }));
+  const date = Math.floor(previous.updatedAt / 1000) + 86_400;
+  await utimes(f.path, date, date);
+  expect(value(await f.library.reconcileNotes([f.noteId]))).toEqual([f.noteId]);
+  expect(value(await f.api.notes.read({ noteId: f.noteId }))).toMatchObject({ updatedAt: date * 1000, bodyMarkdown: previous.bodyMarkdown });
+  expect(value(await f.api.notes.search({ query: '', modifiedFrom: date * 1000 })).items.map(note => note.id)).toEqual([f.noteId]);
+  expect(value(await f.library.reconcileNotes([f.noteId]))).toEqual([]);
+});
 test('retrying a prepared save preserves an external change made while the staged content is read', async () => {
   let rejectWrite = false, changeDuringRetry = false, target = '';
   const f = await fixture({
@@ -55,8 +65,15 @@ test('retrying a prepared save preserves an external change made while the stage
   expect(prepared.state).toBe('pendingRecovery');
   rejectWrite = false; changeDuringRetry = true;
   const outcome = value(await f.api.notes.recover({ operationId: prepared.operationId, expectedAttempt: prepared.attemptNo, action: 'retry' }));
-  expect(outcome.state).toBe('unresolved');
+  expect(outcome.state).toBe('aborted');
   expect(await readFile(target, 'utf8')).toBe('# External during retry');
+  const current = value(await f.api.drafts.get({ draftId: f.draftId }));
+  const conflict = value(await f.api.notes.getExternalState({ draftId: f.draftId }));
+  expect(current).toMatchObject({ activeOperationId: null, bodyMarkdown: '# Local' });
+  const resolution = await f.api.notes.resolveExternalChange({ draftId: f.draftId, expectedEditSeq: current.editSeq,
+    diskRevision: conflict.diskRevision, resolutionId: crypto.randomUUID(), action: 'merge', bodyMarkdown: '# Reviewed merge' });
+  expect(resolution.ok).toBe(true);
+  expect(await readFile(target, 'utf8')).toBe('# Reviewed merge');
 });
 test('reopening after an interrupted delete preserves a file replaced by another editor', async () => {
   let target = '', unlinkTried = false;
@@ -251,6 +268,23 @@ test('adopting the file leaves a recoverable local copy available through the no
   value(await f.api.notes.resolveExternalChange({ draftId: f.draftId, expectedEditSeq: local.editSeq, diskRevision: state.diskRevision,
     action: 'adopt', resolutionId: crypto.randomUUID() }));
   expect(value(await f.api.notes.getExternalRecovery({ draftId: f.draftId }))?.bodyMarkdown).toBe('# Recover my local work');
+});
+test('retrying a conflict copy resumes its prepared save after a temporary write failure', async () => {
+  let blockCopy = false;
+  const f = await fixture({ ...disk, async writeAtomic(path, bytes) {
+    if (blockCopy && !path.includes('.staging')) throw Error('file locked');
+    await disk.writeAtomic(path, bytes);
+  } });
+  const draft = await f.edit('# Local copy after retry');
+  await writeFile(f.path, '# External edit');
+  const state = value(await f.api.notes.getExternalState({ draftId: f.draftId }));
+  const request = { draftId: f.draftId, expectedEditSeq: draft.editSeq, diskRevision: state.diskRevision, action: 'copy' as const, resolutionId: crypto.randomUUID() };
+  blockCopy = true;
+  expect(await f.api.notes.resolveExternalChange(request)).toMatchObject({ ok: false, error: { code: 'SAVE_RETRY_FAILED' } });
+  blockCopy = false;
+  expect(value(await f.api.notes.resolveExternalChange(request)).draft.bodyMarkdown).toBe('# Local copy after retry');
+  expect(await readdir(join(f.root, 'notes'))).toHaveLength(2);
+  expect(await readFile(f.path, 'utf8')).toBe('# External edit');
 });
 test('concurrent retries of the same copy resolution create exactly one additional note', async () => {
   const f = await fixture(), draft = await f.edit('# Local copy'); await writeFile(f.path, '# Agent');

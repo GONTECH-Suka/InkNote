@@ -11,6 +11,7 @@ interface TerminalProcess {
 interface Session {
   abort: AbortController;
   process?: TerminalProcess;
+  pendingSize?: { cols: number; rows: number };
   dispose?: () => void;
 }
 
@@ -58,13 +59,27 @@ export function createTerminalSession() {
           emit({ id, type: 'exit' });
         });
         session.dispose = () => { clearTimeout(timer); data.dispose(); exit.dispose(); };
+        if (session.pendingSize) {
+          process.resize(session.pendingSize.cols, session.pendingSize.rows);
+          session.pendingSize = undefined;
+        }
       } catch (error) {
         if (isCurrent()) stop(id);
         throw error;
       }
     },
-    write(id: string, data: string) { sessions.get(id)?.process?.write(data); },
-    resize(id: string, cols: number, rows: number) { sessions.get(id)?.process?.resize(cols, rows); },
+    write(id: string, data: string) {
+      const session = sessions.get(id);
+      if (!session) return;
+      if (!session.process) throw new Error('TERMINAL_STARTING');
+      session.process.write(data);
+    },
+    resize(id: string, cols: number, rows: number) {
+      const session = sessions.get(id);
+      if (!session) return;
+      if (session.process) session.process.resize(cols, rows);
+      else session.pendingSize = { cols, rows };
+    },
     stop,
     stopAll() {
       for (const id of sessions.keys()) {

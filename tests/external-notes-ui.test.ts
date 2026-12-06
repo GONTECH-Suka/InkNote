@@ -5,6 +5,31 @@ import { EditorView } from '@codemirror/view';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { workbenchPage } from './support/workbench-page';
+test('retrying after a lost conflict-copy response opens the existing copy', async () => {
+  const page = await workbenchPage();
+  try {
+    await page.open('First');
+    const body = '# Local copy';
+    await act(async () => page.editor().dispatch({ changes: { from: 0, to: page.editor().state.doc.length, insert: body } }));
+    const path = join(page.folder, 'notes', (await readdir(join(page.folder, 'notes'))).find(name => name.startsWith('First--'))!);
+    await writeFile(path, '# Edited externally');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await page.click('查看差异');
+    const resolve = window.inknote.notes.resolveExternalChange, attempts: string[] = [];
+    window.inknote.notes.resolveExternalChange = async input => {
+      const result = await resolve(input);
+      attempts.push(input.resolutionId);
+      return result.ok && attempts.length === 1 ? { ok: false, error: { code: 'COMMAND_RESULT_UNKNOWN', messageKey: '', actions: [] } } : result;
+    };
+    await page.click('另存为新笔记');
+    await page.click('另存为新笔记');
+    await page.wait(() => !page.host.querySelector('[aria-label="处理外部修改"]'));
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    expect((await readdir(join(page.folder, 'notes'))).filter(name => name.startsWith('Local copy--'))).toHaveLength(1);
+    expect(await readFile(path, 'utf8')).toBe('# Edited externally');
+  } finally { await page.close(); }
+});
 test('an open comparison automatically shows the latest external text without losing the edited merge', async () => {
   const page = await workbenchPage();
   try {

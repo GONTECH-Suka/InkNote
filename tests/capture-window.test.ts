@@ -36,16 +36,22 @@ vi.mock('electron', async () => {
 vi.mock('get-windows', () => ({ activeWindow: async () => undefined }));
 import { createCaptureWindow } from '../src/main/capture-window';
 
-test.each(['ready', 'unavailable', 'saved'])('capture closes without retaining cancelled material and keeps explicitly saved material: %s', async stateAfterCapture => {
+test.each(['ready', 'unavailable', 'saved', 'crashed'])('capture closes without retaining cancelled material and keeps explicitly saved material: %s', async stateAfterCapture => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-overlay-')); const library = await openLibrary({ selectedRoot: folder });
   desktop.bytes = await sharp({ create: { width: 8, height: 6, channels: 3, background: '#ffffff' } }).png().toBuffer();
   desktop.windows = [];
   let runtimeState = 'ready';
+  let requested!: () => void, respond!: (result: unknown) => void;
+  const materialRequested = new Promise<void>(resolve => { requested = resolve; });
+  const materialResult = new Promise<unknown>(resolve => { respond = resolve; });
   const completed = vi.fn();
   const manager = createCaptureWindow({ session: {} as Session, preload: 'test-preload', uiUrl: 'app://inknote/ui/index.html',
     runtime: () => ({ state: runtimeState, libraryEpoch: runtimeState === 'ready' ? 'test' : null }), request: async (command, payload) => {
       if (command === 'discardCaptured') return library.discardCaptured(payload as {materialId: string});
-      if (command === 'materials.get') return library.connect('capture').materials.get(payload as {materialId: string});
+      if (command === 'materials.get') {
+        if (stateAfterCapture === 'crashed') { requested(); return materialResult; }
+        return library.connect('capture').materials.get(payload as {materialId: string});
+      }
       if (command === 'basket.list') return library.connect('capture').basket.list({});
       if (command === 'basket.update') return library.connect('capture').basket.update(payload as Parameters<ReturnType<typeof library.connect>['basket']['update']>[0]);
       if (command !== 'importCaptured') throw new Error(`unexpected ${command}`);
@@ -56,7 +62,7 @@ test.each(['ready', 'unavailable', 'saved'])('capture closes without retaining c
   let id: string | undefined; let event: IpcMainInvokeEvent | undefined;
   try {
     const started = await manager.begin(); if (!started.ok) throw new Error(started.error.code); id = started.value.captureSessionId;
-    const overlay = desktop.windows[0] as EventEmitter & { webContents: { mainFrame: object }; getBounds(): object; isAlwaysOnTop(): boolean };
+    const overlay = desktop.windows[0] as EventEmitter & { webContents: EventEmitter & { mainFrame: object }; getBounds(): object; isAlwaysOnTop(): boolean };
     event = { sender: overlay.webContents, senderFrame: overlay.webContents.mainFrame } as IpcMainInvokeEvent;
     const captured = await manager.confirm(event, { captureSessionId: id, selection: { x: 1, y: 1, width: 3, height: 2 } });
     expect(captured.ok).toBe(true); if (!captured.ok) throw Error(captured.error.code);
@@ -67,7 +73,13 @@ test.each(['ready', 'unavailable', 'saved'])('capture closes without retaining c
     expect(overlay.getBounds()).toEqual({ x: -1280, y: 40, width: 1280, height: 720 });
     expect(overlay.isAlwaysOnTop()).toBe(true);
     if (stateAfterCapture === 'saved') expect(await manager.finish(event, { captureSessionId: id, expectedEditSeq: 0, action: 'basket' })).toMatchObject({ ok: true });
-    else { runtimeState = stateAfterCapture; expect((await manager.cancel(event, { captureSessionId: id })).ok).toBe(true); }
+    else if (stateAfterCapture === 'crashed') {
+      const finishing = manager.finish(event, { captureSessionId: id, expectedEditSeq: 0, action: 'basket' });
+      await materialRequested;
+      overlay.webContents.emit('render-process-gone');
+      respond({ ok: false, error: { code: 'STORAGE_UNAVAILABLE' } });
+      expect(await finishing).toMatchObject({ ok: false });
+    } else { runtimeState = stateAfterCapture; expect((await manager.cancel(event, { captureSessionId: id })).ok).toBe(true); }
     expect(manager.isActive()).toBe(false);
     if (stateAfterCapture === 'unavailable') {
       library.close(); const restarted = await openLibrary({ selectedRoot: folder });

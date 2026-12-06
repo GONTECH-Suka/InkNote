@@ -19,7 +19,7 @@ interface Options {
 const fail = (code: string): Result<never> => ({ ok: false, error: { code, messageKey: code, actions: [] } });
 export function createCaptureWindow(options: Options) {
   let window: BrowserWindow | null = null; let id: string | null = null; let epoch: string | null = null;
-  let frameCap: string | null = null; let allowClose = false; let connected = false;
+  let frameCap: string | null = null; let allowClose = false; let connected = false; let rendererGone = false;
   const assets = new Set<string>(); let seedId: string | null = null; let finishing = false; let acquiring = false;
   const desktop = createDesktopCapture();
   let cancelling = false;
@@ -42,6 +42,10 @@ export function createCaptureWindow(options: Options) {
       let result = await controller.cancel({ captureSessionId: id });
       if (!result.ok && !valid()) result = await controller.cancel({ captureSessionId: id });
       if (result.ok) close();
+      else if (rendererGone) {
+        await controller.abandonCancelled({ captureSessionId: id });
+        close();
+      }
       return result;
     }
     finally { cancelling = false; }
@@ -72,7 +76,7 @@ export function createCaptureWindow(options: Options) {
       const started = await controller.begin({ trigger, materialCollectionId });
       if (!started.ok) { epoch = null; return started; }
       if (!valid()) { await controller.cancel({ captureSessionId: started.value.captureSessionId }); return fail('LIBRARY_EPOCH_CHANGED'); }
-      id = started.value.captureSessionId; frameCap = randomUUID(); allowClose = false; connected = false;
+      id = started.value.captureSessionId; frameCap = randomUUID(); allowClose = false; connected = false; rendererGone = false;
       const bounds = started.value.display!.bounds;
       window = new BrowserWindow({ ...bounds, title: t('InkNote 截图'), frame: false, resizable: false, movable: false,
         alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#18251e', show: false,
@@ -82,7 +86,7 @@ export function createCaptureWindow(options: Options) {
       window.webContents.on('will-navigate', (event, url) => { if (url !== captureUrl) event.preventDefault(); });
       window.webContents.on('will-attach-webview', event => event.preventDefault());
       const ownerId = window.webContents.id;
-      window.webContents.on('render-process-gone', () => { connected = false; void cancel(); });
+      window.webContents.on('render-process-gone', () => { connected = false; rendererGone = true; if (!cancelling) void cancel(); });
       window.on('close', event => {
         if (allowClose) return;
         event.preventDefault();
@@ -140,7 +144,7 @@ export function createCaptureWindow(options: Options) {
         await controller.release({ captureSessionId: id! }); close(); options.completed(complete);
         if (draftId) options.focusWorkbench();
         return { ok: true, value: complete };
-      } finally { finishing = false; if (id && !valid() && !cancelling) await cancel(); }
+      } finally { finishing = false; if (id && (rendererGone || !valid()) && !cancelling) await cancel(); }
     },
     resource(url: URL): Response | null {
       if (!url.pathname.startsWith('/capture/')) return null;
