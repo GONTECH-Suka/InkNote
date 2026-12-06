@@ -25,7 +25,8 @@ import { MaterialOrganizationDialog } from './MaterialOrganizationDialog';
 import { SafeImage } from './SafeImage';
 import { Icon, IconButton } from './Icon';
 import { ActionMenu } from './ActionMenu';
-import { markdownImages } from '../../shared/markdown';
+import { markdownImages, relativeAssetUrl, rewriteMarkdownImages } from '../../shared/markdown';
+import { useWorkspaceImages, workspaceImageKey } from './workspace-images';
 import type { DraftSnapshot, PageCursor, Result } from '../../shared/contracts';
 import type { RuntimeState } from '../../shared/bridge';
 import type { SaveMode } from '../../shared/preferences';
@@ -89,6 +90,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   const [externalDialog, setExternalDialog] = useState<string | null>(null);
   const [recoveryCopy, setRecoveryCopy] = useState<{ draftId: string; bodyMarkdown: string; attachmentAssetIds: string[] } | null>(null);
   const pendingExternalCopies = useRef(new Map<string, ResolveExternalInput>());
+  const choosingWorkspaceImage = useRef(false);
   const externalNotes = useExternalNotes({ api, epoch: runtime?.libraryEpoch, ready: runtime?.state === 'ready', files: openFiles.all, get: id => get(id), put,
     busy: id => busy || saving.has(id) || compositionBusy || pendingMaterialAdoption.current?.targetDraftId === id,
     blocked: () => inputSelecting || Boolean(placement) || Boolean(closeRequest) || settings || Boolean(externalDialog),
@@ -450,7 +452,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     });
   }
   function candidatePlacement(input: CandidateInsertion, snapshot: string): Placement {
-    const existing = imageOccurrences(snapshot), ids = [...new Set(markdownImages(input.markdown).map(image => image.assetId))];
+    const existing = imageOccurrences(snapshot, resolveImage), ids = [...new Set(markdownImages(input.markdown, resolveImage).map(image => image.assetId))];
     return { ...input, snapshot, moves: ids.flatMap(id => { const image = existing.find(image => image.assetId === id); return image ? [{ from: image.from, to: image.to }] : []; }) };
   }
   function requestReplacement(input: CandidateInsertion) {
@@ -539,12 +541,33 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
   }, []);
   const current = activeId ? files.find(file => file.record.id === activeId) : undefined;
   const disconnected = stale || runtime?.state !== 'ready';
+  const resolveImage = useWorkspaceImages(api, current?.record.id, current?.text, !disconnected);
   const composing = arranging || Boolean(aiFile && aiFile.id === activeId);
   useSyncedNoteScroll(documentGrid, !composing, current?.record.id);
   useEffect(() => { cancelPlacement(); setPlacementSwitch(null); setArranging(false); if (aiFileRef.current && aiFileRef.current !== activeId) closeAI(); }, [activeId]);
   useEffect(() => { if (placement && current?.text !== placement.snapshot) { cancelPlacement(); setPlacementSwitch(null); setNotice(t('正文已变更，请重新选择插入位置')); } }, [current?.text]);
   const locked = busy || inputSelecting || compositionBusy || stale || runtime?.state !== 'ready' || Boolean(current && (saving.has(current.record.id) || current.record.activeOperationId));
   const editorLocked = busy || externalNotes.reloading === current?.record.id || inputSelecting || stale || runtime?.state !== 'ready' || Boolean(current?.record.activeOperationId) || Boolean(current?.record.intent === 'append' && saving.has(current.record.id));
+  function relinkImage(url: string, offset: number) {
+    const choose = api.runtime.chooseWorkspaceImage;
+    if (!current || !choose || locked || editorLocked || choosingWorkspaceImage.current) return;
+    const id = current.record.id, ref = current.record.noteRef ?? 'notes/new.md', original = current.text;
+    guardPlacement(() => {
+      choosingWorkspaceImage.current = true;
+      setError('');
+      void (async () => {
+        const chosen = await choose();
+        if (!chosen.ok && chosen.error.code === 'CANCELLED') return;
+        const path = value(chosen).relativePath, latest = get(id);
+        if (!latest || openFiles.active() !== id || latest.text !== original || latest.record.noteRef !== current.record.noteRef) {
+          throw new UserFacingError(t('正文已变更，请重新选择图片'));
+        }
+        const next = rewriteMarkdownImages(original, (source, from) => workspaceImageKey(source) === workspaceImageKey(url) && from === offset ? relativeAssetUrl(ref, path) : source);
+        if (next !== original) await applyComposition(next);
+      })().catch(cause => setError(errorMessage(cause))).finally(() => { choosingWorkspaceImage.current = false; });
+    });
+  }
+  const onRelink = api.runtime.chooseWorkspaceImage && !locked && !editorLocked ? relinkImage : undefined;
   if (runtime?.state !== 'ready' && !files.length) {
     const startupError = runtime?.state === 'unavailable' && runtime !== dismissedStartupError ? runtime : null;
     const missingPath = startupError?.errorCode === 'ENOENT' || startupError?.errorCode === 'ENOTDIR';
@@ -590,7 +613,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
     <header className="toolbar writing-toolbar">{!current && <h1>{t('你的笔记')}</h1>}
       {current && <div className="writing-tools"><div className="composition-view-switch" aria-label={t('笔记视图')}><button aria-label={t('编辑源码')} disabled={inputSelecting} aria-pressed={composing && sourceView} onClick={() => { setArranging(true); setSourceView(true); }}>{t('编辑')}</button><button aria-label={t('笔记预览')} disabled={inputSelecting} aria-pressed={composing && !sourceView} onClick={() => { setArranging(true); setSourceView(false); }}>{t('预览')}</button>{!aiFile && <IconButton icon="split" label={t('分屏显示')} aria-pressed={!composing} onClick={() => guardPlacement(() => { setArranging(false); setSourceView(false); })} />}</div>
         <div className="history-tools"><IconButton icon="undo" label={t('撤销编排')} title={t('撤销（Ctrl+Z）')} disabled={editorLocked} onClick={() => documentEditor.current?.undo()} /><IconButton icon="redo" label={t('重做编排')} title={t('重做（Ctrl+Y）')} disabled={editorLocked} onClick={() => documentEditor.current?.redo()} /></div>
-        <ImagePlacementMenu key={`images:${current.record.id}`} markdown={current.text} attachmentIds={current.record.attachmentAssetIds} placement={placement} disabled={editorLocked || compositionBusy} onPlace={beginPlacement} onCancel={cancelPlacement} />
+        <ImagePlacementMenu key={`images:${current.record.id}`} markdown={current.text} attachmentIds={current.record.attachmentAssetIds} placement={placement} disabled={editorLocked || compositionBusy} onPlace={beginPlacement} onCancel={cancelPlacement} resolve={resolveImage} />
         <button className="save-action" disabled={locked || (!changed(current) && Boolean(current.record.targetNoteId) && !current.operation)} title={t('保存到笔记文件（Ctrl+S）')} onClick={() => void saveFile(current.record.id, true)}>{t('保存')}</button>
         <button className={`ai-toggle${aiFile ? ' is-active' : ''}`} aria-pressed={Boolean(aiFile)} disabled={busy || (!aiFile && locked) || !api.model} title={t('AI 助手')} onClick={() => aiFile ? guardInput(() => guardPlacement(closeAI)) : void openAI(current.record.id)}><Icon name="sparkles" />{t('AI 助手')}</button>
         <ActionMenu key={`actions:${current.record.id}`} label={t('更多')} disabled={busy} items={[{ label: t('关闭文件'), disabled: locked, onClick: () => navigate(() => requestClose([current.record.id])) },
@@ -648,7 +671,7 @@ function Workbench({ onWorkspaceChanged }: { onWorkspaceChanged(): void }) {
           onInsert={input => beginPlacement(candidatePlacement(input, current.text))} onReplace={requestReplacement}
           onTitle={(title, jobId) => guardPlacement(() => { const file = get(aiFile.id); if (file) void applyComposition(replaceTitle(file.text, title), jobId, ['title']).catch(cause => setError(errorMessage(cause))); })}
           onSettings={() => { setError(''); setSettingsSection('model'); setSettings(true); }} />}><div ref={documentGrid} className={`document-grid${composing ? ' composing' : ''}`}><section className="pane" hidden={composing && !sourceView}><div className="pane-label">Markdown</div><Editor ref={documentEditor} key={current.record.id} session={current.editorSession} value={current.text} attachmentIds={current.record.attachmentAssetIds} readOnly={editorLocked} onChange={(text, attachmentAssetIds) => { const file = get(current.record.id); if (file) edit({ ...file, text, record: { ...file.record, attachmentAssetIds: attachmentAssetIds ?? file.record.attachmentAssetIds } }); }} /></section>
-        {composing ? !sourceView && <section className="pane preview">{!inputSelecting && <div className="pane-label">{t('当前笔记')}</div>}{inputSelecting ? <div className="source-selection-host" ref={setSourceTarget} /> : <CompositionPreview markdown={current.text} placement={placement} offset={placementOffset} disabled={editorLocked || compositionBusy} onPick={setPlacementOffset} onPlace={beginPlacement} onConfirm={confirmPlacement} onCancel={cancelPlacement} />}</section> : <section className="pane preview"><div className="pane-label">{t('预览')}</div><article><MarkdownContent markdown={current.text} />
+        {composing ? !sourceView && <section className="pane preview">{!inputSelecting && <div className="pane-label">{t('当前笔记')}</div>}{inputSelecting ? <div className="source-selection-host" ref={setSourceTarget} /> : <CompositionPreview markdown={current.text} placement={placement} offset={placementOffset} disabled={editorLocked || compositionBusy} onPick={setPlacementOffset} onPlace={beginPlacement} onConfirm={confirmPlacement} onCancel={cancelPlacement} resolve={resolveImage} onRelink={onRelink} />}</section> : <section className="pane preview"><div className="pane-label">{t('预览')}</div><article><MarkdownContent markdown={current.text} resolve={resolveImage} onRelink={onRelink} />
           {current.record.attachmentAssetIds.length > 0 && <section className="attachments"><h2>{t('图片附件')}</h2>{current.record.attachmentAssetIds.map(id => <div key={id}><SafeImage source={`../assets/${id}.png`} alt={t('图片附件')} /><button disabled={locked} onClick={() => edit({ ...current, record: { ...current.record, attachmentAssetIds: current.record.attachmentAssetIds.filter(assetId => assetId !== id) } })}>{t('移除此附件')}</button></div>)}</section>}
         </article></section>}</div>
       </CompositionSplit>

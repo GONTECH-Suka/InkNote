@@ -1,18 +1,25 @@
 import { t } from '../../shared/i18n';
 import ReactMarkdown from 'react-markdown';
-import { memo } from 'react';
+import { createContext, memo, useContext } from 'react';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Root, Element } from 'hast';
 import type { Root as MarkdownRoot } from 'mdast';
-import { localAssetPath } from '../../shared/markdown';
+import { localAssetPath, type AssetLinkResolver } from '../../shared/markdown';
 import { SafeImage } from './SafeImage';
 import { useLanguage } from './useLanguage';
 
+const ImageContext = createContext<{ resolve: AssetLinkResolver; offset: number; onRelink?(url: string, offset: number): void }>({ resolve: localAssetPath, offset: 0 });
+const localImageLink = (url: string) => /^[^/\\][^:\\\0?#]*\.(png|jpe?g)$/i.test(url);
+const MarkdownImage: NonNullable<Components['img']> = ({ alt, src, node }) => {
+  const { resolve, offset, onRelink } = useContext(ImageContext);
+  const url = typeof src === 'string' ? src : '', position = node?.position?.start.offset;
+  return <SafeImage source={url} alt={alt || ''} link={resolve(url)} onRelink={onRelink && localImageLink(url) && position !== undefined ? () => onRelink(url, offset + position) : undefined} />;
+};
 // Stable component identities keep unchanged images mounted as the Markdown text changes.
 const components: Components = {
-  img: ({ alt, src }) => <SafeImage source={typeof src === 'string' ? src : ''} alt={alt || ''} />,
+  img: MarkdownImage,
   a: ({ children }) => <span className="disabled-link">{children}</span>,
   input: ({ checked }) => <input type="checkbox" checked={checked} readOnly disabled />,
 };
@@ -31,13 +38,13 @@ function disabledHtml() {
   };
 }
 
-function stableImageParagraphs(renderers: Components) {
+function stableImageParagraphs(renderers: Components, resolve: AssetLinkResolver) {
   return () => (tree: Root) => {
     visit(tree, 'element', (node: Element) => {
       if (node.tagName !== 'p') return;
       let assetId: string | undefined;
       visit(node, 'element', image => {
-        if (image.tagName === 'img' && typeof image.properties.src === 'string') assetId ??= localAssetPath(image.properties.src)?.assetId;
+        if (image.tagName === 'img' && typeof image.properties.src === 'string') assetId ??= resolve(image.properties.src)?.assetId;
       });
       if (!assetId) return;
       if (node.children.every(child => child.type === 'element' && child.tagName === 'img' || child.type === 'text' && !child.value.trim())) node.properties['data-image-only'] = true;
@@ -50,10 +57,12 @@ function stableImageParagraphs(renderers: Components) {
   };
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
+export const MarkdownContent = memo(function MarkdownContent({ markdown, resolve = localAssetPath, onRelink, offset = 0 }: {
+  markdown: string; resolve?: AssetLinkResolver; onRelink?(url: string, offset: number): void; offset?: number;
+}) {
   useLanguage();
   const renderers = { ...components };
-  return <ReactMarkdown remarkPlugins={[remarkGfm, disabledHtml]} rehypePlugins={[stableImageParagraphs(renderers)]} skipHtml urlTransform={url => localAssetPath(url) ? url : ''} components={renderers}>
+  return <ImageContext.Provider value={{ resolve, onRelink, offset }}><ReactMarkdown remarkPlugins={[remarkGfm, disabledHtml]} rehypePlugins={[stableImageParagraphs(renderers, resolve)]} skipHtml urlTransform={(url, key) => key === 'src' && (resolve(url) || onRelink && localImageLink(url)) ? url : ''} components={renderers}>
     {markdown}
-  </ReactMarkdown>;
+  </ReactMarkdown></ImageContext.Provider>;
 });

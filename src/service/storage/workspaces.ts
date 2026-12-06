@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { LibraryFiles, type FileSystem } from './files';
 import { initializeLibraryDatabase, LIBRARY_SCHEMA_VERSION } from './database';
@@ -115,9 +115,6 @@ export async function openWorkspaceStorage(options: { root: string; dataRoot: st
       } finally { legacy.close(); }
     }
     if (!record && options.expectedExisting && !migrated) throw Error('LIBRARY_DATABASE_MISSING');
-    if (!record && !migrated && !options.restoreData) {
-      for (const ref of ['notes', 'assets']) if (await exists(await workspaceFiles.path(ref)) && (await readdir(await workspaceFiles.path(ref))).length) throw Error('WORKSPACE_METADATA_MISSING');
-    }
     const runtimeRoot = join(options.dataRoot, 'workspaces', id);
     await mkdir(runtimeRoot, { recursive: true });
     const files = new LibraryFiles(options.root, options.fileSystem, runtimeRoot);

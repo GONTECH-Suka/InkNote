@@ -75,6 +75,9 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     } finally { if (mounted.current && current === request.current) setLoading(false); }
   }
   useEffect(() => { void load(latestView.current, undefined).catch(cause => setError(errorMessage(cause))); }, []);
+  const refreshExternal = useRef(() => {});
+  refreshExternal.current = () => { if (!locked.current) void load().catch(cause => setError(errorMessage(cause))); };
+  useEffect(() => api.runtime.onNotesChanged?.(() => refreshExternal.current()), [api]);
   async function focusAdded(materialId: string) {
     const material = read(await api.materials.get({ materialId }));
     await load(latestView.current, null); setSelected([]);

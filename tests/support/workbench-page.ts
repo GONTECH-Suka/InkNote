@@ -36,6 +36,7 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
     ...(options.model ? { model: { getConfiguration: async () => ({ ok: true as const, value: await options.model!.runtime.getConfiguration() }),
       configure: async () => { throw Error('unused'); }, test: api.generation.test, getTest: api.generation.get, cancelTest: api.generation.cancel } } : {}), runtime: {
     getState: async () => ({ state: 'ready', libraryEpoch: 'one' }), onStateChanged: callback => { listener = callback; return () => {}; },
+    onNotesChanged: callback => library.onNotesChanged(callback),
     onCloseRequested: callback => { quitRequest = callback; return () => {}; }, confirmClose: options.confirmClose ?? (async () => {}), copyText: async text => { copied.push(text); },
     chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); },
     getAssetUrl: async assetId => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId })).bytes).toString('base64')}` } }),

@@ -2,9 +2,37 @@
 import { act } from 'react';
 import { expect, test } from 'vitest';
 import { EditorView } from '@codemirror/view';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import sharp from 'sharp';
 import { workbenchPage } from './support/workbench-page';
+
+test('an external image appears in preview and the user can link one missing image to a file in assets', async () => {
+  const page = await workbenchPage();
+  try {
+    const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#135792' } }).png().toBuffer();
+    const image = join(page.folder, 'assets', 'Imported.png');
+    await writeFile(image, bytes);
+    const path = join(page.folder, 'notes', (await readdir(join(page.folder, 'notes'))).find(name => name.startsWith('First--'))!);
+    await writeFile(path, '# First\n\n![External](../assets/Imported.png)\n\n![Missing](old/diagram.png)');
+    await act(async () => { const result = await page.library.reconcileNotes(); if (!result.ok) throw Error(result.error.code); });
+    window.inknote.runtime.chooseWorkspaceImage = async () => ({ ok: true, value: { relativePath: 'assets/Imported.png' } });
+    await page.open('First');
+    await page.click('预览');
+    await page.wait(() => Boolean(page.host.querySelector('img[alt="External"]')));
+    await rm(image);
+    await act(async () => { await page.library.reconcileNotes(); });
+    await page.wait(() => !page.host.querySelector('img[alt="External"]'));
+    await writeFile(image, bytes);
+    await act(async () => { await page.library.reconcileNotes(); });
+    await page.wait(() => Boolean(page.host.querySelector('img[alt="External"]')));
+    await page.click('关联图片');
+    await page.wait(() => Boolean(page.host.querySelector('img[alt="Missing"]')));
+    await page.click('保存');
+    await page.wait(() => page.host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
+    expect(await readFile(path, 'utf8')).toBe('# First\n\n![External](../assets/Imported.png)\n\n![Missing](../assets/Imported.png)');
+  } finally { await page.close(); }
+}, 15_000);
 test('retrying after a lost conflict-copy response opens the existing copy', async () => {
   const page = await workbenchPage();
   try {

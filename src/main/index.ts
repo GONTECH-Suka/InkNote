@@ -322,10 +322,24 @@ ipcMain.handle('inknote:runtime:chooseNoteFile', async event => {
   const selected = await dialog.showOpenDialog(window!, { title: t('选择改名或移动后的笔记'), defaultPath: join(selectedRoot, 'notes'), properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md'] }] });
   if (selected.canceled || !selected.filePaths.length) return error('CANCELLED');
   if (epoch !== state.libraryEpoch) return error('LIBRARY_EPOCH_CHANGED');
-  const target = await realpath(selected.filePaths[0]), notesRoot = await realpath(join(selectedRoot, 'notes'));
-  const ref = relative(notesRoot, target);
-  if (!ref || ref === '..' || ref.startsWith(`..${sep}`) || isAbsolute(ref)) return error('NOTE_FILE_OUTSIDE_WORKSPACE');
-  return { ok: true, value: { relativePath: `notes/${ref.split(sep).join('/')}` } };
+  const target = await realpath(selected.filePaths[0]);
+  const ref = relative(selectedRoot, target).split(sep).join('/');
+  if (isAbsolute(ref) || ref.startsWith('../') || !/^(?:notes\/.+\/|notes\/)?[^/]+\.md$/i.test(ref)) return error('NOTE_FILE_OUTSIDE_WORKSPACE');
+  return { ok: true, value: { relativePath: ref } };
+});
+ipcMain.handle('inknote:runtime:chooseWorkspaceImage', async event => {
+  authorize(event); const selectedRoot = root, epoch = state.libraryEpoch;
+  if (!selectedRoot || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
+  const selected = await dialog.showOpenDialog(window!, { title: t('选择工作区图片'), defaultPath: join(selectedRoot, 'assets'),
+    properties: ['openFile'], filters: [{ name: t('图片'), extensions: ['png', 'jpg', 'jpeg'] }] });
+  if (selected.canceled || !selected.filePaths.length) return error('CANCELLED');
+  try {
+    const path = await realpath(selected.filePaths[0]);
+    const ref = relative(selectedRoot, path).split(sep).join('/');
+    if (epoch !== state.libraryEpoch) return error('LIBRARY_EPOCH_CHANGED');
+    if (!/^assets\/.+\.(png|jpe?g)$/i.test(ref)) return error('IMAGE_OUTSIDE_WORKSPACE');
+    return { ok: true, value: { relativePath: ref } };
+  } catch { return error('IMAGE_MISSING'); }
 });
 ipcMain.handle('inknote:runtime:importLibrary', async event => {
   authorize(event);

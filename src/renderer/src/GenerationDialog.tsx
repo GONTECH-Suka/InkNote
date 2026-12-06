@@ -17,6 +17,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorPopup } from './ErrorPopup';
 import { MarkdownContent } from './MarkdownContent';
 import { ImageViewer } from './ImageViewer';
+import { useWorkspaceImages } from './workspace-images';
 
 export interface GenerationDialogHandle { beforeLeave(proceed: () => void): void; hasSelection(): boolean }
 
@@ -70,7 +71,8 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
   const [purpose, setPurpose] = useState<GenerationPurpose>(materialActions ? 'screenshot' : 'writing'), purposeRef = useRef<GenerationPurpose | null>(materialActions ? 'screenshot' : null);
   const taskHintId = useId();
   const [available, setAvailable] = useState<GenerationPreview['images']>([]), [blockIds, setBlockIds] = useState<string[]>([]), [imageChoices, setImageChoices] = useState<Record<string, boolean>>({});
-  const document = useMemo(() => sourceDocument(source.markdown), [source.markdown]);
+  const resolveImage = useWorkspaceImages(api, draftId, source.markdown, !materialActions);
+  const document = useMemo(() => sourceDocument(source.markdown, resolveImage), [source.markdown, resolveImage]);
   const selection = useMemo(() => document.selection(blockIds), [document, blockIds]);
   const selected = available.filter(image => imageChoices[image.asset.assetId] ?? selection.assetIds.includes(image.asset.assetId)).map(image => image.asset.assetId);
   const markdown = selection.markdown;
@@ -175,7 +177,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
     <div className="actions generation-send-action">{preview ?
       <button className="primary" disabled={busy || sourceStale} onClick={() => void run(async () => { const started = modelValue(await api.generation.start({ previewId: preview.previewId })); setJob(modelValue(await api.generation.get({ jobId: started.jobId }))); })}>{t('发送并生成')}</button> :
       <button className="primary" disabled={busy || sourceStale || !configuration || Boolean(inputError) || Boolean(limitHint)} onClick={() => void run(prepare)}>{t('预览发送内容')}</button>}</div></div>;
-  const picker = <SourceSelection markdown={source.markdown} blocks={document.blocks} selected={blockIds} disabled={busy || Boolean(preview)} onChange={ids => { setBlockIds(ids); invalidatePreview(); }}
+  const picker = <SourceSelection markdown={source.markdown} blocks={document.blocks} resolve={resolveImage} selected={blockIds} disabled={busy || Boolean(preview)} onChange={ids => { setBlockIds(ids); invalidatePreview(); }}
     onAll={() => { setBlockIds(document.blocks.map(block => block.id)); setImageChoices(Object.fromEntries(available.map(image => [image.asset.assetId, true]))); invalidatePreview(); }}
     onClear={() => { setBlockIds([]); setImageChoices({}); invalidatePreview(); }} />;
   const taskField = <label><span className="generation-task-label">{t('你想让 AI 做什么')}{(purpose === 'answer' || purpose === 'writing') && <small className="generation-required">{t('必填')}</small>}</span><input aria-label={t('你想让 AI 做什么')} aria-describedby={inputHint ? taskHintId : undefined} required={purpose === 'answer' || purpose === 'writing'} placeholder={t(generationPurposes[purpose].placeholder)} value={task} maxLength={10000} disabled={busy} onChange={event => editTask(event.target.value)} /></label>;

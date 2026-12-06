@@ -63,6 +63,7 @@ const bridge: InkNoteBridge = {
   },
   images: {
     inspect: input => invoke('images.inspect', input),
+    resolveLinks: input => invoke('images.resolveLinks', input),
     prepareOutput: input => invoke('images.prepareOutput', input),
     completeOutput: input => ipcRenderer.invoke('inknote:images:completeOutput', { epoch, ...input }),
   },
@@ -106,6 +107,7 @@ const bridge: InkNoteBridge = {
   },
   runtime: {
     chooseNoteFile: () => ipcRenderer.invoke('inknote:runtime:chooseNoteFile'),
+    chooseWorkspaceImage: () => ipcRenderer.invoke('inknote:runtime:chooseWorkspaceImage'),
     showNoteMenu: input => ipcRenderer.invoke('inknote:runtime:showNoteMenu', epoch, input),
     backupLibrary: () => ipcRenderer.invoke('inknote:runtime:backupLibrary'),
     async importLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:importLibrary'); if (response.ok) epoch = response.value.libraryEpoch; return response; },

@@ -298,12 +298,31 @@ test('migration verifies backup file bytes before it removes the old database', 
   expect(value(await old.connect('old').notes.read({ noteId })).bodyMarkdown).toBe('# 备份必须逐字一致');
 });
 
-test('opening existing note files without their metadata cannot silently create an empty workspace', async () => {
+test('a new workspace with existing Markdown indexes its files and keeps them in place', async () => {
   const { a, dataRoot } = await fixture(); await mkdir(join(a, 'notes'));
   await writeFile(join(a, 'notes', 'existing.md'), '# 不能当成空库');
-  await expect(open(a, dataRoot)).rejects.toThrow('WORKSPACE_METADATA_MISSING');
+  const library = await open(a, dataRoot);
+  await library.startWatchingNotes();
+  expect(value(await library.connect('editor').notes.search({ query: '' })).items.map(note => note.title)).toEqual(['不能当成空库']);
   expect(await readFile(join(a, 'notes', 'existing.md'), 'utf8')).toBe('# 不能当成空库');
-  expect(await readdir(a)).not.toContain('.inknote-workspace.json');
+  expect(await readdir(a)).toContain('.inknote-workspace.json');
+});
+
+test('backup discovers and restores an external root note with its linked original image', async () => {
+  const { a, b, folder, dataRoot } = await fixture(), library = await open(a, dataRoot);
+  const source = join(folder, 'external-note.inknote');
+  const markdown = '# External root note\n\n![Reference](assets/original.png)';
+  const image = await sharp({ create: { width: 2, height: 1, channels: 3, background: '#fafafa' } }).png().toBuffer();
+  await writeFile(join(a, 'External Note.md'), markdown);
+  await writeFile(join(a, 'assets', 'original.png'), image);
+  value(await library.backup({ destination: source }));
+  await importWorkspaceBackup({ source, targetRoot: b, dataRoot });
+  const restored = await open(b, dataRoot, true), api = restored.connect('restored');
+  const [note] = value(await api.notes.search({ query: 'External root note' })).items;
+  const [asset] = value(await api.notes.read({ noteId: note.id })).images;
+  expect(asset.availability).toBe('ready');
+  expect(await readFile(join(b, 'External Note.md'), 'utf8')).toBe(markdown);
+  expect(await readFile(join(b, 'assets', 'original.png'))).toEqual(image);
 });
 
 test('retrying an interrupted migration never reimports a leftover old database over newer central edits', async () => {

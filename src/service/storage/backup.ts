@@ -8,7 +8,7 @@ import { createGzip, createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
-import { LibraryFiles, hash, type FileSystem } from './files';
+import { LibraryFiles, hash, isWorkspaceNoteRef, type FileSystem } from './files';
 import { BusinessError } from '../errors';
 import { discardWorkspaceStorage, openWorkspaceStorage } from './workspaces';
 import { LIBRARY_SCHEMA_VERSION } from './database';
@@ -23,11 +23,11 @@ const fileChunkSize = 1024 * 1024;
 const isInside = (root: string, path: string) => { const ref = relative(root, path); return ref === '' || ref !== '..' && !ref.startsWith(`..${sep}`) && !isAbsolute(ref); };
 const portableRef = (ref: string) => !ref.includes('\\') && !ref.includes(':') && !ref.includes('\0') &&
   !ref.split('/').some(part => !part || part === '.' || part === '..') &&
-  (/^(notes|assets)\/.+/.test(ref) || /^\.staging\/generation-results\/[a-f0-9-]{36}\.json$/.test(ref));
+  (/^(notes|assets)\/.+/.test(ref) || isWorkspaceNoteRef(ref) || /^\.staging\/generation-results\/[a-f0-9-]{36}\.json$/.test(ref));
 const rowSchema = z.record(z.string(), z.union([z.string(), z.number().finite(), z.null()]));
 const fileScope = (ref: string) => {
   const folder = ref.split('/')[0];
-  return folder === 'notes' || folder === 'assets' ? folder : undefined;
+  return folder === 'assets' ? 'assets' : folder === 'notes' || isWorkspaceNoteRef(ref) ? 'notes' : undefined;
 };
 function assertUnregistered(db: Database.Database, target: string) {
   if (db.prepare('SELECT 1 FROM inknote_workspaces WHERE root=? COLLATE NOCASE').get(target)) fail('WORKSPACE_TARGET_REGISTERED');
@@ -162,6 +162,7 @@ export async function backupWorkspace(options: { db: Database.Database; files: L
     for (const table of workspaceTables) for (const row of data[table]) yield encode({ type: 'row', table, row });
     const paths = new Set<string>();
     for (const folder of ['notes', 'assets']) for await (const ref of filesIn(options.files, folder)) paths.add(ref);
+    for (const ref of notePaths.values()) if (typeof ref === 'string' && isWorkspaceNoteRef(ref) && !ref.includes('/')) paths.add(ref);
     for (const ref of requiredFiles(data)) if (!paths.has(ref)) fail('BACKUP_SOURCE_CHANGED');
     for (const job of data.generation_jobs) if (typeof job.candidate_ref === 'string') paths.add(job.candidate_ref);
     for (const ref of paths) {
@@ -252,13 +253,15 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
       } else if (formatVersion === 2 && record.type === 'file-start') {
         const ref = record.ref;
         if (typeof ref !== 'string' || !portableRef(ref) || refs.has(ref)) fail('BACKUP_INVALID');
-        await files.ensureDirectory(dirname(ref).split(sep).join('/'));
+        if (ref.includes('/')) await files.ensureDirectory(dirname(ref).split(sep).join('/'));
         file = { ref, handle: await open(await files.path(ref, fileScope(ref)), 'wx'), digest: createHash('sha256') };
       } else if (formatVersion === 1 && record.type === 'file') {
         if (typeof record.ref !== 'string' || !portableRef(record.ref) || refs.has(record.ref) || typeof record.bytes !== 'string') fail('BACKUP_INVALID');
         const bytes = Buffer.from(record.bytes, 'base64');
         if (bytes.toString('base64') !== record.bytes || hash(bytes) !== record.sha256) fail('BACKUP_INVALID');
-        refs.add(record.ref); await files.ensureDirectory(dirname(record.ref).split(sep).join('/')); await files.write(record.ref, bytes, fileScope(record.ref));
+        refs.add(record.ref);
+        if (record.ref.includes('/')) await files.ensureDirectory(dirname(record.ref).split(sep).join('/'));
+        await files.write(record.ref, bytes, fileScope(record.ref));
       } else if (record.type === 'end') {
         if (record.sha256 !== digest.digest('hex')) fail('BACKUP_INVALID'); ended = true; continue;
       } else fail('BACKUP_INVALID');
@@ -268,7 +271,7 @@ export async function importWorkspaceBackup(options: { source: string; targetRoo
     if (!schemaVersion || !ended) fail('BACKUP_INVALID');
     validateWorkspaceMetadata(data);
     for (const [scope, rows] of [['notes', data.notes], ['assets', data.assets]] as const) {
-      for (const row of rows) if (typeof row.relative_path !== 'string' || !portableRef(row.relative_path) || fileScope(row.relative_path) !== scope) fail('BACKUP_INVALID');
+      for (const row of rows) if (typeof row.relative_path !== 'string' || !portableRef(row.relative_path) || fileScope(row.relative_path) !== scope || scope === 'notes' && !isWorkspaceNoteRef(row.relative_path)) fail('BACKUP_INVALID');
     }
     for (const ref of requiredFiles(data)) if (!refs.has(ref)) fail('BACKUP_INCOMPLETE');
     for (const row of data.generation_jobs) if (row.state !== 'completed' || typeof row.candidate_ref !== 'string' || !refs.has(row.candidate_ref)) fail('BACKUP_INVALID');

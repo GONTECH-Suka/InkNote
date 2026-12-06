@@ -4,8 +4,8 @@ import { backupWorkspace } from './storage/backup';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
-import { hash, LibraryFiles, type FileSystem } from './storage/files';
-import { markdownImages, markdownTitle } from '../shared/markdown';
+import { hash, isWorkspaceNoteRef, LibraryFiles, type FileSystem } from './storage/files';
+import { localAssetPath, markdownImages, markdownTitle, relativeAssetUrl, rewriteMarkdownImages, workspaceAssetPath } from '../shared/markdown';
 import { insertMarkdown, sourceDocument } from '../shared/composition';
 import { legacyMaterialGroups, type MaterialAdoption, type MaterialSelection, type MaterialSourceGroup } from '../shared/material-organization';
 import { createImages } from './images';
@@ -13,7 +13,7 @@ import { createMaterials } from './materials';
 import { createNoteCatalog } from './note-catalog';
 import { createMaterialCatalog } from './material-catalog';
 import { createExternalSync } from './notes/external-sync';
-import { projectNote } from './notes/projection';
+import { noteTitle, projectNote } from './notes/projection';
 import type { ResolveExternalInput, ExternalResolution } from '../shared/external-notes';
 import { BusinessError as DomainError } from './errors';
 import { sourceSchema, type MaterialSource } from '../shared/annotations';
@@ -61,7 +61,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const materials = createMaterials(db);
   const catalog = createNoteCatalog(db);
   const materialCatalog = createMaterialCatalog(db);
-  const external = createExternalSync(db, files);
+  const external = createExternalSync(db, files, images);
   const outputs = createImageOutputs(db, images);
   const seeds = new Map<string, { owner: string; attachments: string[]; body: string; organizationMarkdown: string; groups: MaterialSourceGroup[]; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
@@ -69,12 +69,17 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   };
   const leases = new Map<string, { id: string; owner: string }>();
   const resolutions = new Map<string, { id: string; owner: string; task: Promise<Result<ExternalResolution>> }>();
+  function noteRef(noteId: string | null) {
+    const row = noteId ? db.prepare('SELECT relative_path FROM notes WHERE id=?').get(noteId) as { relative_path: string } | undefined : undefined;
+    return row?.relative_path ?? 'notes/new.md';
+  }
   const getDraft = (id: string): DraftSnapshot => {
     const row = db.prepare('SELECT * FROM drafts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!row) return fail('DRAFT_NOT_FOUND');
     const organization = db.prepare('SELECT groups_json,selection_json FROM material_organizations WHERE draft_id=?').get(id) as
       { groups_json: string | null; selection_json: string | null } | undefined;
     const groups = organization ? organization.groups_json ? JSON.parse(organization.groups_json) as MaterialSourceGroup[] : legacyMaterialGroups(row.body_markdown as string) : undefined;
+    const ref = noteRef(row.target_note_id as string | null);
     return {
       id: row.id as string, intent: row.intent as Intent, targetNoteId: row.target_note_id as string | null,
       lifecycle: row.lifecycle as DraftSnapshot['lifecycle'], bodyMarkdown: row.body_markdown as string,
@@ -86,7 +91,8 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       decisions: JSON.parse(row.decisions_json as string),
       ...(groups ? { materialOrganization: true as const, materialSourceGroups: groups,
         ...(organization?.selection_json ? { materialSelection: JSON.parse(organization.selection_json) as MaterialSelection } : {}) } : {}),
-      selectedAssetIds: [...new Set(groups ? groups.flatMap(group => group.assetIds) : [...markdownImages(row.body_markdown as string).map(image => image.assetId),
+      ...(row.target_note_id ? { noteRef: ref } : {}),
+      selectedAssetIds: [...new Set(groups ? groups.flatMap(group => group.assetIds) : [...markdownImages(row.body_markdown as string, url => images.resolveLink(ref, url)).map(image => image.assetId),
         ...JSON.parse(row.attachment_asset_ids as string) as string[]])].filter(assetId => db.prepare('SELECT id FROM assets WHERE id=?').get(assetId)),
     };
   };
@@ -99,10 +105,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     if (!db.prepare('SELECT id FROM notes WHERE id=?').get(id)) return fail('NOTE_NOT_FOUND');
     if (!bytes) return fail('NOTE_FILE_MISSING');
     const bodyMarkdown = bytes.toString('utf8');
-    const assetIds = [...new Set(markdownImages(bodyMarkdown).map(image => image.assetId))]
+    const assetIds = [...new Set(markdownImages(bodyMarkdown, url => images.resolveLink(row.relative_path, url)).map(image => image.assetId))]
       .filter(assetId => db.prepare('SELECT id FROM assets WHERE id=?').get(assetId));
     const noteImages = await Promise.all(assetIds.map(assetId => images.inspect(assetId)));
-    return { id, title: titleOf(bodyMarkdown), bodyMarkdown, updatedAt: row.updated_at, images: noteImages, fileRevision: hash(bytes) };
+    return { id, title: noteTitle(bodyMarkdown, row.relative_path), bodyMarkdown, updatedAt: row.updated_at, images: noteImages, fileRevision: hash(bytes) };
   };
   const generation = createGeneration({ db, files, images, getDraft, runtime: options.modelRuntime, transport: options.modelTransport,
     externalRevision: external.revision,
@@ -149,7 +155,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     const draft = getDraft(op.draft_id);
     const prior = db.prepare('SELECT updated_at FROM notes WHERE id=?').get(op.note_id) as { updated_at: number } | undefined;
     const now = Math.max(Date.now(), (prior?.updated_at ?? 0) + 1);
-    projectNote(db, { id: op.note_id, ref: op.target_ref, body, updatedAt: now });
+    projectNote(db, { id: op.note_id, ref: op.target_ref, body, updatedAt: now }, url => images.resolveLink(op.target_ref, url));
     catalog.applyDraft(op.draft_id,op.note_id);
     external.loaded(op.draft_id, body);
     external.record(op.note_id, op.expected_hash!, mtime);
@@ -182,14 +188,15 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const execute = async (op: Operation): Promise<SaveView> => {
     try {
       const draft = getDraft(op.draft_id);
+      const resolveImage = (url: string) => images.resolveLink(op.target_ref, url);
       const base = await files.read(op.target_ref, 'notes');
       if (op.intent !== 'create' && !base) return fail('NOTE_FILE_MISSING');
       if (op.intent !== 'create') await external.assertBaseline(draft.id, op.target_ref, draft.bodyMarkdown);
       else if (base) return fail('EXTERNAL_CHANGE');
       let body = op.intent === 'append' ? `${base!.toString('utf8')}\n\n${draft.bodyMarkdown}` : draft.bodyMarkdown;
-      const oldImages = new Set(base ? markdownImages(base.toString('utf8')).map(image => image.assetId) : []);
+      const oldImages = new Set(base ? markdownImages(base.toString('utf8'), resolveImage).map(image => image.assetId) : []);
       let hasMissingOldImage = false;
-      for (const { assetId } of markdownImages(body)) {
+      for (const { assetId } of markdownImages(body, resolveImage)) {
         if (!db.prepare('SELECT id FROM assets WHERE id=?').get(assetId)) continue;
         const image = await images.inspect(assetId);
         if (image.availability !== 'ready') {
@@ -197,7 +204,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
           hasMissingOldImage = true;
         }
       }
-      const already = new Set(markdownImages(body).map(image => image.assetId));
+      const already = new Set(markdownImages(body, resolveImage).map(image => image.assetId));
       const extra: string[] = [];
       for (const assetId of draft.attachmentAssetIds) {
         const image = await images.inspect(assetId);
@@ -208,6 +215,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         }
       }
       if (extra.length) body += `${body ? '\n\n' : ''}## 相关图片\n\n${extra.join('\n\n')}`;
+      body = rewriteMarkdownImages(body, url => {
+        const managed = localAssetPath(url), ref = managed && images.assetRef(managed.assetId);
+        return ref && workspaceAssetPath(op.target_ref, url) !== ref ? relativeAssetUrl(op.target_ref, ref) : url;
+      });
       const bytes = Buffer.from(body);
       const stageRef = await files.stage(op.operation_id, op.attempt_no, bytes);
       db.prepare(`UPDATE save_operations SET phase='prepared',base_hash=?,expected_hash=?,stage_ref=?,warnings_json=?
@@ -321,8 +332,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     try { await external.reconcile(undefined, true); }
     catch { return { retainedCount: 0, pendingCount: queued.length }; }
     const protectedIds = new Set([...retained, ...generation.retainedAssetIds(), ...external.retainedAssetIds()]);
-    for (const row of db.prepare("SELECT body_markdown,attachment_asset_ids FROM drafts WHERE lifecycle IN ('active','retained')").all() as { body_markdown: string; attachment_asset_ids: string }[]) {
-      for (const image of markdownImages(row.body_markdown)) protectedIds.add(image.assetId);
+    for (const row of db.prepare("SELECT body_markdown,attachment_asset_ids,target_note_id FROM drafts WHERE lifecycle IN ('active','retained')").all() as { body_markdown: string; attachment_asset_ids: string; target_note_id: string | null }[]) {
+      const ref = noteRef(row.target_note_id);
+      for (const image of markdownImages(row.body_markdown, url => images.resolveLink(ref, url))) protectedIds.add(image.assetId);
       for (const id of JSON.parse(row.attachment_asset_ids) as string[]) protectedIds.add(id);
     }
     let retainedCount = 0, pendingCount = 0;
@@ -347,7 +359,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         assertAvailable(noteId);
         const note = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(noteId) as { relative_path: string } | undefined;
         if (!note) return fail('NOTE_NOT_FOUND');
-        if (!/^notes\/.+\.md$/i.test(note.relative_path)) return fail('NOTE_LOCATION_UNAVAILABLE');
+        if (!isWorkspaceNoteRef(note.relative_path)) return fail('NOTE_LOCATION_UNAVAILABLE');
         try {
           const path = await files.path(note.relative_path, 'notes');
           return (await stat(path)).isFile() ? path : null;
@@ -451,6 +463,11 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         },
         images: {
           inspect: ({ assetId }: { assetId: string }) => result(() => images.inspect(assetId)),
+          resolveLinks: ({ draftId, urls }: { draftId: string; urls: string[] }) => result(() => {
+            own(draftId);
+            const ref = noteRef(getDraft(draftId).targetNoteId);
+            return urls.map(url => ({ url, asset: images.resolveLink(ref, url) }));
+          }),
           prepareOutput: (input: Parameters<typeof outputs.prepare>[1]) => result(() => outputs.prepare(owner, input)),
           completeOutput: (input: Parameters<typeof outputs.complete>[1]) => result(() => outputs.complete(owner, input)),
         },
@@ -562,7 +579,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             })();
             if (seed) seed.draftId = draft.id;
             if (note) external.loaded(draft.id, note.bodyMarkdown);
-            return draft;
+            return getDraft(draft.id);
           }),
           getMaterialOrganization: ({ draftId }: { draftId?: string }) => result(() => {
             const row = (draftId ? db.prepare(`SELECT o.draft_id,o.adopted_target_id,d.lifecycle FROM material_organizations o
@@ -705,7 +722,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         notes: {
           reassociate: (input: { draftId: string; relativePath: string }) => result(async () => {
             own(input.draftId); const draft = getDraft(input.draftId);
-            if (!draft.targetNoteId || draft.activeOperationId || !/^notes\/.+\.md$/i.test(input.relativePath)) return fail('INVALID_TARGET');
+            if (!draft.targetNoteId || draft.activeOperationId || !isWorkspaceNoteRef(input.relativePath)) return fail('INVALID_TARGET');
             await files.path(input.relativePath, 'notes');
             const row = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(draft.targetNoteId) as { relative_path: string };
             let old: Buffer | null; try { old = await files.read(row.relative_path, 'notes'); } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; old = null; }
@@ -745,7 +762,11 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               const existingCopy: string | undefined = journal?.id === input.resolutionId ? journal.copyDraftId : undefined;
               const opened = existingCopy ? await copyApi.drafts.get({ draftId: existingCopy }) : await copyApi.drafts.open({ intent: 'create' });
               if (!opened.ok) return fail(opened.error.code);
-              const copyBody = (existingCopy ? journal.copyBody : undefined) ?? input.bodyMarkdown ?? draft.bodyMarkdown;
+              const copyBody = (existingCopy ? journal.copyBody : undefined) ?? rewriteMarkdownImages(input.bodyMarkdown ?? draft.bodyMarkdown, url => {
+                const ref = noteRef(draft.targetNoteId), match = images.resolveLink(ref, url);
+                const assetPath = (match && images.assetRef(match.assetId)) || workspaceAssetPath(ref, url);
+                return assetPath ? relativeAssetUrl('notes/copy.md', assetPath) : url;
+              });
               external.writeJournal(draft.id, { id: input.resolutionId, before: draft, disk: state.diskBody, createdAt: Date.now(), copyDraftId: opened.value.id, copyBody });
               const editor = await copyApi.drafts.acquireEditor({ draftId: opened.value.id }); if (!editor.ok) return fail(editor.error.code);
               if (opened.value.editSeq === 0) {

@@ -105,6 +105,7 @@ const messages: Record<string, string> = {
   "ASSET_NOT_FOUND": "图片已不存在，请重新添加图片",
   "INVALID_ASSET": "所选图片无法使用，请重新选择或导入图片",
   "IMAGE_MISSING": "图片文件已不存在，请重新添加图片",
+  "IMAGE_OUTSIDE_WORKSPACE": "请选择当前工作区 assets 文件夹中的图片",
   "IMAGE_UNREADABLE": "图片无法读取，请重新打开或导入",
   "IMAGE_FORMAT_UNSUPPORTED": "请将图片转为 PNG 或 JPEG 后重试",
   "INVALID_ANNOTATIONS": "部分标注无法保存，请检查标注和问题内容后重试",

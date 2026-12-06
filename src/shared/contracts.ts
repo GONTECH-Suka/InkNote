@@ -14,6 +14,7 @@ export interface DraftSnapshot extends DraftContent {
   id: string;
   intent: Intent;
   targetNoteId: string | null;
+  noteRef?: string;
   lifecycle: DraftLifecycle;
   editSeq: number;
   savedSeq: number | null;

@@ -22,6 +22,7 @@ export const commandSchemas = {
   'generation.resolveCandidate': z.object({ jobId: id, action: z.enum(['accept','discard']) }).strict(),
   'images.prepareOutput': z.object({ spec: outputSpecSchema }).strict(),
   'images.inspect': z.object({ assetId: id }).strict(),
+  'images.resolveLinks': z.object({ draftId: id, urls: z.array(z.string().max(4096)).max(10000) }).strict(),
   'drafts.open': z.object({ intent: z.enum(['create', 'edit', 'append']), noteId: id.optional(), seedId: id.optional(),collectionId:id.optional(), organizeMaterials: z.literal(true).optional() }).strict(),
   'drafts.adoptMaterialOrganization': materialAdoptionSchema,
   'drafts.getMaterialOrganization': z.object({ draftId: id.optional() }).strict(),

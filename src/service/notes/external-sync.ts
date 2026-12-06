@@ -1,16 +1,18 @@
 import type Database from 'better-sqlite3';
-import { hash, type LibraryFiles } from '../storage/files';
+import { hash, isWorkspaceNoteRef, type LibraryFiles } from '../storage/files';
+import { randomUUID } from 'node:crypto';
 import { BusinessError } from '../errors';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, relative, sep } from 'node:path';
 import { markdownImages } from '../../shared/markdown';
-import { projectNote } from './projection';
+import { projectNote, projectNoteImages } from './projection';
+import type { createImages } from '../images';
 import type { DraftSnapshot } from '../../shared/contracts';
 import type { ExternalNoteState } from '../../shared/external-notes';
 import { watch, type FSWatcher } from 'chokidar';
 
 // Baselines belong to an editing session, not to the latest watcher event.
-export function createExternalSync(db: Database.Database, files: LibraryFiles) {
+export function createExternalSync(db: Database.Database, files: LibraryFiles, images: ReturnType<typeof createImages>) {
   const recoveryBudget = 100 * 1024 * 1024;
   function writeJournal(draftId: string, value: unknown) {
     const serialized = JSON.stringify(value);
@@ -87,7 +89,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
       if (closed) throw new BusinessError('LIBRARY_EPOCH_CHANGED');
       if (currentRef() !== row.relative_path || hasOperation()) return unreadable;
       if (contentChanged || indexed.mtime !== mtime) db.transaction(() => {
-        if (contentChanged) projectNote(db, { id: draft.targetNoteId!, ref: row.relative_path, body, updatedAt: mtime });
+        if (contentChanged) projectNote(db, { id: draft.targetNoteId!, ref: row.relative_path, body, updatedAt: mtime }, url => images.resolveLink(row.relative_path, url));
         else db.prepare('UPDATE notes SET updated_at=? WHERE id=?').run(mtime, draft.targetNoteId);
         record(draft.targetNoteId!, revision, mtime);
       })();
@@ -104,7 +106,9 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     if (!row?.base_hash || revision !== row.base_hash && (local === undefined || revision !== hash(Buffer.from(local)))) throw new BusinessError('EXTERNAL_CHANGE');
   }
   async function findPaths(ref = 'notes'): Promise<string[]> {
-    const entries = await readdir(await files.path(ref, 'notes'), { withFileTypes: true });
+    let entries;
+    try { entries = await readdir(await files.path(ref, 'notes'), { withFileTypes: true }); }
+    catch (cause) { if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return []; throw cause; }
     const paths: string[] = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
@@ -114,10 +118,16 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     }
     return paths;
   }
+  async function discoverPaths() {
+    const root = await readdir(files.root, { withFileTypes: true });
+    return [...root.filter(entry => entry.isFile() && isWorkspaceNoteRef(entry.name)).map(entry => entry.name), ...await findPaths()];
+  }
   function reconcile(noteIds?: string[], requireIndexed = false): Promise<string[]> {
     if (scanning) return scanning.catch(() => []).then(() => reconcile(noteIds, requireIndexed));
     scanning = (async () => {
       const changed: string[] = [];
+      const assetsChanged = !noteIds && await images.discover(() => closed);
+      if (closed) return changed;
       let candidates: string[] | undefined;
       const all = db.prepare('SELECT id,relative_path FROM notes').all() as { id: string; relative_path: string }[];
       const notes = noteIds ? all.filter(note => noteIds.includes(note.id)) : all;
@@ -129,7 +139,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
           const draft = { id: '', targetNoteId: note.id } as DraftSnapshot;
           let state = await inspect(draft, requireIndexed);
           if (state.kind === 'missing') {
-            candidates ??= await findPaths();
+            candidates ??= await discoverPaths();
             const matches = candidates.filter(ref => basename(ref).toLowerCase().endsWith(`--${note.id.toLowerCase()}.md`));
             if (matches.length === 1 && !isChanging(note.id) && !db.prepare('SELECT 1 FROM notes WHERE relative_path=? AND id<>?').get(matches[0], note.id)) {
               db.prepare('UPDATE notes SET relative_path=? WHERE id=? AND relative_path=?').run(matches[0], note.id, note.relative_path); renamed = true;
@@ -137,10 +147,35 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
             }
           }
           if (requireIndexed && state.kind === 'unreadable') throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE');
+          if (assetsChanged && state.diskBody !== null && !isChanging(note.id)) {
+            const { relative_path: ref } = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(note.id) as { relative_path: string };
+            db.transaction(() => projectNoteImages(db, { id: note.id, body: state.diskBody! }, url => images.resolveLink(ref, url)))();
+          }
         } catch { if (requireIndexed) throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE'); continue; }
         if (!closed && (renamed || JSON.stringify(before) !== JSON.stringify(db.prepare('SELECT * FROM note_files WHERE note_id=?').get(note.id)))) changed.push(note.id);
       }
-      if (!closed && changed.length) for (const listener of listeners) listener(changed);
+      if (!noteIds && !closed) {
+        candidates ??= await discoverPaths();
+        const known = db.prepare('SELECT 1 FROM notes WHERE relative_path=? COLLATE NOCASE');
+        const pending = db.prepare("SELECT 1 FROM save_operations WHERE target_ref=? COLLATE NOCASE AND phase IN ('preparing','prepared')");
+        for (const ref of candidates) {
+          if (closed) break;
+          if (!isWorkspaceNoteRef(ref) || known.get(ref) || pending.get(ref)) continue;
+          try {
+            const mtime = (await stat(await files.path(ref, 'notes'))).mtimeMs;
+            const bytes = await files.read(ref, 'notes');
+            if (!bytes || closed || known.get(ref) || pending.get(ref)) continue;
+            const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            const id = randomUUID();
+            db.transaction(() => {
+              projectNote(db, { id, ref, body, updatedAt: Math.trunc(mtime) }, url => images.resolveLink(ref, url));
+              record(id, hash(bytes), mtime);
+            })();
+            changed.push(id);
+          } catch { /* A removed, inaccessible, or non-UTF-8 file can be retried on a later scan. */ }
+        }
+      }
+      if (!closed && (changed.length || assetsChanged)) for (const listener of listeners) listener(changed);
       return changed;
     })().finally(() => { scanning = undefined; });
     return scanning;
@@ -170,8 +205,12 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     startWatching(check: (noteIds?: string[]) => Promise<unknown> = reconcile) {
       if (starting) return starting;
       starting = (async () => {
-        const path = await files.path('notes'); if (closed) return;
-        watcher = watch(path, { ignoreInitial: true, followSymlinks: false, atomic: 1000,
+        if (closed) return;
+        watcher = watch(files.root, { ignoreInitial: true, followSymlinks: false, atomic: 1000,
+          ignored: path => {
+            const ref = relative(files.root, path).split(sep).join('/').toLowerCase();
+            return Boolean(ref && ref !== 'notes' && !ref.startsWith('notes/') && ref !== 'assets' && !ref.startsWith('assets/') && !isWorkspaceNoteRef(ref));
+          },
           awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 } });
         const pendingIds = new Set<string>(); let full = false;
         const schedule = () => { clearTimeout(debounce); debounce = setTimeout(() => {
@@ -180,12 +219,14 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
         }, 300); };
         watcher.on('all', (event, path) => {
           if (closed) return;
-          if (event.endsWith('Dir')) full = true;
+          const ref = relative(files.root, path).split(sep).join('/');
+          if (event.endsWith('Dir') || /^assets\//i.test(ref)) full = true;
           else {
-            const ref = relative(files.root, path).split(sep).join('/');
-            const known = db.prepare('SELECT id FROM notes WHERE relative_path=?').get(ref) as { id: string } | undefined;
+            const known = db.prepare('SELECT id FROM notes WHERE relative_path=? COLLATE NOCASE').get(ref) as { id: string } | undefined;
             const identity = basename(ref).match(/--([a-f0-9-]{36})\.md$/i)?.[1].toLowerCase();
-            if (known) pendingIds.add(known.id); else if (identity) pendingIds.add(identity);
+            if (known) pendingIds.add(known.id);
+            else if (event === 'add' && isWorkspaceNoteRef(ref)) full = true;
+            else if (identity) pendingIds.add(identity);
           }
           schedule();
         });
@@ -199,11 +240,13 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles) {
     close() { closed = true; listeners.clear(); clearTimeout(debounce); clearInterval(fallback); void watcher?.close(); },
     retainedAssetIds() {
       const ids = new Set<string>();
-      for (const row of db.prepare('SELECT e.draft_id,e.base_body,e.resolution_json,d.lifecycle FROM external_edits e JOIN drafts d ON d.id=e.draft_id').all() as { draft_id: string; base_body: string | null; resolution_json: string | null; lifecycle: string }[]) {
+      for (const row of db.prepare(`SELECT e.draft_id,e.base_body,e.resolution_json,d.lifecycle,n.relative_path FROM external_edits e
+        JOIN drafts d ON d.id=e.draft_id LEFT JOIN notes n ON n.id=d.target_note_id`).all() as { draft_id: string; base_body: string | null; resolution_json: string | null; lifecycle: string; relative_path: string | null }[]) {
         let journal = row.resolution_json ? JSON.parse(row.resolution_json) : null;
         if ((journal?.result || journal?.resolved) && !journal.pending && journal.createdAt < Date.now() - 7 * 86_400_000) { db.prepare('UPDATE external_edits SET resolution_json=NULL WHERE draft_id=?').run(row.draft_id); journal = null; }
         for (const id of journal?.before?.attachmentAssetIds ?? []) ids.add(id);
-        for (const body of [['active','retained'].includes(row.lifecycle) ? row.base_body : null, journal?.before?.bodyMarkdown, journal?.disk, journal?.mergeBody]) if (typeof body === 'string') for (const image of markdownImages(body)) ids.add(image.assetId);
+        const resolve = (url: string) => images.resolveLink(row.relative_path ?? 'notes/new.md', url);
+        for (const body of [['active','retained'].includes(row.lifecycle) ? row.base_body : null, journal?.before?.bodyMarkdown, journal?.disk, journal?.mergeBody]) if (typeof body === 'string') for (const image of markdownImages(body, resolve)) ids.add(image.assetId);
       }
       return [...ids];
     },

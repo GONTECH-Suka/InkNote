@@ -15,6 +15,8 @@ export const disk: FileSystem = {
   remove: unlink,
 };
 export const hash = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+export const isWorkspaceNoteRef = (ref: string): boolean => /^(?:notes\/)?[^\\:\0]+\.md$/i.test(ref) &&
+  (/^notes\//i.test(ref) || !ref.includes('/')) && ref.split('/').every(part => part && part !== '.' && part !== '..');
 
 export class LibraryFiles {
   constructor(readonly root: string, private readonly fs: FileSystem = disk, private readonly runtimeRoot = root) {}
@@ -26,7 +28,8 @@ export class LibraryFiles {
       const rel = relative(base, path);
       return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     };
-    const permitted = scope ? resolve(baseRoot, scope) : baseRoot;
+    const rootNote = scope === 'notes' && isWorkspaceNoteRef(ref) && !ref.includes('/');
+    const permitted = scope && !rootNote ? resolve(baseRoot, scope) : baseRoot;
     if (!inside(target) || !inside(target, permitted)) throw new Error('PATH_NOT_ALLOWED');
     let real: string;
     try { real = await realpath(target); }
@@ -34,7 +37,7 @@ export class LibraryFiles {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       real = await realpath(dirname(target));
     }
-    if (!inside(real) || !inside(real, permitted)) throw new Error('PATH_NOT_ALLOWED');
+    if (!inside(real) || !inside(real, permitted) || rootNote && real !== target && real !== baseRoot) throw new Error('PATH_NOT_ALLOWED');
     return target;
   }
 

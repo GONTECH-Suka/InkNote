@@ -3,7 +3,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Root, RootContent, Definition } from 'mdast';
-import { localAssetPath } from './markdown';
+import { localAssetPath, type AssetLinkResolver } from './markdown';
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 export interface ContentBlock { id: string; kind: string; label: string; from: number; to: number; children: ContentBlock[] }
@@ -31,9 +31,9 @@ function blocksIn(nodes: RootContent[], source = false): ContentBlock[] {
 }
 export function candidateBlocks(markdown: string): ContentBlock[] { return blocksIn((parser.parse(markdown) as Root).children); }
 /** Source selection keeps literal slices: no added headings, reference definitions or rewritten links. */
-export function sourceDocument(markdown: string) {
+export function sourceDocument(markdown: string, resolve?: AssetLinkResolver) {
   const blocks = blocksIn((parser.parse(markdown) as Root).children, true), all = flattenBlocks(blocks);
-  const images = imageOccurrences(markdown);
+  const images = imageOccurrences(markdown, resolve);
   function selection(ids: string[]) {
     const selected = new Set(ids), roots: ContentBlock[] = [];
     // AST preorder visits parents before children and keeps disjoint ranges in source order.
@@ -46,8 +46,8 @@ export function sourceDocument(markdown: string) {
     const complete = blocks.every(block => covered(block.from, block.to));
     function requestSlice(from: number, to: number) {
       let text = markdown.slice(from, to);
-      for (const image of images.filter(image => image.reference && image.from >= from && image.to <= to).reverse()) {
-        text = text.slice(0, image.from - from) + image.markdown + text.slice(image.to - from);
+      for (const image of images.filter(image => (image.reference || !localAssetPath(image.url)) && image.from >= from && image.to <= to).reverse()) {
+        text = text.slice(0, image.from - from) + image.markdown.replace(`](${image.url})`, `](../assets/${image.assetId}.${image.extension})`) + text.slice(image.to - from);
       }
       return text;
     }
@@ -109,14 +109,18 @@ export function nestMarkdownHeadings(markdown: string, minDepth: 3 | 4): string 
   }
   return markdown;
 }
-export function imageOccurrences(markdown: string) {
+export function imageOccurrences(markdown: string, resolve: AssetLinkResolver = localAssetPath) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, string>();
-  visit(tree, 'definition', (node: Definition) => { definitions.set(node.identifier.toLowerCase(), node.url); });
-  const images: { from: number; to: number; markdown: string; assetId: string; reference: boolean }[] = [];
+  visit(tree, 'definition', (node: Definition) => { if (!definitions.has(node.identifier.toLowerCase())) definitions.set(node.identifier.toLowerCase(), node.url); });
+  const images: { from: number; to: number; markdown: string; url: string; assetId: string; extension: 'png' | 'jpg'; reference: boolean }[] = [];
   visit(tree, node => {
     if (node.type !== 'image' && node.type !== 'imageReference') return;
-    const url = node.type === 'image' ? node.url : definitions.get(node.identifier.toLowerCase()); const asset = url && localAssetPath(url);
-    if (asset) images.push({ from: start(node), to: end(node), markdown: `![${(node.alt || '图片').replace(/[[\]\\]/g, '')}](${url})`, assetId: asset.assetId, reference: node.type === 'imageReference' });
+    const url = node.type === 'image' ? node.url : definitions.get(node.identifier.toLowerCase()); const asset = url ? resolve(url) : null;
+    if (asset && url) {
+      const protectedUrl = /[\s()<>]/.test(url) ? `<${url.replace(/>/g, '%3E')}>` : url;
+      images.push({ from: start(node), to: end(node), markdown: `![${(node.alt || '图片').replace(/[[\]\\]/g, '')}](${protectedUrl})`, url: protectedUrl,
+        assetId: asset.assetId, extension: asset.extension, reference: node.type === 'imageReference' });
+    }
   });
   return images;
 }

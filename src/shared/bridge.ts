@@ -25,6 +25,7 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; terminal
 }; runtime: {
   getState(): Promise<RuntimeState>;
   chooseNoteFile?(): Promise<Result<{ relativePath: string }>>;
+  chooseWorkspaceImage?(): Promise<Result<{ relativePath: string }>>;
   showNoteMenu?(input: { noteId: string }): Promise<Result<NoteMenuAction>>;
   chooseLibrary(): Promise<Result<RuntimeState>>;
   backupLibrary?(): Promise<Result<{ destination: string }>>;

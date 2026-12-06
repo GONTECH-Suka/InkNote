@@ -13,7 +13,8 @@ export interface FileBuffer {
   externalRecovery?: boolean;
 }
 export const changed = (file: FileBuffer) => file.record.targetNoteId ? file.revision !== file.savedRevision : Boolean(file.text.trim() || file.record.attachmentAssetIds.length);
-export const nameOf = (file: FileBuffer) => file.metadata.title || t('未命名笔记');
+export const nameOf = (file: FileBuffer) => file.metadata.title ||
+  (file.record.noteRef && !/--[a-f0-9-]{36}\.md$/i.test(file.record.noteRef) ? file.record.noteRef.split('/').at(-1)!.replace(/\.md$/i, '') : t('未命名笔记'));
 // Server metadata belongs to the submitted snapshot; later local edits retain
 // their attachment and decision state along with the current editor document.
 export function mergeDraftResponse(current: FileBuffer, response: DraftSnapshot, submittedRevision: number): DraftSnapshot {

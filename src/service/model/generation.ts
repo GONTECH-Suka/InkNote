@@ -214,7 +214,7 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         if (pending.size) throw new ModelError('RESULT_PERSISTENCE_PENDING');
         const config = await runtime.getConfiguration(); if (config.revision !== input.configRevision) throw new ModelError('MODEL_CONFIG_CHANGED'); if (!config.tokenConfigured) throw new ModelError('MODEL_NOT_CONFIGURED');
         const ids = input.assetIds ?? []; if (ids.length > 10 || new Set(ids).size !== ids.length || ids.some(id => !draft.selectedAssetIds.includes(id))) throw new ModelError('INVALID_IMAGE_SELECTION');
-        const document = sourceDocument(draft.bodyMarkdown), blockIds = input.selectedBlockIds ?? [], validIds = new Set(document.all.map(block => block.id));
+        const document = sourceDocument(draft.bodyMarkdown, url => images.resolveLink(draft.noteRef ?? 'notes/new.md', url)), blockIds = input.selectedBlockIds ?? [], validIds = new Set(document.all.map(block => block.id));
         if (blockIds.length > 200000 || blockIds.some(id => !validIds.has(id))) throw new ModelError('INVALID_SELECTION');
         const selection = document.selection(blockIds), markdown = selection.markdown;
         if (markdown.length > 200000 || input.taskText.length > 10000) throw new ModelError('REQUEST_TOO_LARGE');

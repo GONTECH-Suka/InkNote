@@ -9,16 +9,18 @@ const { join, resolve, extname } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
+const sharp = require('sharp');
 
 (async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workspace-browser-'));
   const root = join(folder, 'original'), restored = join(folder, 'restored'), dataRoot = join(folder, 'data'), backup = join(folder, 'backup.inknote');
+  const externalChanges = process.env.INKNOTE_EXTERNAL_CHANGES === '1';
   await mkdir(root); await mkdir(restored); await mkdir('.cache', { recursive: true });
   const children = new Set(); let current, browser, server;
   const unwrap = result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; };
   async function launch(selectedRoot, importSource) {
     const epoch = randomUUID(), pending = new Map();
-    const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve('out/main/service.js'), selectedRoot, epoch, '0', dataRoot, ...(importSource ? [importSource] : [])], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve('out/main/service.js'), selectedRoot, epoch, '0', dataRoot, ...(importSource ? [importSource] : [])], { windowsHide: true, serialization: 'advanced', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     children.add(child);
     await new Promise((ready, reject) => {
       const timeout = setTimeout(() => reject(Error('workspace startup timeout')), 10000);
@@ -34,6 +36,13 @@ const assert = require('node:assert/strict');
     } };
   }
   try {
+    const copiedNote = '# 从文件复制的笔记\n\n![原始图片](<assets/原图 示例.png>)';
+    if (!externalChanges) {
+      await mkdir(join(root, 'assets'));
+      await writeFile(join(root, 'Copied.md'), copiedNote);
+      const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#225577' } }).png().toBuffer();
+      await writeFile(join(root, 'assets', '原图 示例.png'), bytes);
+    }
     current = await launch(root);
     const draft = unwrap(await current.call('drafts.open', { intent: 'create' })), lease = unwrap(await current.call('drafts.acquireEditor', { draftId: draft.id }));
     unwrap(await current.call('drafts.save', { draftId: draft.id, leaseId: lease.leaseId, editSeq: 1, content: { bodyMarkdown: '# 工作区备份验收', attachmentAssetIds: [] } }));
@@ -52,20 +61,30 @@ const assert = require('node:assert/strict');
       if (name === 'state') return current.state;
       if (name === 'backup') return current.call('backupWorkspace', { destination: backup });
       if (name === 'import') { current = await launch(restored, backup); return { ok: true, value: { ...current.state, workspaceChanged: true } }; }
+      if (name === 'assetUrl') {
+        const response = await current.call('readAsset', { assetId: payload });
+        if (!response.ok) return response;
+        const { mime, bytes } = response.value;
+        return { ok: true, value: { url: `data:${mime};base64,${Buffer.from(bytes).toString('base64')}` } };
+      }
       return current.call(name, payload);
     });
     await page.addInitScript(() => {
       const call = (name, payload) => window.workspaceRPC(name, payload), noop = () => () => {};
       window.inknote = { preferences: { get: async () => ({ ok: true, value: { saveMode: 'manual' } }), getLanguage: async () => ({ ok: true, value: 'zh-CN' }) }, runtime: {
         getState: () => call('state'), backupLibrary: () => call('backup'), importLibrary: () => call('import'), onStateChanged: noop, onCloseRequested: noop,
+        getAssetUrl: id => call('assetUrl', id),
       } };
-      for (const [module, methods] of Object.entries({ collections: ['list'], notes: ['search', 'read', 'save', 'getExternalState', 'resolveExternalChange', 'rememberExternalMerge', 'getExternalRecovery'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {
+      for (const [module, methods] of Object.entries({ collections: ['list'], images: ['resolveLinks'], notes: ['search', 'read', 'save', 'getExternalState', 'resolveExternalChange', 'rememberExternalMerge', 'getExternalRecovery'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {
         window.inknote[module] = Object.fromEntries(methods.map(method => [method, input => call(`${module}.${method}`, input)]));
       }
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.locator('.list-item').first().click();
-    if (process.env.INKNOTE_EXTERNAL_CHANGES === '1') {
+    const savedNote = page.locator('.list-item').filter({ hasText: '工作区备份验收' });
+    const importedNote = page.locator('.list-item').filter({ hasText: '从文件复制的笔记' });
+    if (!externalChanges) await importedNote.waitFor();
+    await savedNote.click();
+    if (externalChanges) {
       const path = join(root, 'notes', (await readdir(join(root, 'notes')))[0]);
       const editor = page.locator('.pane .cm-content').first();
       const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -144,10 +163,16 @@ const assert = require('node:assert/strict');
     assert.ok(unwrap(await current.call('notes.read', { noteId: note.noteId })).bodyMarkdown.includes('备份前手动编辑的内容'));
     await page.getByRole('button', { name: '导入工作区', exact: true }).click();
     await page.getByRole('dialog', { name: '设置', exact: true }).waitFor({ state: 'hidden' });
-    await page.locator('.list-item').first().click();
+    await savedNote.click();
     await page.getByText('备份前手动编辑的内容', { exact: true }).first().waitFor();
+    await importedNote.click();
+    await page.waitForFunction(() => {
+      const image = document.querySelector('img[alt="原始图片"]');
+      return image?.complete && image.naturalWidth === 3;
+    });
+    assert.equal(await readFile(join(restored, 'Copied.md'), 'utf8'), copiedNote);
     assert.deepEqual(errors, []);
-    console.log('WORKSPACE_BACKUP_PASS: central worker, manual save before backup, independent import, narrow/wide settings and reduced motion');
+    console.log('WORKSPACE_BACKUP_PASS: central worker, first-open discovery, manual save before backup, external note and image restoration, narrow/wide settings and reduced motion');
   } finally {
     await browser?.close(); if (server) await new Promise(resolveClose => server.close(resolveClose));
     await Promise.all([...children].map(async child => { if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited; } }));
