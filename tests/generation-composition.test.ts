@@ -8,9 +8,9 @@ test('generated notes put the supplied pictures after the title and before annot
     const preview = value(await f.prepare()), job = value(await f.api.generation.start({ previewId: preview.previewId })); await f.wait(job.jobId);
     const candidate = value(await f.api.generation.getCandidate({ jobId: job.jobId }));
     expect(candidate.bodyMarkdown).toBe(`# 标注解读\n\n## 相关图片\n\n![image_1](../assets/${f.image.asset.assetId}.png)\n\n## 标注重点\n\nimage_1 的箭头连接输入与输出。\n\n## 来源摘要\n\n处理流程。`);
-    expect(preview.rules).toContain('图片先于标注解读');
-    expect(preview.template).toContain('由应用在标题后插入本次图片');
-    expect(f.requests[0]).toContain('图片先于标注解读');
+    expect(preview.rules).toContain('Place images before annotation interpretation');
+    expect(preview.template).toContain('The app inserts the images after the title');
+    expect(f.requests[0]).toContain('Place images before annotation interpretation');
     expect(value(await f.api.drafts.get({ draftId: f.file.id })).bodyMarkdown).toBe('# 原始记录\n\n我的问题');
   } finally { await f.close(); }
 });

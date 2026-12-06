@@ -6,11 +6,11 @@ import { ModelError, type RequestModelConfiguration } from '../../shared/model';
 export interface ApprovedModelRequest { markdown: string; template: string; rules: string; taskText: string; images: { imageId: string; dataURL: string; width: number; height: number }[] }
 export function modelPayload(model: string, request: ApprovedModelRequest): ChatCompletionCreateParamsNonStreaming {
   const content: ChatCompletionContentPart[] = [
-    { type: 'text', text: `任务要求：${request.taskText || '按模板整理'}` },
-    { type: 'text', text: `输出 Markdown 模板：\n${request.template}` },
-    { type: 'text', text: `待整理 Markdown：\n${request.markdown}` },
+    { type: 'text', text: `Task requirements: ${request.taskText || '(none provided)'}` },
+    { type: 'text', text: `Output Markdown template:\n${request.template}` },
+    { type: 'text', text: `Approved Markdown:\n${request.markdown}` },
   ];
-  for (const image of request.images) content.push({ type: 'text', text: `图片 ${image.imageId}，实际尺寸 ${image.width}×${image.height}。` }, { type: 'image_url', image_url: { url: image.dataURL } });
+  for (const image of request.images) content.push({ type: 'text', text: `Image ${image.imageId} (${image.width} × ${image.height} pixels).` }, { type: 'image_url', image_url: { url: image.dataURL } });
   return { model, stream: false, messages: [{ role: 'system', content: request.rules }, { role: 'user', content }] };
 }
 export function createModelTransport(options: { timeoutMs?: number; allowBrowser?: boolean } = {}) {
@@ -43,7 +43,7 @@ export function createModelTransport(options: { timeoutMs?: number; allowBrowser
   return {
     generate: (config: RequestModelConfiguration, request: ApprovedModelRequest, signal: AbortSignal) => execute(config, modelPayload(config.model, request), signal),
     async test(config: RequestModelConfiguration, kind: 'text' | 'vision', signal: AbortSignal) {
-      const content: ChatCompletionContentPart[] = [{ type: 'text', text: kind === 'text' ? 'Reply exactly INKNOTE_OK.' : '请简要描述这张测试图片。' }];
+      const content: ChatCompletionContentPart[] = [{ type: 'text', text: kind === 'text' ? 'Reply exactly INKNOTE_OK.' : 'Briefly describe this test image.' }];
       if (kind === 'vision') { const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: '#ff0000' } }).png().toBuffer(); content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${bytes.toString('base64')}` } }); }
       return execute(config, { model: config.model, stream: false, messages: [{ role: 'system', content: 'Follow the fixed connectivity test instruction. Do not use tools.' }, { role: 'user', content }] }, signal);
     },

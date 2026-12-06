@@ -27,14 +27,14 @@ test('generation freezes the approved Markdown and images, sends only once and p
     const file = value(await api.drafts.open({ intent: 'create' })), editor = value(await api.drafts.acquireEditor({ draftId: file.id }));
     value(await api.drafts.save({ draftId: file.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 只发送这个问题\n\n不要发送的个人内容', attachmentAssetIds: [image.asset.assetId] } }));
     const preview = value(await api.generation.prepare({ draftId: file.id, expectedDraftSeq: 1, configRevision: revision, selectedBlockIds: ['0:9'], assetIds: [image.asset.assetId], taskText: '重点解释图示' }));
-    expect(requests).toHaveLength(0); expect(tokenReads).toBe(0); expect(preview.template).toContain('来源摘要');
+    expect(requests).toHaveLength(0); expect(tokenReads).toBe(0); expect(preview.template).toContain('Source Summary');
     value(await api.materials.updateAnnotations({ materialId: image.materialId, expectedEditSeq: 0, source: {}, annotations: { schemaVersion: 1, items: [{ id: randomUUID(), kind: 'question', text: '新问题不应补发' }], crops: [] } }));
     const [first, repeated] = await Promise.all([api.generation.start({ previewId: preview.previewId }), api.generation.start({ previewId: preview.previewId })]);
     expect(value(first).jobId).toBe(value(repeated).jobId);
     let job = value(await api.generation.get({ jobId: value(first).jobId }));
     for (let i = 0; i < 200 && ['queued', 'running'].includes(job.state); i++) { await delay(5); job = value(await api.generation.get({ jobId: job.jobId })); }
     expect(job.state).toBe('completed'); expect(requests).toHaveLength(1); expect(tokenReads).toBe(1);
-    expect(requests[0]).toContain('只发送这个问题'); expect(requests[0]).toContain('输出 Markdown 模板'); expect(requests[0]).toContain('data:image/png;base64,');
+    expect(requests[0]).toContain('只发送这个问题'); expect(requests[0]).toContain('Output Markdown template'); expect(requests[0]).toContain('data:image/png;base64,');
     expect(requests[0]).not.toContain('不要发送的个人内容'); expect(requests[0]).not.toContain('新问题不应补发');
     expect(value(await api.drafts.get({ draftId: file.id })).bodyMarkdown).toContain('不要发送的个人内容');
     expect(value(await api.notes.search({ query: '' })).items).toEqual([]);

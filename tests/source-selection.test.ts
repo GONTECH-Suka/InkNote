@@ -74,7 +74,7 @@ test('list items, whole tables and code retain original syntax without importing
     expect(preview.markdown).toBe(selected.join('\n\n')); expect(preview.scope).toBe('partial');
     const job = value(await f.api.generation.start({ previewId: preview.previewId })); await f.wait(job.jobId);
     expect(f.requests[0]).not.toContain('private.example'); expect(f.requests[0]).not.toContain('first private');
-    expect(JSON.parse(f.requests[0]).messages[0].content).toContain('不能重写未发送的整篇笔记');
+    expect(JSON.parse(f.requests[0]).messages[0].content).toContain('When polishing, rewrite only the selected content');
   } finally { await f.close(); }
 });
 

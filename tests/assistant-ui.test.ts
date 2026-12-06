@@ -97,7 +97,7 @@ test('source selection defaults empty, locks editing and sends only a reviewed o
     await choose('writing'); expect(p.button('发送并生成')).toBeUndefined();
     expect(p.host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!.value).toBe('解释一下这个概念');
     await p.click('预览发送内容'); await p.click('发送并生成'); await p.wait(() => Boolean(p.host.querySelector('[aria-label="AI 候选完整预览"]')));
-    expect(p.f.requests).toHaveLength(1); expect(p.f.requests[0]).toContain('当前用途：内容写作'); expect(p.f.requests[0]).toContain('我的问题');
+    expect(p.f.requests).toHaveLength(1); expect(p.f.requests[0]).toContain('Purpose: Write content'); expect(p.f.requests[0]).toContain('我的问题');
     expect(p.f.requests[0]).not.toContain('image_url'); expect(p.f.requests[0]).not.toContain('原始记录');
     expect(p.editor().state.readOnly).toBe(false); expect(p.button('替换整篇笔记')).toBeUndefined(); expect(p.host.querySelector('[aria-label="建议标题"]')).toBeNull();
     await p.click('插入全部'); await p.click('插入位置 2'); await p.click('确认插入'); await p.wait(() => p.editor().state.doc.toString().includes('可以采用的文字'));
@@ -117,7 +117,7 @@ test('polish accepts an existing text note without a task and cannot generate fo
     await p.click('AI 助手'); await p.wait(() => !p.host.querySelector<HTMLInputElement>('[aria-label="你想让 AI 做什么"]')!.disabled);
     await act(async () => p.host.querySelector<HTMLInputElement>('input[value="polish"]')!.click());
     await p.click('全选'); await p.click('预览发送内容'); await p.click('发送并生成'); await p.wait(() => Boolean(p.host.querySelector('[aria-label="AI 候选完整预览"]')));
-    expect(p.f.requests).toHaveLength(1); expect(p.f.requests[0]).toContain('当前用途：整理润色'); expect(p.f.requests[0]).toContain('需要保留的事实');
+    expect(p.f.requests).toHaveLength(1); expect(p.f.requests[0]).toContain('Purpose: Polish notes'); expect(p.f.requests[0]).toContain('需要保留的事实');
     expect(p.editor().state.doc.toString()).toBe('# 原意\n\n需要保留的事实。');
   } finally { await p.close(); }
 });

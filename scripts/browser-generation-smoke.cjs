@@ -51,10 +51,10 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
         }
         if (req.url === '/provider/v1/chat/completions') {
           let raw = ''; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw); requests.push(body); assert.equal(req.headers.authorization, `Bearer ${token}`);
-          const generation = JSON.stringify(body.messages).includes('待整理 Markdown');
+          const generation = body.messages[1].content.some(part => part.type === 'text' && part.text.startsWith('Approved Markdown:'));
           const textOnly=process.env.INKNOTE_TEXT_ASSISTANT==='1';
           const reports=generation?body.messages[1].content.flatMap(part=>{
-            const id = part.type==='text' && /^图片 (image_\d+)\b/.exec(part.text)?.[1];
+            const id = part.type==='text' && /^Image (image_\d+)\b/.exec(part.text)?.[1];
             return id ? [{imageId:id,state:'readable',warning:''}] : [];
           }):[];
           const materialOrganization = generation && process.env.INKNOTE_MATERIAL_ORGANIZATION === '1';
@@ -285,7 +285,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
         const reply=releaseGeneration;releaseGeneration=undefined;reply();await page.getByLabel('候选内容大纲',{exact:true}).waitFor();
       };
       await requirements.fill('写一段项目介绍');await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await generate();
-      assert.equal(requests.length,3);assert.match(requests[2].messages[0].content,/当前用途：内容写作/);assert.ok(requests[2].messages[1].content.every(part=>part.type==='text'));
+      assert.equal(requests.length,3);assert.match(requests[2].messages[0].content,/Purpose: Write content/);assert.ok(requests[2].messages[1].content.every(part=>part.type==='text'));
       await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();assert.doesNotMatch(await page.getByLabel('AI 候选完整预览',{exact:true}).innerText(),/相关图片/);
       await candidateAction('替换整篇笔记');await page.getByRole('button',{name:'确认替换',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.cm-content').textContent.includes('根据批准的笔记'));
       await page.getByRole('button',{name:'撤销编排',exact:true}).click();await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();
@@ -299,12 +299,12 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       assert.equal(await page.getByRole('textbox',{name:'待发送 Markdown',exact:true}).getAttribute('readonly'),'');assert.equal(await page.locator('.cm-content').getAttribute('contenteditable'),'false');
       await page.getByRole('radio',{name:'整理润色',exact:true}).check();assert.equal(await page.getByRole('button',{name:'发送并生成',exact:true}).count(),0);
       await page.getByRole('radio',{name:'问题解答',exact:true}).check();assert.equal(await requirements.inputValue(),'解释一下笔记里的概念');
-      await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await generate();assert.match(requests[3].messages[0].content,/当前用途：问题解答/);assert.equal(await page.locator('.cm-content').innerText(),before);
+      await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await generate();assert.match(requests[3].messages[0].content,/Purpose: Answer questions/);assert.equal(await page.locator('.cm-content').innerText(),before);
       await page.getByRole('button',{name:'再次生成',exact:true}).click();await page.getByRole('radio',{name:'整理润色',exact:true}).check();await requirements.fill('');
       assert.equal(await page.getByRole('button',{name:'预览发送内容',exact:true}).isDisabled(),true);
       await page.getByRole('checkbox',{name:'选择发送内容：根据批准的笔记和本次要求生成的文字。',exact:true}).check();
       await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await generate();
-      assert.equal(requests.length,5);assert.match(requests[4].messages[0].content,/当前用途：整理润色/);assert.match(JSON.stringify(requests[4]),/根据批准的笔记和本次要求生成的文字/);assert.equal(await page.locator('.cm-content').innerText(),before);
+      assert.equal(requests.length,5);assert.match(requests[4].messages[0].content,/Purpose: Polish notes/);assert.match(JSON.stringify(requests[4]),/根据批准的笔记和本次要求生成的文字/);assert.equal(await page.locator('.cm-content').innerText(),before);
       assert.equal(await page.getByRole('button',{name:'替换整篇笔记',exact:true}).count(),0);assert.equal(await page.getByLabel('建议标题',{exact:true}).count(),0);
       await page.screenshot({path:'.cache/assistant-text-candidate.png'});assert.deepEqual(errors,[]);
       console.log('TEXT_ASSISTANT_PASS: empty-note writing, four purposes, hidden prompts, text-only requests, approval changes, replacement/undo/save and candidate restore');return;
@@ -477,7 +477,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       return;
     }
     await page.setViewportSize({width:1280,height:860});
-    assert.equal(requests.length,3);assert.match(JSON.stringify(requests[2]),/截图记录/);assert.match(JSON.stringify(requests[2]),/输出 Markdown 模板/);assert.match(JSON.stringify(requests[2]),/保留我的原始问题/);
+    assert.equal(requests.length,3);assert.match(JSON.stringify(requests[2]),/截图记录/);assert.match(JSON.stringify(requests[2]),/Output Markdown template/);assert.match(JSON.stringify(requests[2]),/保留我的原始问题/);
     assert.match(JSON.stringify(requests[2]),/重点解释圈画和箭头的关系/);
     await page.screenshot({path:'.cache/generation-candidate.png'});
     const candidateTarget=await page.locator('.candidate-document input[type=checkbox]').first().evaluate(node=>(node.closest('label')||node).getBoundingClientRect().toJSON());

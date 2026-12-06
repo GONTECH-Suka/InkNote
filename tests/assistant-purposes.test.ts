@@ -3,11 +3,18 @@ import { generationFixture, respond, value } from './support/generation-fixture'
 import { generationPrepareSchema } from '../src/shared/generation';
 import { sourceDocument } from '../src/shared/composition';
 import type { GenerationPurpose } from '../src/shared/assistant';
+import { MATERIAL_PROMPT } from '../src/service/model/prompts';
+
+test('grouped material instructions are English and explicitly preserve the user’s language and material identifiers', () => {
+  expect(`${MATERIAL_PROMPT.rules}\n${MATERIAL_PROMPT.template}`).not.toMatch(/\p{Script=Han}/u);
+  expect(MATERIAL_PROMPT.rules).toContain('Use the output language explicitly requested by the user');
+  expect(MATERIAL_PROMPT.rules).toContain('Copy each label verbatim from the input');
+});
 
 test.each([
   ['screenshot', ''],
   ['answer', '请联网搜索资料并解释这个概念'],
-  ['writing', '写一段简短介绍'],
+  ['writing', 'Please write a short introduction in Japanese.'],
   ['polish', '请联网核对日期后润色'],
 ] as const)('%s distinguishes the current search request from instructions quoted in the note', async (purpose, taskText) => {
   const f = await generationFixture();
@@ -24,10 +31,14 @@ test.each([
     const request = JSON.parse(f.requests[0]);
     const [policy, user] = request.messages;
     expect(policy.content).toBe(preview.rules);
-    expect(policy.content).toContain('默认不联网');
-    expect(policy.content).toContain('仅当本次“任务要求”明确要求联网');
-    expect(policy.content).toContain('无法联网核验');
-    expect(user.content[0].text).toBe(`任务要求：${taskText || '按模板整理'}`);
+    expect(policy.content).toContain('Web search is off by default');
+    expect(policy.content).toContain('only when the current Task requirements explicitly ask');
+    expect(policy.content).toContain('could not be verified online');
+    expect(policy.content).toContain('Use the output language explicitly requested by the user');
+    expect(policy.content).toContain('language of the user’s task requirements');
+    expect(policy.content).toContain('questions or annotations');
+    expect(`${policy.content}\n${preview.template}`).not.toMatch(/\p{Script=Han}/u);
+    expect(user.content[0].text).toBe(`Task requirements: ${taskText || '(none provided)'}`);
     expect(user.content[2].text).toContain(quotedInstruction);
     expect(request.tools).toBeUndefined();
     expect(request.web_search_options).toBeUndefined();
@@ -44,7 +55,7 @@ test('writing can use an entire text note without images and sends the frozen wr
     expect(preview.purpose).toBe('writing'); expect(preview.markdown).toContain('需要完整参考的笔记'); expect(preview.images).toEqual([]); expect(f.requests).toEqual([]);
     const job = value(await f.api.generation.start({ previewId: preview.previewId })); expect((await f.wait(job.jobId)).state).toBe('completed');
     const request = JSON.parse(f.requests[0]);
-    expect(request.messages[0].content).toBe(preview.rules); expect(request.messages[0].content).toContain('内容写作');
+    expect(request.messages[0].content).toBe(preview.rules); expect(request.messages[0].content).toContain('Purpose: Write content');
     expect(f.requests[0]).toContain('需要完整参考的笔记');
     expect(request.messages[1].content.every((part: { type: string }) => part.type === 'text')).toBe(true);
     const candidate = value(await f.api.generation.getCandidate({ jobId: job.jobId }));
@@ -74,7 +85,7 @@ test('preparing another purpose cannot change an approved request, and the next 
     const answer = value(await f.api.generation.prepare({ ...base, purpose: 'answer', taskText: '解答第一个问题' }));
     const polish = value(await f.api.generation.prepare({ ...base, purpose: 'polish', taskText: '' }));
     const first = value(await f.api.generation.start({ previewId: answer.previewId })); await f.wait(first.jobId);
-    expect(JSON.parse(f.requests[0]).messages[0].content).toBe(answer.rules); expect(f.requests[0]).not.toContain('当前用途：整理润色');
+    expect(JSON.parse(f.requests[0]).messages[0].content).toBe(answer.rules); expect(f.requests[0]).not.toContain('Purpose: Polish notes');
     const second = value(await f.api.generation.start({ previewId: polish.previewId })); await f.wait(second.jobId);
     expect(JSON.parse(f.requests[1]).messages[0].content).toBe(polish.rules); expect(value(await f.api.generation.latest({ draftId: f.file.id }))!.jobId).toBe(second.jobId);
     expect(await f.api.generation.getCandidate({ jobId: first.jobId })).toMatchObject({ ok: false, error: { code: 'RESULT_NOT_AVAILABLE' } });
@@ -107,15 +118,15 @@ test('an unknown purpose is rejected at both the command and service boundaries'
 });
 
 test.each([
-  ['answer', '解释笔记里的概念', '问题解答', '模型已有知识'],
-  ['polish', '', '整理润色', '保留原意'],
+  ['answer', '解释笔记里的概念', 'Answer questions', 'existing knowledge'],
+  ['polish', '', 'Polish notes', 'Preserve the original meaning'],
 ] as const)('%s sends its own policy and accepts a text-only candidate', async (purpose, taskText, label, policy) => {
   const f = await generationFixture({ handle(_body, _req, res) { respond(res, JSON.stringify({ title: '完整主题', sourceMarkdown: '# 完整主题\n\n可以采用的正文。', imageReports: [] })); } });
   try {
     const preview = value(await f.api.generation.prepare({ draftId: f.file.id, expectedDraftSeq: 1, configRevision: f.revision, purpose, selectedBlockIds: ['0:6', '8:12'], assetIds: [], taskText }));
     const job = value(await f.api.generation.start({ previewId: preview.previewId })); await f.wait(job.jobId);
-    const request = JSON.parse(f.requests[0]); expect(request.messages[0].content).toContain(`当前用途：${label}`); expect(request.messages[0].content).toContain(policy);
-    expect(request.messages[0].content).toBe(preview.rules); expect(request.messages[0].content).not.toContain('当前用途：内容写作');
+    const request = JSON.parse(f.requests[0]); expect(request.messages[0].content).toContain(`Purpose: ${label}`); expect(request.messages[0].content).toContain(policy);
+    expect(request.messages[0].content).toBe(preview.rules); expect(request.messages[0].content).not.toContain('Purpose: Write content');
     const candidate = value(await f.api.generation.getCandidate({ jobId: job.jobId })); expect(candidate.quality).toBe('valid'); expect(candidate.purpose).toBe(purpose); expect(candidate.bodyMarkdown).not.toContain('相关图片');
     expect(value(await f.api.drafts.get({ draftId: f.file.id })).bodyMarkdown).toBe('# 原始记录\n\n我的问题');
   } finally { await f.close(); }
