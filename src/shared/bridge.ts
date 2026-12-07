@@ -6,6 +6,7 @@ import type { ListedModel, ModelConfigurationInput, ModelListInput, PublicModelC
 import type { GenerationJob } from './generation';
 import type { DesktopBridge } from './desktop';
 import type { TerminalBridge } from './terminal';
+import type { FolderImportConfirm, FolderImportOutcome, FolderImportPreview, FolderImportProgress } from './folder-import';
 
 export interface RuntimeState { state: 'ready' | 'noLibrary' | 'unavailable'; libraryEpoch: string | null; libraryPath?: string; workspaceChanged?: boolean; errorCode?: string }
 export type NoteMenuAction = 'collections' | 'dismissed';
@@ -30,6 +31,10 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; terminal
   chooseLibrary(): Promise<Result<RuntimeState>>;
   backupLibrary?(): Promise<Result<{ destination: string }>>;
   importLibrary?(): Promise<Result<RuntimeState>>;
+  chooseImportFolder?(): Promise<Result<FolderImportPreview>>;
+  confirmFolderImport?(input: FolderImportConfirm): Promise<Result<FolderImportOutcome>>;
+  cancelFolderImport?(id?: string, wait?: boolean): Promise<Result<void>>;
+  onFolderImportProgress?(callback: (progress: FolderImportProgress) => void): () => void;
   copyText(text: string): Promise<void>;
   confirmClose(): Promise<boolean | void>;
   importClipboard(input?: { materialCollectionId?: string }): Promise<Result<{ materialId: string; asset: AssetView }>>;

@@ -10,7 +10,7 @@ import './note-catalog.css';
 import type { NoteCollection } from '../../shared/note-catalog';
 import { CollectionManager } from './CollectionManager';
 
-export function NoteCollectionControls({catalog,busy,onOrganize}:{catalog:NoteCatalogController;busy:boolean;onOrganize():void}){
+export function NoteCollectionControls({catalog,busy}:{catalog:NoteCatalogController;busy:boolean}){
   const [creating,setCreating]=useState(false),[name,setName]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState('');
   const [managing,setManaging]=useState(false),[renaming,setRenaming]=useState<NoteCollection|null>(null),[removing,setRemoving]=useState<NoteCollection|null>(null);
   function create(){setRenaming(null);setName('');setError('');setCreating(true);}
@@ -18,7 +18,7 @@ export function NoteCollectionControls({catalog,busy,onOrganize}:{catalog:NoteCa
     <div className="collection-scope-row"><select aria-label={t('笔记查看范围')} value={catalog.scope} disabled={busy} onChange={event=>catalog.setScope(event.target.value)}>
       <SelectValue/><option value="all">{t('全部笔记')}</option><option value="uncollected">{t('未加入笔记集')}</option>{catalog.collections.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}
     </select><span className="sidebar-note-count">{catalog.notes.length}{catalog.cursor?'+':''}</span>
-      <ActionMenu label={t('笔记集操作')} disabled={busy} items={[{label:t('新建笔记集'),onClick:create},{label:t('管理笔记集'),onClick:()=>setManaging(true)},{label:t('批量整理'),onClick:onOrganize}]}/></div>
+      <ActionMenu label={t('笔记集操作')} disabled={busy} items={[{label:t('新建笔记集'),onClick:create},{label:t('管理笔记集'),onClick:()=>setManaging(true)}]}/></div>
     {(catalog.query||catalog.dateLabel)&&<div className="catalog-filter-summary" role="status"><span>{[catalog.query&&t('搜索：{{1}}', { 1: catalog.query }),catalog.dateLabel].filter(Boolean).join(' · ')}</span><button disabled={busy} onClick={catalog.clearFilters}>{t('清空筛选')}</button></div>}
     <ErrorPopup message={catalog.error} />
     {managing&&<CollectionManager collections={catalog.collections} busy={saving} onCreate={create} onRename={group=>{setRenaming(group);setName(group.name);setError('');setCreating(true);}} onRemove={group=>{setRemoving(group);setError('');}} onClose={()=>setManaging(false)}/>}

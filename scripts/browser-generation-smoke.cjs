@@ -118,6 +118,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       await page.goto(origin);
       await page.setViewportSize({width:940,height:640});
       await page.getByRole('button',{name:'打开素材篮',exact:true}).click();
+      await page.locator('.sidebar-header').getByRole('button',{name:'批量选择',exact:true}).click();
       for (const index of [1,2]) await page.getByRole('checkbox',{name:`选择素材 ${index}`,exact:true}).check();
       const assertInlineIcon = async button => {
         assert.ok(await button.evaluate(node => {

@@ -7,11 +7,11 @@ const { mkdir, mkdtemp, readdir, readFile, realpath, rename, writeFile, rm } = r
 const Database = require('better-sqlite3');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
-
-function launch(folder, existing = false, dataRoot, importSource) {
+function launch(folder, existing = false, dataRoot, importSource, interruptImport) {
   const epoch = randomUUID(); let stderr = '';
   const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve(process.env.INKNOTE_SERVICE_BUNDLE || 'out/main/service.js'), folder, epoch, existing ? '1' : '0', ...(dataRoot ? [dataRoot] : []), ...(importSource ? [importSource] : [])],
-    { windowsHide: true, serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    { windowsHide: true, serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      env: { ...process.env, INKNOTE_TEST_INTERRUPT_IMPORT: interruptImport ?? '' } });
   child.stderr.on('data', bytes => { stderr += bytes; }); child.stdout.resume();
   const requests = new Map();
   const ready = new Promise((resolveReady, reject) => {
@@ -19,10 +19,16 @@ function launch(folder, existing = false, dataRoot, importSource) {
     child.on('message', message => {
       if (message.type === 'ready') { clearTimeout(timer); resolveReady(); return; }
       if (message.type === 'startupFailed') { clearTimeout(timer); reject(new Error(message.error.code)); return; }
+      if (message.type === 'folderImportProgress' || message.type === 'notesChanged') return;
       const request = requests.get(message.requestId);
       if (request) { clearTimeout(request.timer); requests.delete(message.requestId); request.resolve(message.result); }
     });
-    child.once('exit', code => { clearTimeout(timer); reject(new Error(`built service exited ${code}: ${stderr}`)); });
+    child.once('exit', code => {
+      const cause = new Error(`built service exited ${code}: ${stderr}`);
+      clearTimeout(timer); reject(cause);
+      for (const request of requests.values()) { clearTimeout(request.timer); request.reject(cause); }
+      requests.clear();
+    });
     child.once('error', cause => { clearTimeout(timer); reject(cause); });
   });
   return {
@@ -30,19 +36,54 @@ function launch(folder, existing = false, dataRoot, importSource) {
     async call(command, payload) {
       const requestId = randomUUID();
       const result = await new Promise((resolveRequest, reject) => {
-        const timer = setTimeout(() => reject(new Error('built service command timed out')), 5000);
-        requests.set(requestId, { resolve: resolveRequest, timer });
+        const timer = setTimeout(() => reject(new Error('built service command timed out')), 10000);
+        requests.set(requestId, { resolve: resolveRequest, reject, timer });
         child.send({ requestId, epoch, owner: 'compiled-test', command, payload });
       });
       assert.equal(result.ok, true, JSON.stringify(result)); return result.value;
     },
     async stop() {
-      for (const request of requests.values()) clearTimeout(request.timer);
+      for (const request of requests.values()) { clearTimeout(request.timer); request.reject(new Error('service stopped')); }
+      requests.clear();
       if (child.exitCode !== null || child.signalCode !== null) return;
       const exited = once(child, 'exit'); child.kill(); await exited;
     },
   };
 }
+
+test('the production worker removes an interrupted folder import on reopen and can then import the whole batch', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-folder-'));
+  const target = join(folder, 'workspace'), source = join(folder, 'migration'), data = join(folder, 'data');
+  let service;
+  try {
+    await mkdir(target); await mkdir(source);
+    const first = '00.md', noteCount = 3;
+    for (let index = 0; index < noteCount; index++) {
+      await writeFile(join(source, `${String(index).padStart(2, '0')}.md`), `# Chapter ${index}\n\nOriginal note`);
+    }
+    for (const [index, checkpoint] of ['before-publish', 'after-publish'].entries()) {
+      service = launch(target, index > 0, data, undefined, checkpoint); await service.ready;
+      const preview = await service.call('prepareFolderImport', source);
+      assert.equal(preview.noteCount, noteCount);
+      const firstOutput = join(target, 'notes', preview.name, first);
+      await assert.rejects(service.call('confirmFolderImport', { id: preview.id, createCollection: true, copyAgain: false }), /exited 76/);
+      if (checkpoint === 'before-publish') await assert.rejects(readFile(firstOutput), { code: 'ENOENT' });
+      else assert.equal(await readFile(firstOutput, 'utf8'), '# Chapter 0\n\nOriginal note');
+      service = launch(target, true, data); await service.ready;
+      assert.deepEqual((await service.call('notes.search', { query: '' })).items, []);
+      await assert.rejects(readFile(firstOutput), { code: 'ENOENT' });
+      assert.equal((await readdir(target)).some(name => name.startsWith('.inknote-import-')), false);
+      await service.stop();
+    }
+    service = launch(target, true, data); await service.ready;
+    const retry = await service.call('prepareFolderImport', source);
+    const imported = await service.call('confirmFolderImport', { id: retry.id, createCollection: true, copyAgain: false });
+    assert.equal(imported.noteCount, noteCount);
+    assert.equal((await service.call('notes.search', { query: '' })).items.length, noteCount);
+    assert.equal((await service.call('collections.list', {}))[0].noteCount, noteCount);
+    assert.equal(await readFile(join(source, first), 'utf8'), '# Chapter 0\n\nOriginal note');
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
 
 test('the packaged worker detects external edits and commits an explicitly reviewed merge', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-built-external-')); let service;

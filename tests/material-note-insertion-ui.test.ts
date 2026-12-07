@@ -36,7 +36,7 @@ test('the previewed material can create a note without a separate checkbox selec
     const material = value(await p.api.basket.list({ usage: 'all' })).items[0];
     await p.click('打开素材篮'); await p.click('图片素材 1');
     await p.wait(() => Boolean(p.button('问题与批注')));
-    expect(p.host.querySelector<HTMLInputElement>('input[aria-label="选择素材 1"]')!.checked).toBe(false);
+    expect(p.host.querySelector('input[aria-label="选择素材 1"]')).toBeNull();
     expect(p.button('写入笔记')).toBeDefined();
     expect(p.button('写入新笔记')).toBeUndefined();
     expect(p.button('加入笔记')).toBeUndefined();
@@ -154,6 +154,7 @@ test('checked materials override the preview and append in selection order to an
     await p.open('First');
     await act(async () => p.editor().dispatch({ changes: { from: p.editor().state.doc.length, insert: '\n\nFirst 的未保存文字' } }));
     await p.click('打开素材篮'); await p.click('图片素材 1');
+    await p.click('批量选择');
     for (const number of [2, 1]) await act(async () => p.host.querySelector<HTMLInputElement>(`input[aria-label="选择素材 ${number}"]`)!.click());
     await p.click('写入笔记'); await p.click('加入笔记');
     await p.wait(() => Boolean(p.button('加入：Second')));

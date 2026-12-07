@@ -13,6 +13,8 @@ import { createMaterials } from './materials';
 import { createNoteCatalog } from './note-catalog';
 import { createMaterialCatalog } from './material-catalog';
 import { createExternalSync } from './notes/external-sync';
+import { createFolderImport } from './notes/folder-import';
+import type { FolderImportConfirm, FolderImportProgress } from '../shared/folder-import';
 import { noteTitle, projectNote } from './notes/projection';
 import type { ResolveExternalInput, ExternalResolution } from '../shared/external-notes';
 import { BusinessError as DomainError } from './errors';
@@ -51,8 +53,11 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const files = storage?.files ?? new LibraryFiles(root, options.fileSystem);
   const db = storage?.db ?? await openLibraryDatabase(files, options.expectedExisting);
   let maintaining = false;
+  let maintenance: Promise<unknown> | undefined;
+  let folderPublication: Promise<unknown> | undefined;
   const commands = new Set<Promise<unknown>>();
   function result<T>(run: () => T | Promise<T>): Promise<Result<T>> {
+    if (folderPublication && maintenance) return maintenance.catch(() => {}).then(() => result(run));
     if (maintaining) return withResult(() => fail('WORKSPACE_BUSY'));
     const task = withResult(run); commands.add(task); void task.finally(() => commands.delete(task)); return task;
   }
@@ -62,6 +67,19 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const catalog = createNoteCatalog(db);
   const materialCatalog = createMaterialCatalog(db);
   const external = createExternalSync(db, files, images);
+  async function maintain<T>(run: () => Promise<T>, publishingFolder = false) {
+    maintaining = true;
+    const task = (maintenance?.catch(() => {}) ?? Promise.all([...commands])).then(run);
+    maintenance = task;
+    if (publishingFolder) folderPublication = task;
+    try { return await task; }
+    finally {
+      if (folderPublication === task) folderPublication = undefined;
+      if (maintenance === task) { maintenance = undefined; maintaining = false; }
+    }
+  }
+  const folderImport = createFolderImport({ db, files, images, catalog, record: external.record,
+    publish: run => maintain(run, true), changed: external.notify, dataRoot: options.dataRoot });
   const outputs = createImageOutputs(db, images);
   const seeds = new Map<string, { owner: string; attachments: string[]; body: string; organizationMarkdown: string; groups: MaterialSourceGroup[]; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
@@ -96,13 +114,17 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         ...JSON.parse(row.attachment_asset_ids as string) as string[]])].filter(assetId => db.prepare('SELECT id FROM assets WHERE id=?').get(assetId)),
     };
   };
-  const getNote = async (id: string): Promise<NoteView> => {
+  async function readNoteFile(id: string) {
     assertAvailable(id);
-    const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(id) as { relative_path: string; updated_at: number } | undefined;
+    const row = db.prepare('SELECT relative_path,updated_at FROM notes WHERE id=?').get(id) as { relative_path: string; updated_at: number } | undefined;
     if (!row) return fail('NOTE_NOT_FOUND');
     const bytes = await files.read(row.relative_path, 'notes');
     assertAvailable(id);
     if (!db.prepare('SELECT id FROM notes WHERE id=?').get(id)) return fail('NOTE_NOT_FOUND');
+    return { row, bytes };
+  }
+  const getNote = async (id: string): Promise<NoteView> => {
+    const { row, bytes } = await readNoteFile(id);
     if (!bytes) return fail('NOTE_FILE_MISSING');
     const bodyMarkdown = bytes.toString('utf8');
     const assetIds = [...new Set(markdownImages(bodyMarkdown, url => images.resolveLink(row.relative_path, url)).map(image => image.assetId))]
@@ -351,8 +373,16 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     if (db.prepare('SELECT 1 FROM materials WHERE id=?').get(id)) db.transaction(() => queueMaterialRemoval(id))();
     else await discardUnindexedCapture(id).catch(() => {});
   }
+  await folderImport.recover();
   await cleanupMaterials();
   const library = {
+    folderImport: {
+      prepare: (owner: string, source: string, progress: (value: FolderImportProgress) => void = () => {}) =>
+        withResult(() => folderImport.prepare(owner, source, progress)),
+      confirm: (owner: string, input: FolderImportConfirm, progress: (value: FolderImportProgress) => void = () => {}) =>
+        withResult(() => folderImport.confirm(owner, input, progress)),
+      cancel: (owner?: string, id?: string) => withResult(() => folderImport.cancel(owner, id)),
+    },
     reconcileNotes: (noteIds?: string[]) => result(() => external.reconcile(noteIds)),
     locateNoteFile: ({ noteId }: { noteId: string }) => result(async () => {
       async function findFile() {
@@ -374,7 +404,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       const relocated = await findFile();
       return relocated ? { path: relocated } : fail('NOTE_FILE_MISSING');
     }),
-    startWatchingNotes: (): Promise<void> => external.startWatching(ids => library.reconcileNotes(ids)),
+    startWatchingNotes: (): Promise<void> => external.startWatching(async ids => {
+      while (maintenance) await maintenance.catch(() => {});
+      return library.reconcileNotes(ids);
+    }),
     onNotesChanged: (listener: (ids: string[]) => void) => external.subscribe(listener),
     discardCaptured: (input: { materialId: string }): Promise<Result<void>> => {
       // Drain operations already authorized for this overlay before deleting its files.
@@ -400,23 +433,18 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         } else if ((await cleanupMaterials()).pendingCount) return fail('STORAGE_UNAVAILABLE');
       });
     },
-    backup: (input: { destination: string }) => withResult(async () => {
-      if (maintaining) return fail('WORKSPACE_BUSY');
-      maintaining = true;
-      try {
-        await Promise.all([...commands]);
-        if (!options.dataRoot) return fail('BACKUP_NOT_AVAILABLE');
-        await external.reconcile();
-        for (const row of db.prepare("SELECT id FROM drafts WHERE target_note_id IS NOT NULL AND lifecycle IN ('active','retained')").all() as { id: string }[]) {
-          const draft = getDraft(row.id), state = await external.inspect(draft);
-          if (state.kind !== 'unchanged' && state.diskBody !== draft.bodyMarkdown) return fail('EXTERNAL_CONFLICT_PENDING');
-        }
-        return await backupWorkspace({ db, files, dataRoot: options.dataRoot, destination: input.destination });
-      } finally { maintaining = false; }
-    }),
+    backup: (input: { destination: string }) => withResult(() => maintain(async () => {
+      if (!options.dataRoot) return fail('BACKUP_NOT_AVAILABLE');
+      await external.reconcile();
+      for (const row of db.prepare("SELECT id FROM drafts WHERE target_note_id IS NOT NULL AND lifecycle IN ('active','retained')").all() as { id: string }[]) {
+        const draft = getDraft(row.id), state = await external.inspect(draft);
+        if (state.kind !== 'unchanged' && state.diskBody !== draft.bodyMarkdown) return fail('EXTERNAL_CONFLICT_PENDING');
+      }
+      return await backupWorkspace({ db, files, dataRoot: options.dataRoot, destination: input.destination });
+    })),
     close() { if (!closed) { external.close(); generation.close(); db.close(); closed = true; } },
     readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
-    disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); },
+    disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); folderImport.disconnect(owner); },
     importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard'; pendingCapture?: boolean }) => result(async () => {
       const old = db.prepare('SELECT original_asset_id,deleted_at FROM materials WHERE id=?').get(input.importId) as { original_asset_id: string; deleted_at: number | null } | undefined;
       if (old?.deleted_at) return fail('MATERIAL_NOT_FOUND');
@@ -842,6 +870,10 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             db.prepare('INSERT INTO note_deletions(note_id,relative_path,expected_hash) VALUES (?,?,?) ON CONFLICT(note_id) DO UPDATE SET relative_path=excluded.relative_path,expected_hash=excluded.expected_hash').run(noteId, row.relative_path, expectedHash);
             const task = completeDeletion(noteId, row.relative_path, expectedHash).finally(() => deleting.delete(noteId));
             deleting.set(noteId, task); return task;
+          }),
+          getDeletionInfo: ({ noteId }: { noteId: string }) => result(async () => {
+            const { row, bytes } = await readNoteFile(noteId);
+            return { noteId, expectedUpdatedAt: row.updated_at, expectedFileRevision: bytes ? hash(bytes) : null };
           }),
           read: ({ noteId }: { noteId: string }) => result(() => getNote(noteId)),
           search: (input: Parameters<typeof catalog.search>[0]) => result(() => catalog.search(input)),

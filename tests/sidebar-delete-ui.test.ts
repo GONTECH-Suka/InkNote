@@ -1,7 +1,56 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
 import { act } from 'react';
+import { readFile, writeFile } from 'node:fs/promises';
 import { workbenchPage } from './support/workbench-page';
+
+test('opt-in batch selection is independent of the open note and protects files changed after confirmation', async () => {
+  const p = await workbenchPage();
+  try {
+    expect(p.host.querySelector('.sidebar-note-list input[type=checkbox]')).toBeNull();
+    await p.click('批量选择');
+    expect(p.button('批量选择').getAttribute('aria-pressed')).toBe('true');
+    const first = p.host.querySelector<HTMLInputElement>('[aria-label="选择笔记：First"]')!;
+    const selectAll = p.host.querySelector<HTMLInputElement>('[aria-label="选择当前列表全部笔记"]')!;
+    expect(p.button('删除所选')).toBeUndefined();
+    await act(async () => first.click());
+    expect(selectAll.indeterminate).toBe(true);
+    expect(p.host.querySelector('.cm-content')).toBeNull();
+    await p.open('Second');
+    expect(first.checked).toBe(true);
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择笔记：Second"]')?.checked).toBe(false);
+    expect(p.button('删除所选').closest('main .basket-footer')).not.toBeNull();
+    await act(async () => selectAll.click());
+    await p.click('删除所选');
+    await p.wait(() => Boolean(p.host.querySelector('[role=alertdialog]')));
+    expect(p.host.querySelector('[role=alertdialog] h2')?.textContent).toBe('永久删除选中的 2 篇笔记？');
+    await p.click('取消');
+    expect(selectAll.checked).toBe(true);
+    expect(p.host.querySelectorAll('.list-item')).toHaveLength(2);
+
+    await p.click('删除所选');
+    await p.wait(() => Boolean(p.host.querySelector('[role=alertdialog]')));
+    const notes = await p.api.notes.search({ query: 'Second' });
+    if (!notes.ok) throw Error(notes.error.code);
+    const location = await p.library.locateNoteFile({ noteId: notes.value.items[0].id });
+    if (!location.ok) throw Error(location.error.code);
+    await writeFile(location.value.path, '# Second\n\n外部变更');
+    await p.click('确认删除');
+    await p.wait(() => !p.host.querySelector('[role=alertdialog]') && p.host.querySelectorAll('.list-item').length === 1);
+    expect(p.host.textContent).toContain('已删除 1 篇笔记，另有 1 篇未删除');
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择笔记：Second"]')?.checked).toBe(true);
+    expect(p.host.querySelectorAll('[role=tab]')).toHaveLength(1);
+    expect(await readFile(location.value.path, 'utf8')).toContain('外部变更');
+    await p.click('取消选择');
+    expect(p.button('删除所选')).toBeUndefined();
+    expect(p.host.querySelector('.sidebar-note-list input[type=checkbox]')).toBeNull();
+    expect(document.activeElement).toBe(p.button('批量选择'));
+    await p.click('批量选择');
+    expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择笔记：Second"]')?.checked).toBe(false);
+    await p.click('批量选择');
+    expect(p.host.querySelector('.sidebar-note-list input[type=checkbox]')).toBeNull();
+  } finally { await p.close(); }
+});
 
 test('sidebar delete confirms an unopened note without opening it or switching the current file', async () => {
   const p = await workbenchPage();

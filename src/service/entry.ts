@@ -1,10 +1,12 @@
 import type { LibrarySession } from './library';
 import { serviceStartupCode } from '../shared/service-startup';
-import { commandSchemas, type Command } from '../shared/commands';
+import { commandSchemas } from '../shared/commands';
 import type { RectPx } from '../shared/image-geometry';
 import type { MaterialSource } from '../shared/annotations';
 import { ModelError, type ModelRuntime, type PublicModelConfiguration, type RequestModelConfiguration } from '../shared/model';
 import { randomUUID } from 'node:crypto';
+import { folderImportConfirm, folderImportId, type FolderImportProgress } from '../shared/folder-import';
+import type { ServiceCommand } from '../main/capture-window';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('UTILITY_PROCESS_REQUIRED');
@@ -39,7 +41,7 @@ parent.on('message', event => {
   }
   const task = (async () => {
     const message = event.data as { requestId: string; epoch: string; owner: string;
-      command: Command | 'discardCaptured' | 'backupWorkspace' | 'ownerDisconnected' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage' | 'locateNoteFile'; payload: unknown };
+      command: ServiceCommand | 'ownerDisconnected'; payload: unknown };
     if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
     if (message.command === 'discardCaptured') {
       const parsed = commandSchemas['materials.get'].safeParse(message.payload);
@@ -49,6 +51,28 @@ parent.on('message', event => {
     if (message.command === 'backupWorkspace') {
       if (message.epoch !== epoch || typeof (message.payload as {destination?: unknown})?.destination !== 'string') return;
       parent.postMessage({ requestId: message.requestId, epoch, result: await library.backup(message.payload as {destination: string}) }); return;
+    }
+    if (message.command === 'prepareFolderImport' || message.command === 'confirmFolderImport' || message.command === 'cancelFolderImport') {
+      if (message.epoch !== epoch) return;
+      let lastPhase: string | undefined, lastProgress = 0;
+      const progress = (value: FolderImportProgress) => {
+        if (value.phase !== lastPhase || Date.now() - lastProgress > 150 || value.total === value.done) {
+          lastPhase = value.phase; lastProgress = Date.now();
+          parent.postMessage({ type: 'folderImportProgress', epoch, requestId: message.requestId, progress: value });
+        }
+      };
+      const invalid = { ok: false, error: { code: 'INVALID_COMMAND', messageKey: 'INVALID_COMMAND', actions: [] } };
+      let result: unknown = invalid;
+      if (message.command === 'prepareFolderImport' && typeof message.payload === 'string') result = await library.folderImport.prepare(message.owner, message.payload, progress);
+      if (message.command === 'confirmFolderImport') {
+        const input = folderImportConfirm.safeParse(message.payload);
+        if (input.success) result = await library.folderImport.confirm(message.owner, input.data, progress);
+      }
+      if (message.command === 'cancelFolderImport') {
+        const input = folderImportId.optional().safeParse(message.payload ?? undefined);
+        if (input.success) result = await library.folderImport.cancel(message.owner, input.data);
+      }
+      parent.postMessage({ requestId: message.requestId, epoch, result }); return;
     }
     if (message.command === 'locateNoteFile') {
       const parsed = commandSchemas['notes.read'].safeParse(message.payload);

@@ -80,11 +80,11 @@ test('create a collection, save a new note into it and switch back to all notes'
 
 test('selecting the current list and then deleting a note keeps the bulk count accurate',async()=>{
   const p=await workbenchPage();try{
-    await p.click('笔记集操作');await p.click('批量整理');
+    await p.click('批量选择');
     await act(async()=>p.host.querySelector<HTMLInputElement>('[aria-label="选择当前列表全部笔记"]')!.click());
-    expect(p.host.querySelector('.note-organize-bar')?.textContent).toContain('已选 2 篇');
+    expect(p.host.querySelector('main .basket-footer')?.textContent).toContain('已选择 2 篇笔记');
     await p.click('删除笔记：First');await p.click('确认删除');await p.wait(()=>p.host.querySelectorAll('.list-item').length===1);
-    await p.wait(()=>p.host.querySelector('.note-organize-bar')?.textContent?.includes('已选 1 篇')===true);
+    await p.wait(()=>p.host.querySelector('main .basket-footer')?.textContent?.includes('已选择 1 篇笔记')===true);
     await p.click('设置笔记集');expect(p.host.querySelector('.collection-selection-caption')?.textContent).toBe('Second');
   }finally{await p.close();}
 });
@@ -134,11 +134,12 @@ test('a screenshot-created note inherits the active collection on returning to t
 test('bulk membership, rename and collection deletion preserve the underlying notes',async()=>{
   const p=await workbenchPage();try{
     for(const name of ['学习','项目']){await p.click('笔记集操作');await p.click('新建笔记集');await fill(p.host,'笔记集名称',name);await p.click('创建');await p.wait(()=>!p.host.querySelector('[role="alertdialog"]'));}
-    await p.click('笔记集操作');await p.click('批量整理');
+    await p.click('批量选择');
     for(const title of ['First','Second'])await act(async()=>p.host.querySelector<HTMLInputElement>(`[aria-label="选择笔记：${title}"]`)!.click());
     await p.click('设置笔记集');
     await act(async()=>p.host.querySelector<HTMLInputElement>('[aria-label="归属笔记集：学习"]')!.click());
     await p.click('应用归属');await p.wait(()=>!p.host.querySelector('[role="alertdialog"]'));
+    expect(p.button('删除所选')).toBeUndefined();
     const groups=await p.api.collections.list({});if(!groups.ok)throw Error('groups');const learning=groups.value.find(g=>g.name==='学习')!;
     expect(learning.noteCount).toBe(2);
     await select(p.host,'笔记查看范围',learning.id);await p.wait(()=>p.host.querySelectorAll('.list-item').length===2);

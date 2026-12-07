@@ -96,6 +96,7 @@ const bridge: InkNoteBridge = {
     rememberExternalMerge: input => invoke('notes.rememberExternalMerge', input),
     resolveExternalChange: input => invoke('notes.resolveExternalChange', input),
     remove: input => invoke('notes.remove', input),
+    getDeletionInfo: input => invoke('notes.getDeletionInfo', input),
     read: input => invoke('notes.read', input), search: input => invoke('notes.search', input),
     save: input => invoke('notes.save', input), getOperation: input => invoke('notes.getOperation', input),
     recover: input => invoke('notes.recover', input),
@@ -110,6 +111,16 @@ const bridge: InkNoteBridge = {
     chooseWorkspaceImage: () => ipcRenderer.invoke('inknote:runtime:chooseWorkspaceImage'),
     showNoteMenu: input => ipcRenderer.invoke('inknote:runtime:showNoteMenu', epoch, input),
     backupLibrary: () => ipcRenderer.invoke('inknote:runtime:backupLibrary'),
+    chooseImportFolder: () => ipcRenderer.invoke('inknote:runtime:chooseImportFolder', epoch),
+    confirmFolderImport: input => ipcRenderer.invoke('inknote:runtime:confirmFolderImport', epoch, input),
+    cancelFolderImport: (id, wait) => ipcRenderer.invoke('inknote:runtime:cancelFolderImport', epoch, id, wait),
+    onFolderImportProgress(callback) {
+      const listener = (_event: unknown, update: { epoch: string; progress: Parameters<typeof callback>[0] }) => {
+        if (update.epoch === epoch) callback(update.progress);
+      };
+      ipcRenderer.on('inknote:runtime:folderImportProgress', listener);
+      return () => ipcRenderer.removeListener('inknote:runtime:folderImportProgress', listener);
+    },
     async importLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:importLibrary'); if (response.ok) epoch = response.value.libraryEpoch; return response; },
     async getState() { const state: RuntimeState = await ipcRenderer.invoke('inknote:runtime:getState'); epoch = state.libraryEpoch; return state; },
     async chooseLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:chooseLibrary');

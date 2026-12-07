@@ -122,6 +122,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
     const root = await readdir(files.root, { withFileTypes: true });
     return [...root.filter(entry => entry.isFile() && isWorkspaceNoteRef(entry.name)).map(entry => entry.name), ...await findPaths()];
   }
+  function notify(ids: string[]) { if (!closed) for (const listener of listeners) listener(ids); }
   function reconcile(noteIds?: string[], requireIndexed = false): Promise<string[]> {
     if (scanning) return scanning.catch(() => []).then(() => reconcile(noteIds, requireIndexed));
     scanning = (async () => {
@@ -140,8 +141,9 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
           let state = await inspect(draft, requireIndexed);
           if (state.kind === 'missing') {
             candidates ??= await discoverPaths();
-            const matches = candidates.filter(ref => basename(ref).toLowerCase().endsWith(`--${note.id.toLowerCase()}.md`));
-            if (matches.length === 1 && !isChanging(note.id) && !db.prepare('SELECT 1 FROM notes WHERE relative_path=? AND id<>?').get(matches[0], note.id)) {
+            const occupied = db.prepare('SELECT 1 FROM notes WHERE relative_path=? COLLATE NOCASE AND id<>?');
+            const matches = candidates.filter(ref => basename(ref).toLowerCase().endsWith(`--${note.id.toLowerCase()}.md`) && !occupied.get(ref, note.id));
+            if (matches.length === 1 && !isChanging(note.id)) {
               db.prepare('UPDATE notes SET relative_path=? WHERE id=? AND relative_path=?').run(matches[0], note.id, note.relative_path); renamed = true;
               state = await inspect(draft, requireIndexed);
             }
@@ -175,12 +177,12 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
           } catch { /* A removed, inaccessible, or non-UTF-8 file can be retried on a later scan. */ }
         }
       }
-      if (!closed && (changed.length || assetsChanged)) for (const listener of listeners) listener(changed);
+      if (changed.length || assetsChanged) notify(changed);
       return changed;
     })().finally(() => { scanning = undefined; });
     return scanning;
   }
-  return { loaded, assertBaseline, inspect, record, reconcile, recovery, writeJournal,
+  return { loaded, assertBaseline, inspect, record, reconcile, recovery, writeJournal, notify,
     complete(draft: DraftSnapshot) {
       const row = db.prepare('SELECT resolution_json FROM external_edits WHERE draft_id=?').get(draft.id) as { resolution_json: string | null } | undefined;
       const journal = row?.resolution_json ? JSON.parse(row.resolution_json) : null;

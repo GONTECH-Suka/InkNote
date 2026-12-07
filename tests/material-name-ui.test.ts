@@ -16,6 +16,7 @@ test('a material can be renamed with blank validation and cancellation while kee
   try {
     const before = value(await p.api.basket.list({ usage: 'all' })).items[0];
     await p.click('打开素材篮'); await p.wait(() => Boolean(p.button('图片素材 1')));
+    await p.click('批量选择');
     await act(async () => p.host.querySelector<HTMLInputElement>('input[aria-label="选择素材 2"]')!.click());
     await p.click('图片素材 1'); await p.wait(() => Boolean(p.button('问题与批注')));
     expect(p.button('重命名素材')).toBeDefined();

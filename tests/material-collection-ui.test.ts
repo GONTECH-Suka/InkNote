@@ -80,6 +80,7 @@ test('batch grouping shows mixed membership and retains untouched groups, while 
     value(await p.api.materialCollections.updateMemberships({ materialIds: [materials[0].id], changes: [{ collectionId: groups[0].id, included: true }] }));
     value(await p.api.materialCollections.updateMemberships({ materialIds: [materials[1].id], changes: [{ collectionId: groups[1].id, included: true }] }));
     await p.click('打开素材篮'); await p.wait(() => p.host.querySelectorAll('.material-card').length === 2);
+    await p.click('批量选择');
     await act(async () => p.host.querySelector<HTMLInputElement>('.select-page input')!.click());
     await p.click('设置素材集');
     expect(p.host.querySelector<HTMLInputElement>('[aria-label="归属素材集：复习"]')!.indeterminate).toBe(true);

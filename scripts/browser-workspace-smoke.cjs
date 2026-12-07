@@ -14,6 +14,7 @@ const sharp = require('sharp');
 (async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workspace-browser-'));
   const root = join(folder, 'original'), restored = join(folder, 'restored'), dataRoot = join(folder, 'data'), backup = join(folder, 'backup.inknote');
+  const source = join(root, '迁移示例');
   const externalChanges = process.env.INKNOTE_EXTERNAL_CHANGES === '1';
   await mkdir(root); await mkdir(restored); await mkdir('.cache', { recursive: true });
   const children = new Set(); let current, browser, server;
@@ -27,7 +28,9 @@ const sharp = require('sharp');
       child.on('message', message => {
         if (message.type === 'ready') { clearTimeout(timeout); ready(); }
         else if (message.type === 'startupFailed') { clearTimeout(timeout); reject(Error(message.error.code)); }
-        else { pending.get(message.requestId)?.(message.result); pending.delete(message.requestId); }
+        else if (message.type !== 'folderImportProgress' && message.type !== 'notesChanged') {
+          pending.get(message.requestId)?.(message.result); pending.delete(message.requestId);
+        }
       });
       child.once('exit', () => { clearTimeout(timeout); reject(Error('workspace service exited')); });
     });
@@ -42,6 +45,9 @@ const sharp = require('sharp');
       await writeFile(join(root, 'Copied.md'), copiedNote);
       const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#225577' } }).png().toBuffer();
       await writeFile(join(root, 'assets', '原图 示例.png'), bytes);
+      await mkdir(join(source, '内层'), { recursive: true });
+      await writeFile(join(source, '内层', '迁移.md'), '# 整夹导入测试\n\n![配图](<../配图.png>)');
+      await writeFile(join(source, '配图.png'), bytes);
     }
     current = await launch(root);
     const draft = unwrap(await current.call('drafts.open', { intent: 'create' })), lease = unwrap(await current.call('drafts.acquireEditor', { draftId: draft.id }));
@@ -61,6 +67,7 @@ const sharp = require('sharp');
       if (name === 'state') return current.state;
       if (name === 'backup') return current.call('backupWorkspace', { destination: backup });
       if (name === 'import') { current = await launch(restored, backup); return { ok: true, value: { ...current.state, workspaceChanged: true } }; }
+      if (name === 'chooseImportFolder') return current.call('prepareFolderImport', source);
       if (name === 'assetUrl') {
         const response = await current.call('readAsset', { assetId: payload });
         if (!response.ok) return response;
@@ -73,6 +80,8 @@ const sharp = require('sharp');
       const call = (name, payload) => window.workspaceRPC(name, payload), noop = () => () => {};
       window.inknote = { preferences: { get: async () => ({ ok: true, value: { saveMode: 'manual' } }), getLanguage: async () => ({ ok: true, value: 'zh-CN' }) }, runtime: {
         getState: () => call('state'), backupLibrary: () => call('backup'), importLibrary: () => call('import'), onStateChanged: noop, onCloseRequested: noop,
+        chooseImportFolder: () => call('chooseImportFolder'), confirmFolderImport: input => call('confirmFolderImport', input),
+        cancelFolderImport: id => call('cancelFolderImport', id),
         getAssetUrl: id => call('assetUrl', id),
       } };
       for (const [module, methods] of Object.entries({ collections: ['list'], images: ['resolveLinks'], notes: ['search', 'read', 'save', 'getExternalState', 'resolveExternalChange', 'rememberExternalMerge', 'getExternalRecovery'], drafts: ['open', 'get', 'list', 'resume', 'acquireEditor', 'save', 'close'] })) {
@@ -148,6 +157,22 @@ const sharp = require('sharp');
       return;
     }
     await page.locator('.cm-content').fill('# 工作区备份验收\n\n备份前手动编辑的内容');
+    await page.setViewportSize({ width: 940, height: 700 });
+    await page.getByRole('button', { name: '工作区', exact: true }).click();
+    const menu = page.getByRole('menu', { name: '工作区', exact: true });
+    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['更换工作区', '导入笔记文件夹']);
+    await menu.getByRole('menuitem', { name: '导入笔记文件夹', exact: true }).click();
+    const folderImport = page.getByRole('dialog', { name: '导入笔记文件夹', exact: true });
+    await folderImport.getByText('1 篇笔记 · 1 张图片', { exact: true }).waitFor();
+    assert.doesNotMatch(await folderImport.innerText(), /0 处需检查|\/ notes \/|选择笔记来源文件夹/);
+    assert.ok(await folderImport.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.screenshot({ path: '.cache/folder-import-preview.png' });
+    await folderImport.getByRole('checkbox').check();
+    await folderImport.getByRole('button', { name: '确认导入', exact: true }).click();
+    await folderImport.getByText('已导入 1 篇笔记和 1 张图片', { exact: true }).waitFor();
+    await folderImport.getByRole('button', { name: '关闭', exact: true }).click();
+    assert.match(await page.locator('.cm-content').textContent(), /备份前手动编辑的内容/);
+    await page.locator('.list-item').filter({ hasText: '整夹导入测试' }).waitFor();
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '工作区数据', exact: true }).click();
     const card = page.getByRole('region', { name: '工作区数据' });
@@ -171,8 +196,12 @@ const sharp = require('sharp');
       return image?.complete && image.naturalWidth === 3;
     });
     assert.equal(await readFile(join(restored, 'Copied.md'), 'utf8'), copiedNote);
+    await page.locator('.list-item').filter({ hasText: '整夹导入测试' }).click();
+    await page.waitForFunction(() => document.querySelector('img[alt="配图"]')?.naturalWidth === 3);
+    assert.equal(await readFile(join(restored, 'notes', '迁移示例', '内层', '迁移.md'), 'utf8'),
+      '# 整夹导入测试\n\n![配图](../../../assets/%E8%BF%81%E7%A7%BB%E7%A4%BA%E4%BE%8B/%E9%85%8D%E5%9B%BE.png)');
     assert.deepEqual(errors, []);
-    console.log('WORKSPACE_BACKUP_PASS: central worker, first-open discovery, manual save before backup, external note and image restoration, narrow/wide settings and reduced motion');
+    console.log('WORKSPACE_BACKUP_PASS: central worker, first-open discovery, folder import and images, manual save before backup, external note and image restoration, narrow/wide settings and reduced motion');
   } finally {
     await browser?.close(); if (server) await new Promise(resolveClose => server.close(resolveClose));
     await Promise.all([...children].map(async child => { if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited; } }));

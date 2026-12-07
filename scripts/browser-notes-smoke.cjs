@@ -61,7 +61,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     const checkTerminal=process.env.INKNOTE_TERMINAL==='1';
     await page.addInitScript(({checkTerminal})=>{
       const rpc=(name,payload)=>window.previewCall(name,payload), noop=()=>()=>{};
-      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove'],materials:['search','get','rename','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
+      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove','getDeletionInfo'],materials:['search','get','rename','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
       window.quitReveals=0;window.quitConfirmations=0;
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),importClipboard:async()=>{if(window.clipboardFailureMode==='native')throw Error('SQLITE_ERROR at private/notes.db');const code=window.clipboardFailureMode==='unknown'?'FUTURE_CLIPBOARD_FAILURE':'CLIPBOARD_IMAGE_EMPTY';return {ok:false,error:{code,messageKey:code,actions:[]}}},onStateChanged:noop,onCloseRequested:callback=>{window.requestQuit=callback;return()=>{window.requestQuit=undefined}},copyText:async()=>{},confirmClose:async()=>{window.quitConfirmations++;return true}}};
       window.inknote.preferences.getLanguage=()=>rpc('qa.language');
@@ -239,6 +239,17 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     assert.equal((await page.getByRole('article',{name:'笔记编排预览',exact:true}).textContent()).trim(),'','empty single-pane preview should not add instructions to the note');
     await page.getByRole('button',{name:'分屏显示',exact:true}).click();
     await page.locator('.cm-content').focus();
+    const markdownExample = '# 高亮示例\n\n- **重点文字**\n\n普通文字里的 # 和 -';
+    await page.keyboard.insertText(markdownExample);
+    const markdownEditor = page.locator('.cm-content');
+    for (const [selector, expected] of [['.cm-md-heading:not(.cm-md-marker)', '高亮示例'], ['.cm-md-strong:not(.cm-md-marker)', '重点文字']]) {
+      const token = markdownEditor.locator(selector).filter({ hasText: expected });
+      await token.waitFor();
+      assert.ok(await token.evaluate(node => Number(getComputedStyle(node).fontWeight) >= 600));
+    }
+    assert.deepEqual(await markdownEditor.locator('.cm-md-marker').allTextContents(), ['#', '-', '**', '**']);
+    assert.equal((await markdownEditor.locator('.cm-line').allTextContents()).join('\n'), markdownExample);
+    await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('Backspace');
     for(const text of ['', 'hello 光标', '\n第二行输入', '\n'+('折行 abc '.repeat(20))]){
       if(text)await page.keyboard.insertText(text);
       await page.waitForFunction(()=>{
@@ -282,7 +293,24 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     await page.waitForFunction(()=>document.querySelector('.preview article').textContent.trim()==='');
     await page.getByRole('button',{name:'关闭未命名笔记',exact:true}).click();await page.locator('.cm-content').waitFor({state:'hidden'});
     assert.equal(await page.getByRole('textbox',{name:'搜索笔记',exact:true}).count(),0);
-    const brandBounds=await page.locator('.workspace-header .app-brand').boundingBox(),switchBounds=await page.getByRole('button',{name:'更换工作区',exact:true}).boundingBox();assert.ok(brandBounds.x<=16&&brandBounds.y<20&&switchBounds.x<220,'brand and workspace action belong at the top left');
+    const brandBounds=await page.locator('.workspace-header .app-brand').boundingBox(),switchBounds=await page.getByRole('button',{name:'工作区',exact:true}).boundingBox();assert.ok(brandBounds.x<=16&&brandBounds.y<20&&switchBounds.x<220,'brand and workspace action belong at the top left');
+    assert.ok(brandBounds.width <= 22 && brandBounds.height <= 22, 'the title bar logo stays compact');
+    assert.doesNotMatch(await page.locator('.workspace-header').innerText(), /InkNote/, 'the title bar displays the mark without repeating the app name');
+    const titlebar = page.locator('.workspace-titlebar');
+    await page.setViewportSize({ width: 940, height: 640 });
+    assert.equal((await page.locator('.workspace-header').boundingBox()).height, 40, 'the title bar stays compact');
+    await page.locator('.workspace-header').evaluate(node => node.style.setProperty('--ink-titlebar-width', 'calc(100% - 150px)'));
+    const titlebarBounds = await titlebar.boundingBox();
+    assert.ok(titlebarBounds && Math.abs(titlebarBounds.x + titlebarBounds.width - 790) < 1, 'title bar content reserves the native control area');
+    assert.ok(await titlebar.evaluate(node => [...node.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= node.getBoundingClientRect().right)));
+    await titlebar.getByRole('button', { name: '工作区', exact: true }).click();
+    await titlebar.getByRole('menuitem', { name: '更换工作区', exact: true }).click();
+    await page.getByRole('alertdialog', { name: '更换工作区？' }).getByRole('button', { name: '取消', exact: true }).click();
+    await page.locator('.workspace-header').evaluate(node => node.style.removeProperty('--ink-titlebar-width'));
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.locator('.workspace-sidebar').evaluate(async node => {
+      for (const animation of node.getAnimations()) await animation.finished.catch(() => {});
+    });
     assert.ok(await page.locator('.sidebar-note-copy strong').first().evaluate(node=>parseFloat(getComputedStyle(node).fontSize)>=14),'note names should be readable at the default UI size');
     if(process.env.INKNOTE_NOTE_CATALOG==='1') {
       const createCollection=async name=>{await page.getByRole('button',{name:'笔记集操作',exact:true}).click();await page.getByRole('menuitem',{name:'新建笔记集',exact:true}).click();await page.getByLabel('笔记集名称',{exact:true}).fill(name);await page.getByRole('button',{name:'创建',exact:true}).click();await page.getByRole('alertdialog').waitFor({state:'hidden'});};
@@ -312,7 +340,10 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByLabel('笔记查看范围',{exact:true}).selectOption(learning.id);assert.equal(await page.getByRole('textbox',{name:'搜索笔记',exact:true}).inputValue(),'范围与日期');await page.getByRole('button',{name:'清空筛选',exact:true}).click();await page.locator('.list-item').waitFor();
       await page.getByRole('button',{name:'笔记集操作',exact:true}).click();await page.getByRole('menuitem',{name:'管理笔记集',exact:true}).click();await page.getByRole('button',{name:'删除笔记集：学习',exact:true}).click();await page.getByRole('button',{name:'删除笔记集',exact:true}).click();await page.getByRole('alertdialog').waitFor({state:'hidden'});await page.getByRole('button',{name:'完成管理',exact:true}).click();
       assert.equal(await page.getByLabel('笔记查看范围',{exact:true}).inputValue(),'all');assert.equal(unwrap(await call('notes.search',{query:'',collectionId:project.id})).items.length,1);
-      await page.getByRole('button',{name:'笔记集操作',exact:true}).click();await page.getByRole('menuitem',{name:'批量整理',exact:true}).click();await page.getByLabel('选择当前列表全部笔记',{exact:true}).check();await page.getByRole('button',{name:'设置笔记集',exact:true}).click();
+      const selectionToggle=page.locator('.sidebar-header').getByRole('button',{name:'批量选择',exact:true});
+      assert.equal(await page.locator('.sidebar-note-list input[type=checkbox]').count(),0);
+      await selectionToggle.click();
+      await page.getByLabel('选择当前列表全部笔记',{exact:true}).check();await page.getByRole('button',{name:'设置笔记集',exact:true}).click();
       const projectChoice=page.getByLabel('归属笔记集：项目',{exact:true});assert.equal(await projectChoice.evaluate(node=>node.indeterminate),true,'mixed membership remains visible in a batch');
       await assertMembershipLayout(page,'note-membership-aligned');await page.screenshot({path:'.cache/note-collection-membership.png'});await projectChoice.check();await projectChoice.uncheck();await page.getByRole('button',{name:'应用归属',exact:true}).click();await page.getByRole('alertdialog').waitFor({state:'hidden'});
       assert.equal(unwrap(await call('notes.search',{query:'',collectionId:project.id})).items.length,0,'batch removal clears membership and retains the notes');assert.equal(unwrap(await call('notes.search',{query:''})).items.length,2);
@@ -325,7 +356,39 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByRole('button',{name:'查看笔记集：资料分组 28',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.list-item').length===1);
       assert.equal(await page.getByRole('textbox',{name:'搜索笔记',exact:true}).inputValue(),'');assert.equal(await page.getByLabel('笔记查看范围',{exact:true}).inputValue(),searchGroup.id);
       assert.equal(await page.locator('.list-item').getAttribute('title'),searchNote.title);
-      assert.deepEqual(errors,[]);console.log('NOTE_CATALOG_PASS: collection creation, new-note inheritance, multiple memberships, date/keyword intersection, range persistence, bounded group search, narrow popover, batch selection/mixed removal and deletion preserving notes');return;
+      await page.getByLabel('笔记查看范围',{exact:true}).selectOption('all');
+      await page.waitForFunction(()=>document.querySelectorAll('.list-item').length===2);
+      const organizer=page.locator('main').getByRole('region',{name:'笔记批量操作',exact:true});
+      await organizer.waitFor({state:'hidden'});
+      const selectedNote=page.getByRole('checkbox',{name:`选择笔记：${searchNote.title}`,exact:true});
+      await selectedNote.check();
+      assert.ok(await page.getByLabel('选择当前列表全部笔记',{exact:true}).evaluate(node=>node.indeterminate));
+      await organizer.getByRole('button',{name:'取消选择',exact:true}).click();
+      await selectedNote.waitFor({state:'detached'});
+      await organizer.waitFor({state:'hidden'});
+      await page.setViewportSize({width:940,height:640});
+      await page.screenshot({path:'.cache/note-list-default-940.png'});
+      await selectionToggle.click();
+      assert.equal(await selectedNote.isChecked(),false);
+      await page.getByLabel('选择当前列表全部笔记',{exact:true}).check();
+      for(const width of [940,1280]){
+        await page.setViewportSize({width,height:640});
+        assert.ok(await organizer.evaluate(node=>{
+          const actions=[...node.querySelectorAll('.actions button')].map(button=>button.getBoundingClientRect());
+          return node.scrollWidth<=node.clientWidth&&actions.length===3&&actions.every(action=>Math.abs(action.top-actions[0].top)<1);
+        }));
+        await page.screenshot({path:`.cache/note-batch-selection-${width}.png`});
+      }
+      await organizer.getByRole('button',{name:'删除所选',exact:true}).click();
+      const deleteBatch=page.getByRole('alertdialog',{name:'永久删除选中的 2 篇笔记？',exact:true});
+      await deleteBatch.getByRole('button',{name:'取消',exact:true}).click();
+      assert.equal(await page.getByLabel('选择当前列表全部笔记',{exact:true}).isChecked(),true);
+      await organizer.getByRole('button',{name:'删除所选',exact:true}).click();
+      await deleteBatch.getByRole('button',{name:'确认删除',exact:true}).click();
+      await page.getByRole('status').filter({hasText:'已删除 2 篇笔记'}).waitFor();
+      await organizer.waitFor({state:'hidden'});
+      assert.deepEqual(unwrap(await call('notes.search',{query:''})).items,[]);
+      assert.deepEqual(errors,[]);console.log('NOTE_CATALOG_PASS: collection management, narrow batch controls, mixed memberships, confirmed bulk deletion and preserved selection on cancel');return;
     }
     if(process.env.INKNOTE_CROSS_FEATURE==='1') {
       await page.getByRole('button',{name:'加载更多笔记',exact:true}).click();
@@ -367,7 +430,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByRole('button',{name:'预览效果',exact:true}).click();await page.getByAltText('已生成的笔记图片',{exact:true}).waitFor();
       assert.equal(await page.getByRole('button',{name:'收起预览',exact:true}).count(),1);
       await page.getByRole('button',{name:'收起预览',exact:true}).click();assert.equal(await page.getByAltText('已生成的笔记图片',{exact:true}).count(),0);
-      assert.equal(await page.getByRole('checkbox',{name:'选择素材 1',exact:true}).isChecked(),false,'the previewed material can be used without checking it');
+      assert.equal(await page.getByRole('checkbox',{name:'选择素材 1',exact:true}).count(),0,'the previewed material can be used without entering batch selection');
       await page.getByRole('button',{name:'写入笔记',exact:true}).click();
       const writeMenu=page.getByRole('menu',{name:'写入笔记',exact:true});await writeMenu.waitFor();
       assert.equal(await page.locator('.basket-footer>.actions>button').count(),1,'the footer has a grouping icon beside the unified write menu');
@@ -461,6 +524,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByRole('button',{name:'设置素材集',exact:true}).click();
       await assertMembershipLayout(page,'material-membership-aligned');
       await page.getByRole('checkbox',{name:'归属素材集：课程图片',exact:true}).check();await page.getByRole('button',{name:'应用归属',exact:true}).click();await page.getByRole('alertdialog').waitFor({state:'hidden'});
+      await page.locator('.sidebar-header').getByRole('button',{name:'批量选择',exact:true}).click();
       await page.locator('.select-page input').check();await page.getByRole('button',{name:'设置素材集',exact:true}).click();
       assert.equal(await page.getByRole('checkbox',{name:'归属素材集：课程图片',exact:true}).evaluate(n=>n.indeterminate),true);
       await assertMembershipLayout(page,'material-membership-mixed');
@@ -616,14 +680,18 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
         assert.ok(frame.frame-frame.picture<=3,'material frame follows the canvas zoom');
       }
       await page.getByLabel('画布缩放',{exact:true}).selectOption('1');
+      const selectionToggle=page.locator('.sidebar-header').getByRole('button',{name:'批量选择',exact:true});
       for(const width of [940,1280,1920]){
         const height=width===940?640:860;await page.setViewportSize({width,height});
         assert.ok(await page.locator('.basket-content').evaluate(node=>node.scrollWidth<=node.clientWidth),'basket panes must fit the window');
         assert.ok(await page.locator('.sidebar-basket-content').evaluate(node=>node.scrollWidth<=node.clientWidth),'the compact material controls fit the shared sidebar');
         assert.ok(await page.locator('.material-card').first().evaluate(node=>node.scrollWidth<=node.clientWidth),'long names stay inside the sidebar card');
+        assert.equal(await page.locator('.material-list input[type=checkbox]').count(),0);
+        await selectionToggle.click();
         assert.ok(await page.locator('.material-card-title').first().evaluate(node=>{
           const input=node.querySelector('input').getBoundingClientRect(),name=node.querySelector('.quiet').getBoundingClientRect();return Math.abs(input.y+input.height/2-name.y-name.height/2)<2;
         }),'material names remain aligned with their selection checkbox');
+        await selectionToggle.click();
         assert.ok(await page.locator('.basket-heading').evaluate(node=>node.scrollWidth<=node.clientWidth),'long names stay inside the detail heading');
         const rightPane=await page.locator('.basket-content').evaluate(node=>({width:node.getBoundingClientRect().width,detail:node.querySelector('.material-detail').getBoundingClientRect().width}));
         assert.ok(Math.abs(rightPane.width-rightPane.detail)<2,'the material editor occupies the full workspace width');
@@ -663,8 +731,13 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const used=page.locator('.material-card').filter({has:page.locator('.material-usage.used')});
       const unused=page.locator('.material-card').filter({has:page.locator('.material-usage.unused')});
       assert.equal(await used.getByRole('button',{name:'删除素材',exact:true}).isDisabled(),true);
+      assert.equal(await page.locator('.material-list input[type=checkbox]').count(),0);
+      await selectionToggle.click();
       await page.locator('.select-page input').check();assert.equal(await page.getByRole('button',{name:'删除所选',exact:true}).isDisabled(),true);
-      await page.getByRole('button',{name:'取消选择',exact:true}).click();assert.equal(await page.getByRole('button',{name:'写入笔记',exact:true}).count(),1,'the current preview remains usable after clearing batch selection');await page.locator('.select-page input').check();
+      await page.getByRole('button',{name:'取消选择',exact:true}).click();
+      assert.equal(await page.locator('.material-list input[type=checkbox]').count(),0);
+      assert.equal(await page.getByRole('button',{name:'写入笔记',exact:true}).count(),1,'the current preview remains usable after leaving batch selection');
+      await selectionToggle.click();await page.locator('.select-page input').check();
       await page.screenshot({path:'.cache/material-usage.png'});
       await unused.getByRole('button',{name:'删除素材',exact:true}).click();
       await page.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.locator('.material-card').count(),2);
@@ -807,6 +880,18 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const source=document.querySelector('.cm-scroller'),preview=document.querySelector('.preview>article');
       return [source,preview].map(node=>({top:node.scrollTop,max:node.scrollHeight-node.clientHeight}));
     });
+    const bottomGaps=()=>page.evaluate(()=>{
+      const source=document.querySelector('.cm-scroller'),preview=document.querySelector('.preview>article');
+      const bottomGap=(scroller,last)=>scroller.getBoundingClientRect().top+scroller.clientHeight-last.getBoundingClientRect().bottom;
+      const last=preview.lastElementChild;
+      return {
+        editor:bottomGap(source,source.querySelector('.cm-line:last-child')),
+        preview:bottomGap(preview,last),
+        editorPadding:getComputedStyle(source.querySelector('.cm-content')).paddingBottom,
+        previewPadding:getComputedStyle(preview).paddingBottom,
+        lastMargin:getComputedStyle(last).marginBottom,
+      };
+    });
     const waitForScrollAgreement=()=>page.evaluate(async()=>{
       let previous,stable=0;
       for(let frame=0;frame<180;frame++){
@@ -843,16 +928,30 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
         await page.evaluate(ratio=>{const preview=document.querySelector('.preview>article');preview.scrollTop=ratio*(preview.scrollHeight-preview.clientHeight)},ratio);
         await waitForScrollAgreement();
         assert.ok((await scrollPositions()).every(position=>Math.abs(position.top/position.max-ratio)<.005),'programmatic reflection must not move the pane being read');
+        if(ratio===1){
+          const gaps=await bottomGaps();
+          assert.ok([gaps.editor,gaps.preview].every(gap=>gap>=-1&&gap<=24),`scrolling to the end keeps the last content near the bottom of both panes: ${JSON.stringify(gaps)}`);
+        }
       }
       const settled=await scrollPositions();await page.evaluate(()=>new Promise(resolve=>{let frames=0;const frame=()=>++frames===12?resolve():requestAnimationFrame(frame);requestAnimationFrame(frame)}));
       const after=await scrollPositions();assert.ok(after.every((position,index)=>Math.abs(position.top-settled[index].top)<=2),`synchronized panes should settle without a scroll feedback loop: ${JSON.stringify({width,settled,after})}`);
       await page.screenshot({path:`.cache/note-scroll-sync-${width}.png`});
     }
+    const assertStandaloneEnd=async(selector,lastSelector)=>{
+      const scroller=page.locator(selector);
+      await scroller.hover();await page.mouse.wheel(0,50000);
+      await page.waitForFunction(({selector,lastSelector})=>{
+        const node=document.querySelector(selector),last=node?.querySelector(lastSelector);
+        return last&&node.scrollHeight-node.clientHeight>0&&node.scrollTop>=node.scrollHeight-node.clientHeight-1;
+      },{selector,lastSelector});
+      const gap=await scroller.evaluate((node,lastSelector)=>node.getBoundingClientRect().top+node.clientHeight-node.querySelector(lastSelector).getBoundingClientRect().bottom,lastSelector);
+      assert.ok(gap>=-1&&gap<=24,`${selector} leaves only a small gap after the last content: ${gap}px`);
+    };
     await page.getByRole('button',{name:'编辑源码',exact:true}).click();
     assert.equal(await page.locator('.preview>article').count(),0,'single-pane editing has no synchronized preview');
-    await page.locator('.cm-scroller').hover();await page.mouse.wheel(0,-300);
+    await assertStandaloneEnd('.cm-scroller','.cm-line:last-child');
     await page.getByRole('button',{name:'笔记预览',exact:true}).click();
-    await page.locator('.composition-preview').hover();await page.mouse.wheel(0,320);
+    await assertStandaloneEnd('.composition-preview','article>.composition-block:last-child>:last-child');
     await page.getByRole('button',{name:'分屏显示',exact:true}).click();await waitForScrollAgreement();
     await page.getByRole('button',{name:'新建笔记',exact:true}).click();
     await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();

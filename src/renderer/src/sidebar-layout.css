@@ -1,13 +1,18 @@
 .app-frame{display:flex;flex-direction:column;height:100vh;min-width:0;overflow:hidden}
 .app-frame>.app-shell{height:auto;min-height:0;flex:1}
-.workspace-header{height:48px;flex-shrink:0;display:flex;align-items:center;justify-content:flex-start;gap:20px;padding:0 12px;background:#eceee5;border-bottom:1px solid #d9dfd1;color:#63765a}
-.app-brand{display:flex;align-items:center;gap:9px;flex-shrink:0}
-.app-brand>span{display:grid;place-items:center;width:28px;height:30px;font:italic bold 24px Georgia,serif;color:#fffefa;background:#355c46;border-radius:7px}
-.app-brand>strong{font:600 20px Georgia,serif;letter-spacing:-.4px;color:#355c46}
-.workspace-header>button{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 9px;font-size:13px;color:#56734b;white-space:nowrap}
-.workspace-header>button .ui-icon{width:16px;height:16px}
-.workspace-header>button:hover{background:#dde6d4}
-.workspace-header>.desktop-status-warning{margin-left:auto;color:#8b6f3d;background:#f8f2e5;border:1px solid #e5dcc5;border-radius:6px}
+.workspace-header{--ink-titlebar-x:env(titlebar-area-x,0px);--ink-titlebar-width:env(titlebar-area-width,100%);height:max(40px,env(titlebar-area-height,40px));flex-shrink:0;background:#eceee5;border-bottom:1px solid #d9dfd1;color:#63765a}
+.workspace-titlebar{height:100%;width:var(--ink-titlebar-width);margin-left:var(--ink-titlebar-x);display:flex;align-items:center;gap:14px;padding:0 12px;user-select:none;-webkit-app-region:drag;app-region:drag}
+.app-frame>.welcome h1{font:500 24px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+.app-brand{display:grid;place-items:center;flex-shrink:0;width:22px;height:22px;font:italic bold 17px/1 Georgia,serif;color:#fffefa;background:#355c46;border-radius:5px}
+.workspace-titlebar>button{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 9px;font-size:13px;color:#56734b;white-space:nowrap;-webkit-app-region:no-drag;app-region:no-drag}
+.workspace-titlebar>button .ui-icon{width:16px;height:16px}
+.workspace-titlebar>button:hover{background:#dde6d4}
+.workspace-titlebar .workspace-menu{-webkit-app-region:no-drag;app-region:no-drag}
+.workspace-menu-trigger{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 9px;font-size:13px;color:#48643f;white-space:nowrap}
+.workspace-menu-trigger .ui-icon{width:16px;height:16px}
+.workspace-menu-trigger:hover,.workspace-menu-trigger[aria-expanded=true]{background:#dde6d4}
+.workspace-menu .action-menu-items{left:0;right:auto;min-width:196px;z-index:35}
+.workspace-titlebar>.desktop-status-warning{margin-left:auto;color:#8b6f3d;background:#f8f2e5;border:1px solid #e5dcc5;border-radius:6px}
 .workspace-sidebar{width:304px;padding:0;display:grid;grid-template-columns:52px minmax(0,1fr);min-height:0;background:#f0f0e7}
 .activity-bar{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 0;background:#e5e9de;border-right:1px solid #d9e0d0;min-height:0}
 .activity-bar button{position:relative;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;width:38px;height:42px;padding:9px;color:#718366;flex-shrink:0}
@@ -22,6 +27,10 @@
 .sidebar-panel .sidebar-panel-title{font-size:14px;font-weight:500;color:#526c48}
 .sidebar-panel-tools{display:flex;gap:2px;margin-left:auto}
 .sidebar-panel-tools>.sidebar-icon-button{width:29px;height:29px;padding:6px;flex-shrink:0}
+.sidebar-selection-slot{display:flex}
+.sidebar-panel-tools button.batch-selection-toggle{width:29px;height:29px;flex-basis:29px}
+button.batch-selection-toggle[aria-pressed=true]{color:var(--ink-accent);background:#dfe9d6}
+button.batch-selection-toggle:focus-visible,.select-page input:focus-visible,.note-select-hit input:focus-visible,.material-card-title input:focus-visible{outline:2px solid var(--ink-accent);outline-offset:2px}
 .sidebar-panel .sidebar-search{margin:0 12px 14px;min-height:36px}
 .workspace-sidebar .sidebar-section-title{padding:0 14px;margin:2px 0 0;min-height:26px}
 .workspace-sidebar .sidebar-scroll{margin:8px 0 0;padding:0 6px 12px;flex:1;min-height:0}

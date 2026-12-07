@@ -27,6 +27,16 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
     await sharp(bytes, { limitInputPixels: 32_000_000 }).stats();
     return { width: metadata.width!, height: metadata.height!, mime: `image/${metadata.format}` };
   }
+  function registerExternal(ref: string, image: { width: number; height: number; mime: string }, modified: number) {
+    const id = randomUUID();
+    db.prepare('INSERT INTO assets(id,relative_path,width,height,mime) VALUES (?,?,?,?,?)')
+      .run(id, ref, image.width, image.height, image.mime);
+    db.prepare(`INSERT INTO materials(id,original_asset_id,in_basket,basket_order,created_at,name)
+      VALUES (?,?,0,(SELECT COALESCE(MAX(basket_order),0)+1 FROM materials),?,?)`)
+      .run(id, id, Math.max(0, Math.trunc(modified)), basename(ref, extname(ref)));
+    db.prepare('UPDATE assets SET material_id=? WHERE id=?').run(id, id);
+    return id;
+  }
   async function* imagePaths(ref = 'assets'): AsyncGenerator<string> {
     let entries;
     try { entries = await readdir(await files.path(ref, 'assets'), { withFileTypes: true }); }
@@ -61,14 +71,7 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
         if (writing.has(ref)) { next.delete(ref); continue; }
         const current = byPath.get(ref) as AssetRecord | undefined;
         if (current) db.prepare('UPDATE assets SET width=?,height=?,mime=? WHERE id=?').run(image.width, image.height, image.mime, current.id);
-        else db.transaction(() => {
-          const id = randomUUID();
-          db.prepare('INSERT INTO assets(id,relative_path,width,height,mime) VALUES (?,?,?,?,?)').run(id, ref, image.width, image.height, image.mime);
-          db.prepare(`INSERT INTO materials(id,original_asset_id,in_basket,basket_order,created_at,name)
-            VALUES (?,?,0,(SELECT COALESCE(MAX(basket_order),0)+1 FROM materials),?,?)`)
-            .run(id, id, Math.max(0, Math.trunc(info.mtimeMs)), basename(ref, extname(ref)));
-          db.prepare('UPDATE assets SET material_id=? WHERE id=?').run(id, id);
-        })();
+        else db.transaction(registerExternal)(ref, image, info.mtimeMs);
       } catch { /* Unsupported or incomplete files are reconsidered when they change. */ }
     }
     const changed = next.size !== revisions.size || [...next].some(([ref, revision]) => revisions.get(ref) !== revision);
@@ -91,6 +94,8 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
     inspect,
     discover,
     resolveLink,
+    validateImage,
+    registerExternal,
     assetRef: (assetId: string) => find(assetId)?.relative_path,
     async cropCaptured(bytes: Buffer, selection: RectPx): Promise<Buffer> {
       if (bytes.length > 20 * 1024 * 1024) throw new Error('IMAGE_TOO_LARGE');

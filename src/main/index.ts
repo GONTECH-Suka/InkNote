@@ -7,6 +7,7 @@ import writeFileAtomic from 'write-file-atomic';
 import { commandSchemas, type Command } from '../shared/commands';
 import type { NoteMenuAction, RuntimeState } from '../shared/bridge';
 import type { AssetView, Result } from '../shared/contracts';
+import { folderImportConfirm, folderImportId } from '../shared/folder-import';
 import { createCaptureWindow, type ServiceCommand } from './capture-window';
 import { captureConfirmSchema, captureFinishSchema, captureIdSchema, captureContextSchema } from '../shared/capture';
 import { imageHeaders, rendererOrigin } from './resource-policy';
@@ -34,6 +35,8 @@ let permitClose = false;
 let root: string | null = null;
 let restarts = 0;
 let choosingLibrary = false;
+let choosingImportFolder = false;
+let folderImportWork: Promise<unknown> | undefined;
 let serviceAttempt = 0;
 let modelSettings: ReturnType<typeof createEditorPreferences> | null = null;
 let captureWindows: ReturnType<typeof createCaptureWindow> | null = null;
@@ -79,6 +82,10 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
         if (message.epoch === state.libraryEpoch && Array.isArray(message.noteIds)) window?.webContents.send('inknote:notes:changed', { epoch: message.epoch, noteIds: message.noteIds });
         return;
       }
+      if (message.type === 'folderImportProgress') {
+        if (requests.has(message.requestId)) window?.webContents.send('inknote:runtime:folderImportProgress', { epoch, progress: message.progress });
+        return;
+      }
       if (message.type === 'modelRuntimeRequest') {
         void (async () => {
           try {
@@ -116,10 +123,21 @@ function sendCommand(command: ServiceCommand, payload: unknown, ownerId = window
   if (!worker || !state.libraryEpoch || !window) return Promise.resolve(error('SERVICE_UNAVAILABLE'));
   const requestId = randomUUID();
   return new Promise(resolveResponse => {
-    const timer = setTimeout(() => { requests.delete(requestId); resolveResponse(error('COMMAND_RESULT_UNKNOWN')); }, command === 'backupWorkspace' ? 600_000 : 30_000);
+    const timeout = command === 'backupWorkspace' ? 600_000 : command === 'prepareFolderImport' || command === 'confirmFolderImport' ? 1_800_000 : 30_000;
+    const timer = setTimeout(() => { requests.delete(requestId); resolveResponse(error('COMMAND_RESULT_UNKNOWN')); }, timeout);
     requests.set(requestId, { resolve: resolveResponse, timer });
     worker!.postMessage({ requestId, epoch: state.libraryEpoch, owner: String(ownerId), command, payload });
   });
+}
+async function runFolderImport(command: 'prepareFolderImport' | 'confirmFolderImport', payload: unknown, owner: number) {
+  const work = sendCommand(command, payload, owner);
+  folderImportWork = work;
+  try { return await work; } finally { if (folderImportWork === work) folderImportWork = undefined; }
+}
+async function finishFolderImport(cancel: boolean) {
+  if (!worker || !folderImportWork && !cancel) return;
+  if (cancel) await sendCommand('cancelFolderImport', null);
+  await folderImportWork;
 }
 async function boot() {
 await app.whenReady();
@@ -277,10 +295,11 @@ ipcMain.handle('inknote:desktop:showWindow', event => { authorize(event); deskto
 ipcMain.handle('inknote:desktop:retryScreenshotShortcut', event => { authorize(event); return desktopShell!.retryScreenshotShortcut(); });
 ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   authorize(event);
-  if (choosingLibrary || captureWindows?.isActive()) return error('CAPTURE_BUSY');
+  if (choosingLibrary || choosingImportFolder || captureWindows?.isActive()) return error('CAPTURE_BUSY');
   choosingLibrary = true;
   const previousRoot = root; let settingsTouched = false;
   try {
+    await finishFolderImport(true);
     const picked = await dialog.showOpenDialog(window!, { title: root ? t('更换 InkNote 工作区') : t('选择 InkNote 本地笔记库目录'), properties: ['openDirectory', 'createDirectory'] });
     if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(picked.filePaths[0]);
@@ -306,15 +325,53 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
 });
 ipcMain.handle('inknote:runtime:backupLibrary', async event => {
   authorize(event);
-  if (choosingLibrary || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
+  if (choosingLibrary || choosingImportFolder || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
   if (!root || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
   choosingLibrary = true;
   try {
+    await finishFolderImport(false);
     const selected = await dialog.showSaveDialog(window!, { title: t('备份当前工作区'), defaultPath: `InkNote-${new Date().toISOString().slice(0,10)}.inknote`, filters: [{ name: t('InkNote 工作区备份'), extensions: ['inknote'] }] });
     if (selected.canceled || !selected.filePath) return error('CANCELLED');
     return await sendCommand('backupWorkspace', { destination: selected.filePath });
   } catch { return error('BACKUP_FAILED'); }
   finally { choosingLibrary = false; }
+});
+ipcMain.handle('inknote:runtime:chooseImportFolder', async (event, epoch: unknown) => {
+  authorize(event);
+  if (!root || state.state !== 'ready' || state.libraryEpoch !== epoch) return error('LIBRARY_EPOCH_CHANGED');
+  if (choosingLibrary || choosingImportFolder || folderImportWork || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
+  choosingImportFolder = true;
+  try {
+    const picked = await dialog.showOpenDialog(window!, { title: t('选择笔记来源文件夹'), properties: ['openDirectory'] });
+    if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
+    if (state.libraryEpoch !== epoch || event.sender.isDestroyed() || event.sender.mainFrame !== event.senderFrame) return error('LIBRARY_EPOCH_CHANGED');
+    const selected = resolve(picked.filePaths[0]);
+    const within = (base: string) => { const ref = relative(base, selected); return ref !== '..' && !ref.startsWith(`..${sep}`) && !isAbsolute(ref); };
+    if (within(app.getPath('userData')) || app.isPackaged && within(dirname(app.getPath('exe')))) return error('FOLDER_IMPORT_SOURCE_INVALID');
+    choosingImportFolder = false;
+    return await runFolderImport('prepareFolderImport', selected, event.sender.id);
+  } catch { return error('FOLDER_IMPORT_SOURCE_UNREADABLE'); }
+  finally { choosingImportFolder = false; }
+});
+ipcMain.handle('inknote:runtime:confirmFolderImport', (event, epoch: unknown, payload: unknown) => {
+  authorize(event);
+  const input = folderImportConfirm.safeParse(payload);
+  if (!input.success) return error('INVALID_COMMAND');
+  if (state.state !== 'ready' || state.libraryEpoch !== epoch) return error('LIBRARY_EPOCH_CHANGED');
+  if (choosingLibrary || choosingImportFolder || folderImportWork) return error('WORKSPACE_BUSY');
+  return runFolderImport('confirmFolderImport', input.data, event.sender.id);
+});
+ipcMain.handle('inknote:runtime:cancelFolderImport', async (event, epoch: unknown, id: unknown, wait: unknown) => {
+  authorize(event);
+  const input = folderImportId.optional().safeParse(id);
+  if (!input.success) return error('INVALID_COMMAND');
+  if (state.state !== 'ready' || state.libraryEpoch !== epoch) return error('LIBRARY_EPOCH_CHANGED');
+  if (wait === true && input.data === undefined) {
+    if (choosingImportFolder) return error('WORKSPACE_BUSY');
+    await finishFolderImport(true);
+    return { ok: true, value: undefined };
+  }
+  return sendCommand('cancelFolderImport', input.data ?? null, event.sender.id);
 });
 ipcMain.handle('inknote:runtime:chooseNoteFile', async event => {
   authorize(event); const selectedRoot = root, epoch = state.libraryEpoch;
@@ -343,10 +400,11 @@ ipcMain.handle('inknote:runtime:chooseWorkspaceImage', async event => {
 });
 ipcMain.handle('inknote:runtime:importLibrary', async event => {
   authorize(event);
-  if (choosingLibrary || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
+  if (choosingLibrary || choosingImportFolder || captureWindows?.isActive()) return error('WORKSPACE_BUSY');
   choosingLibrary = true;
   const previousRoot = root; let settingsTouched = false;
   try {
+    await finishFolderImport(true);
     const source = await dialog.showOpenDialog(window!, { title: t('选择工作区备份'), properties: ['openFile'], filters: [{ name: t('InkNote 工作区备份'), extensions: ['inknote'] }] });
     if (source.canceled || !source.filePaths.length) return error('CANCELLED');
     const target = await dialog.showOpenDialog(window!, { title: t('选择一个新的空文件夹'), properties: ['openDirectory', 'createDirectory'] });
@@ -397,7 +455,7 @@ ipcMain.handle('inknote:runtime:getGenerationImageUrl', async (event, input) => 
   const cap = randomUUID(); previewCapabilities.set(cap, { epoch: state.libraryEpoch!, windowId: event.sender.id, previewId: input.previewId, imageId: input.imageId, expires: Date.now() + 300000 });
   return { ok: true, value: { url: `app://inknote/previews/${input.previewId}/${input.imageId}?cap=${cap}` } };
 });
-ipcMain.handle('inknote:runtime:confirmClose', event => { authorize(event); return desktopShell?.confirmQuit() ?? false; });
+ipcMain.handle('inknote:runtime:confirmClose', async event => { authorize(event); await finishFolderImport(true); return desktopShell?.confirmQuit() ?? false; });
 ipcMain.handle('inknote:command', async (event, message) => {
   authorize(event, true);
   if (!message || message.epoch !== state.libraryEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
@@ -453,6 +511,10 @@ try {
 window = new BrowserWindow({ width: 1280, height: 860, minWidth: 940, minHeight: 640,
   icon: nativeImage.createFromPath(appIcon),
   title: 'InkNote', backgroundColor: '#f7f5ef', show: !testMode,
+  ...(process.platform === 'win32' ? {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { height: 40, color: '#eceee5', symbolColor: '#304538' },
+  } : {}),
   webPreferences: { preload: join(__dirname, '../preload/index.js'), session: partition,
     sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
 });

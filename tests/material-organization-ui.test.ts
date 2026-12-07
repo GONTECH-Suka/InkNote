@@ -41,7 +41,7 @@ test('selected materials open the send confirmation without a note and the resul
       value(await p.api.materials.updateAnnotations({ materialId: item.id, expectedEditSeq: 0, source: {}, annotations: { schemaVersion: 1,
         crops: [], items: [{ id: crypto.randomUUID(), kind: 'question', text: `第 ${index + 1} 张图的问题` }] } }));
     }
-    await p.click('打开素材篮');
+    await p.click('打开素材篮'); await p.click('批量选择');
     for (const index of [1, 2]) await act(async () => p.host.querySelector<HTMLInputElement>(`[aria-label="选择素材 ${index}"]`)!.click());
     expect(p.button('AI整理')).toBeDefined();
     await p.click('AI整理');
@@ -89,7 +89,7 @@ test('responses with duplicate or unapproved labels never get attached to the wr
     { label: '素材 3', markdown: '未发送素材的回答。' },
   ]);
   try {
-    await p.click('打开素材篮');
+    await p.click('打开素材篮'); await p.click('批量选择');
     for (const index of [1, 2]) await act(async () => p.host.querySelector<HTMLInputElement>(`[aria-label="选择素材 ${index}"]`)!.click());
     await p.click('AI整理'); await p.click('发送并生成');
     await p.wait(() => Boolean(p.button('写入新笔记')));
@@ -106,7 +106,7 @@ test('responses with duplicate or unapproved labels never get attached to the wr
 test('discarding a review preserves the material basket and deselected source groups are left out of the new note request', async () => {
   const restore = installBrowserCanvas(), { p, requests } = await fixture();
   try {
-    await p.click('打开素材篮');
+    await p.click('打开素材篮'); await p.click('批量选择');
     for (const index of [1, 2]) await act(async () => p.host.querySelector<HTMLInputElement>(`[aria-label="选择素材 ${index}"]`)!.click());
     await p.click('AI整理');
     await p.click('关闭素材整理');
@@ -157,7 +157,7 @@ test('only the approved questions are mapped to their images, and the exact requ
       } }));
     }
     const check = (label: string) => act(async () => p.host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!.click());
-    await p.click('打开素材篮'); await check('选择素材 1'); await check('选择素材 2');
+    await p.click('打开素材篮'); await p.click('批量选择'); await check('选择素材 1'); await check('选择素材 2');
     await p.click('AI整理'); await p.click('返回选择'); await p.click('清空');
     await check('发送图片 image_1'); await check('发送图片 image_2');
     await act(async () => p.host.querySelectorAll<HTMLInputElement>('[aria-label="选择发送内容：用户问题"]')[1].click());

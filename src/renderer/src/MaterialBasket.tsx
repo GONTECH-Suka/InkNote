@@ -20,6 +20,7 @@ import { MaterialCollectionControls, MaterialMembershipDialog } from './Material
 import type { MaterialCollection, MaterialSearchFilter } from '../../shared/materials';
 import './material-catalog.css';
 import { materialNameMaxLength, normalizeMaterialName } from '../../shared/materials';
+import { BatchSelectionButton } from './BatchSelectionButton';
 
 export interface BasketHandle { flush(): Promise<void> }
 export interface PreparedMaterialNote { seedId: string; insertionMarkdown: string }
@@ -28,8 +29,9 @@ function read<T>(result: Result<T>): T { return resultValue(result, t('素材操
 export const MaterialBasket = forwardRef<BasketHandle, {
   view?: MaterialBrowserView; onViewChange?(view: MaterialBrowserView): void;
   onUse(seed: PreparedMaterialNote, target?: MaterialNoteTarget): Promise<void>; initialMaterialId?: string; retainedAssetIds?: string[]; currentNote?: CurrentMaterialNote; onBusyChange?(busy: boolean): void; sidebarTarget?: HTMLDivElement | null;
+  selectionTarget?: HTMLDivElement | null;
   onOrganize?(seed: PreparedMaterialNote): Promise<void>;
-}>(function MaterialBasket({ onUse, onOrganize, initialMaterialId, retainedAssetIds = [], currentNote, onBusyChange, sidebarTarget, view: controlledView, onViewChange }, ref) {
+}>(function MaterialBasket({ onUse, onOrganize, initialMaterialId, retainedAssetIds = [], currentNote, onBusyChange, sidebarTarget, selectionTarget, view: controlledView, onViewChange }, ref) {
   const [localView, setLocalView] = useState(emptyMaterialView), view = controlledView ?? localView;
   const [groups, setGroups] = useState<MaterialCollection[]>([]), [memberships, setMemberships] = useState<MaterialSnapshot[] | null>(null);
   const [queryDraft, setQueryDraft] = useState(view.query), [addedId, setAddedId] = useState<string>();
@@ -40,6 +42,8 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   function commitView(next: MaterialBrowserView) { latestView.current = next; setLocalView(next); onViewChange?.(next); setQueryDraft(next.query); }
   const [rows, setRows] = useState<MaterialSnapshot[]>([]), [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<string[]>([]), [detail, setDetail] = useState<MaterialSnapshot | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const selectionButton = useRef<HTMLButtonElement>(null);
   const [ranges, setRanges] = useState<Record<string, OutputSpec['range']>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [noticeInfo, setNoticeInfo] = useState(false);
@@ -107,6 +111,11 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   function organize(ids: string[]) {
     void run(async () => setMemberships(await Promise.all(ids.map(async materialId => read(await api.materials.get({ materialId }))))));
   }
+  function exitSelection() {
+    setSelecting(false);
+    setSelected([]);
+    selectionButton.current?.focus();
+  }
   const selectedUsed = rows.some(item => selected.includes(item.id) && item.used);
   const useIds = selected.length ? selected : detail ? [detail.id] : [];
   async function prepareMaterials(materialIds: string[]) {
@@ -131,6 +140,8 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   }
   const unavailable = busy || loading;
   const dateLabel = noteDateLabel(view.dateRange);
+  const selectionToggle = <BatchSelectionButton ref={selectionButton} active={selecting} disabled={unavailable || !rows.length && !selecting}
+    onToggle={() => selecting ? exitSelection() : setSelecting(true)} />;
   const directory = <>
     <div className="material-discovery-row"><label className="material-search"><Icon name="search"/><input aria-label={t('搜索素材')} placeholder={t('搜索素材')} value={queryDraft} maxLength={200} disabled={unavailable} onChange={event => setQueryDraft(event.target.value)} />{queryDraft && <button type="button" aria-label={t('清除素材搜索')} title={t('清除搜索')} disabled={unavailable} onClick={() => void changeView({ ...view, query: '' })}><Icon name="close"/></button>}</label>
       <MaterialFilters view={view} groups={groups} disabled={unavailable} onApply={(next, reportError) => changeView({ ...next, query: queryDraft }, undefined, reportError)}/>
@@ -144,18 +155,23 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     </div>}
     <div className="basket-controls">
       <IconButton icon="refresh" label={t('刷新')} disabled={unavailable} onClick={() => void run(load)} />
+      {selectionTarget === undefined && selectionToggle}
       <button className="basket-paste" disabled={unavailable} onClick={() => void run(async () => {
         const result = await api.runtime.importClipboard(materialCaptureContext(latestView.current));
         if (!result.ok && result.error.code === 'CLIPBOARD_IMAGE_EMPTY') { setNoticeInfo(true); setNotice(userMessage(result.error.code)); return; }
         await focusAdded(read(result).materialId);
       })}><Icon name="clipboard" />{t('粘贴图片')}</button>
     </div>
-    <div className="material-list" aria-label={t('素材列表')}>
-      <label className="select-page"><input type="checkbox" checked={rows.length > 0 && selected.length === rows.length} disabled={unavailable || !rows.length} onChange={event => setSelected(event.target.checked ? rows.map(item => item.id) : [])} />{t('全选当前页（')}{rows.length}{t(' 项）')}</label>
+    <div className="material-list" aria-label={t('素材列表')} onKeyDown={event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && selecting && !unavailable) { event.preventDefault(); exitSelection(); }
+    }}>
+      {selecting && rows.length > 0 && <label className="select-page"><input type="checkbox" checked={selected.length === rows.length}
+        ref={node => { if (node) node.indeterminate = selected.length > 0 && selected.length < rows.length; }}
+        disabled={unavailable} onChange={event => setSelected(event.target.checked ? rows.map(item => item.id) : [])} />{t('全选当前页（')}{rows.length}{t(' 项）')}</label>}
       {!rows.length && <p className="empty">{loading ? t('正在读取素材…') : t('没有符合条件的素材')}</p>}
       {rows.map((material, index) => <div className={`material-card ${detail?.id === material.id ? 'selected' : ''}${selected.includes(material.id) ? ' is-checked' : ''}`} key={material.id} data-material-id={material.id}>
         <div className="material-thumbnail"><SafeImage source={`../assets/${material.originalAssetId}.png`} alt="" loading="lazy" /><button className="material-thumbnail-open" aria-label={t('预览素材 {{1}}', { 1: index + 1 })} aria-description={material.name} title={material.name} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))} /></div>
-        <div className="material-card-title"><input aria-label={t('选择素材 {{1}}', { 1: index + 1 })} type="checkbox" checked={selected.includes(material.id)} disabled={unavailable} onChange={event => setSelected(old => event.target.checked ? [...old, material.id] : old.filter(id => id !== material.id))} />
+        <div className="material-card-title">{selecting && <input aria-label={t('选择素材 {{1}}', { 1: index + 1 })} type="checkbox" checked={selected.includes(material.id)} disabled={unavailable} onChange={event => setSelected(old => event.target.checked ? [...old, material.id] : old.filter(id => id !== material.id))} />}
           <button className="quiet" title={material.name} aria-pressed={detail?.id === material.id} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))}>{material.name}</button>
           <span className={`material-usage ${material.used ? 'used' : 'unused'}`}>{material.used ? t('已使用') : t('未使用')}</span></div>
         <p className="muted" title={new Date(material.createdAt).toLocaleString(getLanguage())}>{material.width} × {material.height}<span>{new Date(material.createdAt).toLocaleDateString(getLanguage(), { month: '2-digit', day: '2-digit' })}</span></p>
@@ -172,9 +188,10 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     {!deleting && !choosingNote && !renaming && !memberships && <ErrorPopup message={error} onDismiss={() => setError('')} returnFocus={() => lastAction.current} />}
     {notice && <BasketNotice action={addedId ? { label: t('查看'), onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={`notice:${notice}`} message={notice} informational={noticeInfo} onDismiss={() => setNotice('')} />}
     {sidebarTarget && createPortal(directory, sidebarTarget)}
+    {selectionTarget && createPortal(selectionToggle, selectionTarget)}
     <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`} >{sidebarTarget === undefined && directory}<div className="material-detail">{detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updated => { setDetail(updated); setRows(old => old.map(item => item.id === updated.id ? updated : item)); }} /> : <div className="material-detail-empty"><Icon name="image" /><h2>{t('选择一张图片')}</h2><p>{t('查看、标注，或选中多张写入笔记')}</p></div>}</div></div>
     <footer className="basket-footer"><span>{selected.length ? t('已选择 {{1}} 项{{2}}', { 1: selected.length, 2: selectedUsed ? t(' · 已使用素材不能删除') : '' }) : detail ? t('使用当前图片') : t('选择素材，整理成一篇笔记')}</span>{useIds.length > 0 && <div className="actions"><IconButton icon="folder" label={t('设置素材集')} disabled={unavailable} onClick={() => organize(useIds)} />
-      {selected.length > 0 && <><IconButton icon="close" label={t('取消选择')} disabled={unavailable} onClick={() => setSelected([])} />
+      {selected.length > 0 && <><IconButton icon="close" label={t('取消选择')} disabled={unavailable} onClick={exitSelection} />
       <IconButton icon="trash" label={t('删除所选')} className="danger" disabled={busy || selectedUsed} title={selectedUsed ? t('请取消选择已使用素材后再删除') : t('删除选中的未使用素材')} onClick={() => { setError(''); setDeleting(selected); }} /></>}
       <ActionMenu label={t('写入笔记')} variant={onOrganize ? undefined : 'primary'} upwards disabled={unavailable} items={[
         { label: t('写入新笔记'), icon: 'plus', onClick: () => void run(() => useMaterials()) },

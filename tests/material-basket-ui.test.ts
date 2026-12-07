@@ -48,11 +48,17 @@ test('basket shows reference usage, protects used selections, and confirms unuse
     const usedCard = Array.from(host.querySelectorAll('.material-card')).find(node => node.querySelector('.material-usage')?.textContent === '已使用')!;
     const unusedCard = Array.from(host.querySelectorAll('.material-card')).find(node => node.querySelector('.material-usage')?.textContent === '未使用')!;
     expect(button('删除素材', usedCard).disabled).toBe(true);
+    expect(host.querySelector('.material-list input[type=checkbox]')).toBeNull();
+    await act(async () => button('批量选择').click());
+    expect(button('批量选择').getAttribute('aria-pressed')).toBe('true');
     await act(async () => host.querySelector<HTMLInputElement>('.select-page input')!.click());
     expect(button('写入笔记').disabled).toBe(false);
     expect(button('删除所选').disabled).toBe(true);
     await act(async () => button('取消选择').click());
     expect(button('写入笔记')).toBeUndefined();
+    expect(host.querySelector('.material-list input[type=checkbox]')).toBeNull();
+    expect(document.activeElement).toBe(button('批量选择'));
+    await act(async () => button('批量选择').click());
     expect(host.querySelector<HTMLInputElement>('.select-page input')!.checked).toBe(false);
     await act(async () => host.querySelector<HTMLInputElement>('.select-page input')!.click());
     await act(async () => button('删除素材', unusedCard).click());

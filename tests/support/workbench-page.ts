@@ -47,7 +47,11 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
   const wait = async (check: () => boolean) => { for (let n = 0; n < 300; n++) { await act(async () => { await delay(10); }); if (check()) return; } throw Error(`UI did not settle: ${host.textContent}`); };
   const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === name || b.textContent === name)!;
-  const click = async (name: string) => { await wait(() => Boolean(button(name)) && !button(name).disabled); await act(async () => button(name).click()); };
+  const click = async (name: string) => {
+    if (name === '更换工作区' && !button(name) && button('工作区')) await act(async () => button('工作区').click());
+    await wait(() => Boolean(button(name)) && !button(name).disabled);
+    await act(async () => button(name).click());
+  };
   const editor = () => EditorView.findFromDOM(host.querySelector('.cm-content')!)!;
   await act(async () => root.render(createElement(App)));
   await wait(() => [...host.querySelectorAll<HTMLButtonElement>('.list-item')].some(b => !b.disabled));

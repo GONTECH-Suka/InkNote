@@ -7,7 +7,8 @@ import { createDesktopCapture } from './desktop-capture';
 import { createCapture } from './capture-session';
 import { t } from '../shared/i18n';
 
-export type ServiceCommand = Command | 'discardCaptured' | 'backupWorkspace' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage' | 'locateNoteFile';
+export type ServiceCommand = Command | 'discardCaptured' | 'backupWorkspace' | 'importCaptured' | 'readAsset' | 'inspectAsset' | 'completeImageOutput' | 'readPreviewImage' | 'locateNoteFile' |
+  'prepareFolderImport' | 'confirmFolderImport' | 'cancelFolderImport';
 interface Options {
   session: Session; preload: string; uiUrl: string;
   runtime(): { state: string; libraryEpoch: string | null };

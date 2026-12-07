@@ -15,7 +15,8 @@ async function exists(path: string) {
 
 // Only identifiers belonging to our fixed schema are rewritten; SQL literals,
 // parameters, column names and user data never participate in namespace selection.
-const identifiers = new Set<string>([...workspaceTables, ...`one_target_draft one_target_operation one_image_output collection_members notes_modified_order
+const localTables = ['folder_imports', 'folder_import_files'];
+const identifiers = new Set<string>([...workspaceTables, ...localTables, ...`one_target_draft one_target_operation one_image_output collection_members notes_modified_order
   material_collection_members materials_created_order`.split(/\s+/)]);
 const prefixFor = (id: string) => `w_${id.replaceAll('-', '')}_`;
 
@@ -24,7 +25,7 @@ export async function discardWorkspaceStorage(dataRoot: string, id: string) {
   const raw = new Database(join(dataRoot, 'library.sqlite'));
   try {
     raw.pragma('foreign_keys=OFF'); raw.transaction(() => {
-      for (const table of workspaceTables) raw.exec(`DROP TABLE IF EXISTS ${prefixFor(id)}${table}`);
+      for (const table of [...workspaceTables, ...localTables]) raw.exec(`DROP TABLE IF EXISTS ${prefixFor(id)}${table}`);
       raw.prepare('DELETE FROM inknote_workspaces WHERE id=?').run(id);
     })();
   } finally { raw.close(); }
