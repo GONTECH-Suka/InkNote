@@ -1,0 +1,49 @@
+.inline-notice {
+  --notice-ink: #48634e;
+  --notice-fill: #edf2e9;
+  --notice-border: #dbe5d5;
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  flex-shrink: 0;
+  margin: 12px 0 0;
+  opacity: 1;
+  transform: translateY(0);
+  transition: grid-template-rows 240ms ease, margin-top 240ms ease, opacity 200ms ease, transform 240ms ease;
+}
+.workspace > .inline-notice, .basket-overlay > .inline-notice { margin: 14px 30px 0; }
+.model-config-state > .inline-notice, .folder-import-report > .inline-notice { margin-top: 0; }
+.inline-notice.leaving { grid-template-rows: 0fr; margin-top: 0; opacity: 0; transform: translateY(-10px); pointer-events: none; }
+.inline-notice-clip { min-height: 0; overflow: hidden; }
+.inline-notice-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 11px;
+  border: 1px solid var(--notice-border);
+  border-radius: 7px;
+  color: var(--notice-ink);
+  background: var(--notice-fill);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.inline-notice.info { --notice-ink: var(--ink-text-muted); --notice-fill: var(--ink-paper); --notice-border: var(--ink-border); }
+.inline-notice.warning { --notice-ink: #705a32; --notice-fill: #f8f1df; --notice-border: #e7d9b3; }
+.inline-notice.deletion { --notice-ink: var(--ink-danger); --notice-fill: #f7ece8; --notice-border: #e7cdc4; }
+.inline-notice .ui-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.inline-notice-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inline-notice button {
+  min-height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.inline-notice-action { flex-shrink: 0; padding: 2px 6px; white-space: nowrap; }
+.inline-notice-dismiss { display: grid; place-items: center; flex: 0 0 24px; width: 24px; padding: 0; margin-inline-start: auto; }
+.inline-notice-dismiss .ui-icon { opacity: .75; }
+.inline-notice button:hover { background: color-mix(in srgb, var(--notice-ink) 9%, transparent); }
+.inline-notice button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.inline-notice-dismiss:hover .ui-icon, .inline-notice-dismiss:focus-visible .ui-icon { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .inline-notice { transition: none; } }

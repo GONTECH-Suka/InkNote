@@ -385,8 +385,22 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.equal(await page.getByLabel('选择当前列表全部笔记',{exact:true}).isChecked(),true);
       await organizer.getByRole('button',{name:'删除所选',exact:true}).click();
       await deleteBatch.getByRole('button',{name:'确认删除',exact:true}).click();
-      await page.getByRole('status').filter({hasText:'已删除 2 篇笔记'}).waitFor();
+      const deletionNotice=page.getByRole('status').filter({hasText:'已删除 2 篇笔记'});
+      await deletionNotice.waitFor();
+      for(const width of [940,1280]){
+        await page.setViewportSize({width,height:640});
+        const notice=await deletionNotice.boundingBox(), workspace=await page.locator('main.workspace').boundingBox();
+        const close=await deletionNotice.getByRole('button',{name:'关闭提示',exact:true}).boundingBox();
+        assert.ok(Math.abs(notice.x-workspace.x-30)<1&&Math.abs(workspace.x+workspace.width-notice.x-notice.width-30)<1,'the notice spans the workspace with the original side margins');
+        assert.ok(notice.height<=34,'the notice has compact vertical spacing');
+        assert.ok(close.width<=24&&notice.x+notice.width-close.x-close.width<=13,'the close icon stays at the far right of the notice');
+        const color=await deletionNotice.locator('.inline-notice-body').evaluate(node=>getComputedStyle(node).backgroundColor);
+        const [red,green,blue]=color.match(/\d+/g).map(Number);
+        assert.ok(red>green+6&&red>blue+6,'the deletion notice uses a muted red background');
+        await page.screenshot({path:`.cache/note-deletion-notice-${width}.png`});
+      }
       await organizer.waitFor({state:'hidden'});
+      await deletionNotice.waitFor({state:'detached',timeout:6500});
       assert.deepEqual(unwrap(await call('notes.search',{query:''})).items,[]);
       assert.deepEqual(errors,[]);console.log('NOTE_CATALOG_PASS: collection management, narrow batch controls, mixed memberships, confirmed bulk deletion and preserved selection on cancel');return;
     }
@@ -564,10 +578,10 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.equal(await page.getByLabel('笔记列表',{exact:true}).count(),0,'note and material lists are mutually exclusive');
       assert.equal(await page.locator('.sidebar-panel').evaluate(node=>node.getBoundingClientRect().width),directoryWidth);
       await page.getByRole('button',{name:'粘贴图片',exact:true}).click();
-      const clipboardNotice=page.locator('.basket-notice[role=status]');await clipboardNotice.waitFor();
+      const clipboardNotice=page.locator('.basket-overlay .inline-notice[role=status]');await clipboardNotice.waitFor();
       assert.ok((await clipboardNotice.textContent()).includes('剪贴板没有图片，请先复制图片'));
       assert.equal(await clipboardNotice.getAttribute('aria-label'),'提示','an empty clipboard uses informational feedback');
-      assert.equal(await page.locator('.basket-notice[role=alert]').count(),0,'an empty clipboard is a normal hint, not an error');
+      assert.equal(await page.locator('.basket-overlay .inline-notice[role=alert]').count(),0,'an empty clipboard is a normal hint, not an error');
       await page.screenshot({path:'.cache/clipboard-empty-feedback.png'});
       await clipboardNotice.getByRole('button',{name:'关闭提示',exact:true}).click();await clipboardNotice.waitFor({state:'hidden'});
       for(const mode of ['unknown','native']){
@@ -743,8 +757,10 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.locator('.material-card').count(),2);
       await unused.getByRole('button',{name:'删除素材',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
       await page.waitForFunction(()=>document.querySelectorAll('.material-card').length===1&&!document.querySelector('[role=alertdialog]'));
-      const notice=page.locator('.basket-notice[role=status]'), close=notice.getByRole('button',{name:'关闭提示',exact:true});
+      const notice=page.locator('.basket-overlay .inline-notice[role=status]'), close=notice.getByRole('button',{name:'关闭提示',exact:true});
       const before=await notice.boundingBox(), closeBox=await close.boundingBox();
+      assert.ok(before.height<=34);
+      assert.equal(await notice.evaluate(node=>node.classList.contains('deletion')),true);
       assert.ok(closeBox.width<=24&&closeBox.height<=24);
       assert.ok(before.x+before.width-closeBox.x-closeBox.width<=14,'close icon should sit at the far right');
       assert.equal(await close.textContent(),'');
@@ -756,7 +772,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const opacity=await notice.evaluate(node=>Number(getComputedStyle(node).opacity));assert.ok(opacity>0&&opacity<1);
       await page.screenshot({path:'.cache/material-notice-leaving.png'});
       await notice.waitFor({state:'hidden'});
-      assert.equal(await page.locator('.basket-notice[role=status]').count(),0);
+      assert.equal(await notice.count(),0);
       await setMaterialUsage('unused');await page.locator('.material-list .empty').waitFor();
       await setMaterialUsage('used');await page.locator('.material-card').waitFor();
       const note=unwrap(await call('notes.read',{noteId:saved.noteId}));unwrap(await call('notes.remove',{noteId:saved.noteId,expectedUpdatedAt:note.updatedAt}));
@@ -765,7 +781,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.equal(await page.getByRole('button',{name:'删除素材',exact:true}).isEnabled(),true);
       await page.locator('.select-page input').check();await page.getByRole('button',{name:'删除所选',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
       await page.locator('.material-list .empty').waitFor();assert.deepEqual(unwrap(await call('basket.list',{usage:'all'})).items,[]);assert.deepEqual(errors,[]);
-      await page.locator('.basket-notice[role=status]').waitFor({state:'hidden',timeout:7000});
+      await notice.waitFor({state:'hidden',timeout:7000});
       console.log('MATERIAL_CATALOG_PASS: used protection, mixed selection, cancel/confirm unused deletion, filters, last reference removal, batch deletion');return;
     }
     if(process.env.INKNOTE_SIDEBAR_BASELINE==='1') {

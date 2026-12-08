@@ -8,9 +8,12 @@ const asar = require('@electron/asar');
   const cache = resolve('.cache'); mkdirSync(cache, { recursive: true });
   const extracted = mkdtempSync(join(cache, 'packaged-service-'));
   try {
-    asar.extractAll(resolve(process.argv[2] || 'release/win-unpacked/resources/app.asar'), extracted);
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--test', 'tests/built-service.test.cjs'], {
-      windowsHide: true, env: { ...process.env, INKNOTE_SERVICE_BUNDLE: join(extracted, 'out/main/service.js') },
+    const archive = resolve(process.argv[2] || 'release/win-unpacked/resources/app.asar');
+    asar.extractAll(archive, extracted);
+    const tests = ['tests/built-service.test.cjs'];
+    if (process.platform === 'win32') tests.push('tests/packaged-terminal.test.cjs');
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--test', ...tests], {
+      windowsHide: true, env: { ...process.env, INKNOTE_SERVICE_BUNDLE: join(extracted, 'out/main/service.js'), INKNOTE_PACKAGED_ASAR: archive },
     });
     process.stdout.write(stdout); process.stderr.write(stderr);
   } finally {

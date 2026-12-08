@@ -70,12 +70,22 @@ test('an image copied after its notes is registered once and shared by both orig
       expect(view.bodyMarkdown).toBe(note.title === 'Root' ? rootBody : nestedBody);
       expect(view.images).toMatchObject([{ assetId: material.originalAssetId, availability: 'ready' }]);
     }
+    const group = value(await api.materialCollections.create({ name: 'Imported' }));
+    value(await api.materialCollections.updateMemberships({ materialIds: [material.id], changes: [{ collectionId: group.id, included: true }] }));
     await rm(imagePath);
-    expect(value(await api.images.inspect({ assetId: material.originalAssetId })).availability).toBe('missing');
+    await expect.poll(async () => value(await api.materials.search({ usage: 'all' })).items, { timeout: 4000 }).toEqual([]);
+    expect(await api.materials.get({ materialId: material.id })).toMatchObject({ ok: false, error: { code: 'MATERIAL_NOT_FOUND' } });
+    expect(value(await api.materialCollections.list({}))).toMatchObject([{ id: group.id, materialCount: 0 }]);
+    for (const note of notes) {
+      const view = value(await api.notes.read({ noteId: note.id }));
+      expect(view.bodyMarkdown).toBe(note.title === 'Root' ? rootBody : nestedBody);
+      expect(view.images).toEqual([]);
+    }
     await writeFile(imagePath, bytes);
     value(await library.reconcileNotes());
-    expect(value(await api.images.inspect({ assetId: material.originalAssetId })).availability).toBe('ready');
-    expect(await search()).toHaveLength(1);
+    const [restored] = await search();
+    expect(restored.id).not.toBe(material.id);
+    expect(value(await api.images.inspect({ assetId: restored.originalAssetId })).availability).toBe('ready');
     expect(await readFile(imagePath)).toEqual(bytes);
   } finally {
     library?.close();

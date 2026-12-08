@@ -10,7 +10,7 @@ import type { ServiceCommand } from '../main/capture-window';
 
 const parent = process.parentPort;
 if (!parent) throw new Error('UTILITY_PROCESS_REQUIRED');
-const [root, epoch, expectedExisting, dataRoot, importSource] = process.argv.slice(2);
+const [root, epoch, expectedExisting, dataRoot, importSource, reuseClearedPath] = process.argv.slice(2);
 let phase: 'loadingModules' | 'openingLibrary' = 'loadingModules';
 async function boot() {
 const { openLibrary } = await import('./library');
@@ -29,10 +29,31 @@ const modelRuntime: ModelRuntime = {
   getConfiguration: () => modelRequest<PublicModelConfiguration>('getConfiguration', {}), getRequestConfig: revision => modelRequest<RequestModelConfiguration>('getRequestConfig', { revision }),
   recordTestResult: (revision, kind, result) => modelRequest<void>('recordTestResult', { revision, kind, result }),
 };
-const library = await openLibrary({ selectedRoot: root, dataRoot, expectedExisting: expectedExisting === '1', modelRuntime });
+const library = await openLibrary({ selectedRoot: root, dataRoot, expectedExisting: expectedExisting === '1', reuseClearedPath: reuseClearedPath === '1', modelRuntime });
 let changeSequence = 0;
 library.onNotesChanged(noteIds => parent.postMessage({ type: 'notesChanged', epoch, sequence: ++changeSequence, noteIds }));
 await library.startWatchingNotes();
+if (!await library.workspaceIsPresent()) throw Error('WORKSPACE_DISCONNECTED');
+let workspaceUnavailable = false, missingSince: number | undefined, workspaceCheck: Promise<boolean> | undefined;
+function checkWorkspace(): Promise<boolean> {
+  if (workspaceUnavailable) return Promise.resolve(false);
+  workspaceCheck ??= library.workspaceIsPresent().then(present => {
+    if (present) missingSince = undefined;
+    else {
+      missingSince ??= performance.now();
+      if (performance.now() - missingSince >= 750) {
+        workspaceUnavailable = true;
+        clearInterval(workspaceMonitor);
+        parent!.postMessage({ type: 'workspaceUnavailable', epoch, error: { code: 'WORKSPACE_DISCONNECTED' } });
+      }
+    }
+    return present;
+  }).finally(() => { workspaceCheck = undefined; });
+  return workspaceCheck;
+}
+// The directory watcher can miss loss of its own root or the workspace marker.
+const workspaceMonitor = setInterval(() => { void checkWorkspace(); }, 1000);
+workspaceMonitor.unref();
 const sessions = new Map<string, LibrarySession>();
 const tasks = new Set<Promise<void>>();
 parent.on('message', event => {
@@ -43,6 +64,11 @@ parent.on('message', event => {
     const message = event.data as { requestId: string; epoch: string; owner: string;
       command: ServiceCommand | 'ownerDisconnected'; payload: unknown };
     if (message.command === 'ownerDisconnected') { library.disconnect(message.owner); sessions.delete(message.owner); return; }
+    if (message.epoch === epoch && !await checkWorkspace()) {
+      const code = 'WORKSPACE_DISCONNECTED';
+      parent.postMessage({ requestId: message.requestId, epoch, result: { ok: false, error: { code, messageKey: code, actions: [] } } });
+      return;
+    }
     if (message.command === 'discardCaptured') {
       const parsed = commandSchemas['materials.get'].safeParse(message.payload);
       const result = message.epoch === epoch && parsed.success ? await library.discardCaptured(parsed.data) : { ok: false, error: { code: 'INVALID_COMMAND', messageKey: 'INVALID_COMMAND', actions: [] } };

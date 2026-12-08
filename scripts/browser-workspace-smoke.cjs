@@ -170,6 +170,7 @@ const sharp = require('sharp');
     await folderImport.getByRole('checkbox').check();
     await folderImport.getByRole('button', { name: '确认导入', exact: true }).click();
     await folderImport.getByText('已导入 1 篇笔记和 1 张图片', { exact: true }).waitFor();
+    assert.ok((await folderImport.getByRole('status').filter({ hasText: '已导入 1 篇笔记和 1 张图片' }).boundingBox()).height <= 34);
     await folderImport.getByRole('button', { name: '关闭', exact: true }).click();
     assert.match(await page.locator('.cm-content').textContent(), /备份前手动编辑的内容/);
     await page.locator('.list-item').filter({ hasText: '整夹导入测试' }).waitFor();
@@ -185,6 +186,9 @@ const sharp = require('sharp');
     }
     await page.getByRole('button', { name: '备份当前工作区', exact: true }).click();
     await card.getByText('工作区备份已保存', { exact: true }).waitFor();
+    const backupNotice = card.getByRole('status').filter({ hasText: '工作区备份已保存' });
+    assert.ok((await backupNotice.boundingBox()).height <= 34);
+    assert.equal(await backupNotice.getByRole('button', { name: '关闭提示' }).count(), 1);
     assert.ok(unwrap(await current.call('notes.read', { noteId: note.noteId })).bodyMarkdown.includes('备份前手动编辑的内容'));
     await page.getByRole('button', { name: '导入工作区', exact: true }).click();
     await page.getByRole('dialog', { name: '设置', exact: true }).waitFor({ state: 'hidden' });

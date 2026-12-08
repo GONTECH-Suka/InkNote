@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rename, rmdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -12,6 +12,47 @@ import sharp from 'sharp';
 import Database from 'better-sqlite3';
 import { generationFixture } from './support/generation-fixture';
 import { sourceDocument } from '../src/shared/composition';
+
+test('a save refuses a replaced workspace path and retries in the reopened original workspace', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const moved = join(folder, 'moved-during-save');
+  let moveOnStage = false;
+  const library = await openLibrary({ selectedRoot: a, dataRoot, fileSystem: { ...disk, async writeAtomic(path, bytes) {
+    await disk.writeAtomic(path, bytes);
+    if (moveOnStage && path.includes(join('.staging', 'save'))) {
+      moveOnStage = false;
+      await rename(a, moved);
+      await mkdir(a);
+    }
+  } } });
+  cleanups.push(async () => library.close());
+  const api = library.connect('window'), body = '# Save on the correct drive';
+  const draft = value(await api.drafts.open({ intent: 'create' }));
+  const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+  value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: body, attachmentAssetIds: [] } }));
+  moveOnStage = true;
+  const pending = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+  expect(pending).toMatchObject({ state: 'pendingRecovery', errorCode: 'WORKSPACE_DISCONNECTED' });
+  expect(await readdir(a)).toEqual([]);
+  library.close();
+  const reopened = (await open(moved, dataRoot)).connect('reopened');
+  value(await reopened.drafts.acquireEditor({ draftId: draft.id }));
+  const saved = value(await reopened.notes.recover({ operationId: pending.operationId, expectedAttempt: pending.attemptNo, action: 'retry' }));
+  expect(saved.state).toBe('applied');
+  expect(value(await reopened.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toBe(body);
+  expect(await readdir(a)).toEqual([]);
+});
+
+test('a workspace remains backupable after its empty assets directory is removed', async () => {
+  const { a, b, folder, dataRoot } = await fixture(), library = await open(a, dataRoot);
+  const noteId = await save(library, '# Retained note');
+  await rmdir(join(a, 'assets'));
+  const destination = join(folder, 'retained.inknote');
+  value(await library.backup({ destination }));
+  expect(await readdir(a)).not.toContain('assets');
+  await importWorkspaceBackup({ source: destination, targetRoot: b, dataRoot });
+  expect(value(await (await open(b, dataRoot)).connect('restored').notes.read({ noteId })).bodyMarkdown).toBe('# Retained note');
+});
 
 test('a backup with a large workspace asset can be restored byte for byte', async () => {
   const { a, b, dataRoot, folder } = await fixture(), library = await open(a, dataRoot);
@@ -355,11 +396,223 @@ test('missing image files fail a full backup without replacing an earlier valid 
 
 test('recreating the old empty path after a move cannot capture the original workspace identity', async () => {
   const { a, folder, dataRoot } = await fixture();
-  const original = await open(a, dataRoot), noteId = await save(original, '# 工作区身份不能被空目录占用'); original.close();
+  const original = await open(a, dataRoot), noteId = await save(original, '# 工作区身份不能被空目录占用');
   const moved = join(folder, 'moved'); await rename(a, moved); await mkdir(a);
+  expect(value(await original.reconcileNotes())).toEqual([]);
+  const [indexed] = value(await original.connect('active').notes.search({ query: '' })).items;
+  expect(indexed.id).toBe(noteId);
+  expect(indexed.availability).toBeUndefined();
+  original.close();
   await expect(open(a, dataRoot)).rejects.toThrow('WORKSPACE_IDENTITY_MISSING');
   const reopened = await open(moved, dataRoot);
   expect(value(await reopened.connect('read').notes.read({ noteId })).bodyMarkdown).toBe('# 工作区身份不能被空目录占用');
+});
+
+test('explicitly resetting a cleared path purges only the replaced workspace metadata', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot), originalNote = await save(original, '# 原工作区笔记');
+  const group = value(await original.connect('original').collections.create({ name: '学习' }));
+  value(await original.connect('original').collections.updateMemberships({ noteIds: [originalNote], changes: [{ collectionId: group.id, included: true }] }));
+  original.close();
+  const moved = join(folder, 'moved'); await rename(a, moved); await mkdir(join(a, 'notes'), { recursive: true });
+  await expect(open(a, dataRoot, true)).rejects.toThrow('WORKSPACE_IDENTITY_MISSING');
+  await expect(open(a, dataRoot)).rejects.toThrow('WORKSPACE_IDENTITY_MISSING');
+
+  const replacement = await openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true });
+  cleanups.push(async () => replacement.close());
+  const api = replacement.connect('replacement');
+  expect(value(await api.notes.search({ query: '' })).items).toEqual([]);
+  expect(value(await api.collections.list({}))).toEqual([]);
+  const newNote = await save(replacement, '# 新工作区笔记'); replacement.close();
+  await expect(open(moved, dataRoot)).rejects.toThrow('WORKSPACE_METADATA_MISSING');
+  expect(await readdir(join(dataRoot, 'workspaces'))).toHaveLength(1);
+  expect(await readdir(join(moved, 'notes'))).toHaveLength(1);
+  expect(value(await (await open(a, dataRoot, true)).connect('new').notes.read({ noteId: newNote })).bodyMarkdown).toBe('# 新工作区笔记');
+});
+
+test('a reused path rejects newly added files and a failed identity write leaves the old path registered', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot), noteId = await save(original, '# Original'); original.close();
+  const moved = join(folder, 'moved'); await rename(a, moved); await mkdir(a);
+  const options = { selectedRoot: a, dataRoot, reuseClearedPath: true };
+  const marker = '.inknote-workspace.json', addedFile = join(a, 'new.md');
+  await writeFile(addedFile, '# Added while the confirmation was open');
+  await expect(openLibrary(options)).rejects.toThrow('WORKSPACE_REUSE_CHANGED');
+  expect(await readdir(a)).toEqual(['new.md']);
+  await rm(addedFile);
+  const before = await readdir(join(dataRoot, 'workspaces'));
+  await expect(openLibrary({ ...options, fileSystem: { ...disk, async writeAtomic(path, bytes) {
+    if (path.endsWith(marker)) throw Object.assign(Error('disk full'), { code: 'ENOSPC' });
+    await disk.writeAtomic(path, bytes);
+  } } })).rejects.toMatchObject({ code: 'ENOSPC' });
+  expect(await readdir(join(dataRoot, 'workspaces'))).toEqual(before);
+  expect(await readdir(a)).not.toContain(marker);
+  await expect(open(a, dataRoot, true)).rejects.toThrow('WORKSPACE_IDENTITY_MISSING');
+  expect(value(await (await open(moved, dataRoot)).connect('old').notes.read({ noteId })).bodyMarkdown).toBe('# Original');
+});
+
+test('a selected path replaced by a junction cannot reset the workspace at its target', async () => {
+  const { a, b, folder, dataRoot } = await fixture();
+  const target = await open(b, dataRoot), noteId = await save(target, '# Other workspace'); target.close();
+  const moved = join(folder, 'other-workspace-copy');
+  await rename(b, moved); await mkdir(b);
+  await rmdir(a); await symlink(b, a, 'junction');
+  await expect(openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true })).rejects.toThrow('WORKSPACE_REUSE_CHANGED');
+  expect(value(await (await open(moved, dataRoot)).connect('reader').notes.read({ noteId })).bodyMarkdown).toBe('# Other workspace');
+});
+
+test('reset resumes an unpublished workspace instead of leaking its staged storage after a crash', async () => {
+  const { a, b, dataRoot } = await fixture();
+  const original = await open(a, dataRoot); original.close();
+  const staged = await open(b, dataRoot); staged.close();
+  const marker = join(a, '.inknote-workspace.json');
+  const sourceId = (JSON.parse(await readFile(marker, 'utf8')) as { id: string }).id;
+  const pendingMarker = join(b, '.inknote-workspace.json');
+  const pendingId = (JSON.parse(await readFile(pendingMarker, 'utf8')) as { id: string }).id;
+  await rm(marker);
+  await rm(pendingMarker);
+  const database = new Database(join(dataRoot, 'library.sqlite'));
+  try {
+    database.prepare('UPDATE inknote_workspaces SET root=?,identity_published=0,root_claimed=0 WHERE id=?').run(await realpath(a), pendingId);
+    database.prepare('INSERT INTO inknote_workspace_resets(id,previous_id) VALUES (?,?)').run(pendingId, sourceId);
+  } finally { database.close(); }
+  const replacement = await openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true }); cleanups.push(async () => replacement.close());
+  expect(value(await replacement.connect('new').notes.search({ query: '' })).items).toEqual([]);
+  expect(await readdir(join(dataRoot, 'workspaces'))).toEqual([pendingId]);
+});
+
+test('reset keeps a workspace marker restored while the replacement marker is being staged', async () => {
+  const { a, dataRoot } = await fixture();
+  const original = await open(a, dataRoot);
+  const group = value(await original.connect('old').collections.create({ name: 'Existing' })); original.close();
+  const marker = join(a, '.inknote-workspace.json'), bytes = await readFile(marker);
+  await rm(marker);
+  await expect(openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true, fileSystem: { ...disk, async writeAtomic(path, content) {
+    await writeFile(marker, bytes);
+    await disk.writeAtomic(path, content);
+  } } })).rejects.toThrow('WORKSPACE_REUSE_CHANGED');
+  expect(await readFile(marker)).toEqual(bytes);
+  expect(value(await (await open(a, dataRoot, true)).connect('reader').collections.list({}))).toMatchObject([{ id: group.id }]);
+});
+
+test('reset never overwrites a marker restored at the moment of publication', async () => {
+  const { a, dataRoot } = await fixture();
+  const original = await open(a, dataRoot); original.close();
+  const marker = join(a, '.inknote-workspace.json'), bytes = await readFile(marker);
+  await rm(marker);
+  await expect(openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true, fileSystem: { ...disk, async publishExclusive(staged, target) {
+    await writeFile(target, bytes);
+    await disk.publishExclusive!(staged, target);
+  } } })).rejects.toThrow('WORKSPACE_REUSE_CHANGED');
+  expect(await readFile(marker)).toEqual(bytes);
+  expect(await readdir(join(dataRoot, 'workspaces'))).toHaveLength(1);
+});
+
+test('restoring the old marker after publication prevents the pending reset from purging its data', async () => {
+  const { a, dataRoot } = await fixture();
+  const original = await open(a, dataRoot);
+  const group = value(await original.connect('old').collections.create({ name: 'Keep this collection' })); original.close();
+  const marker = join(a, '.inknote-workspace.json'), bytes = await readFile(marker);
+  await rm(marker);
+  const attempt = openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true, fileSystem: { ...disk, async publishExclusive(staged, target) {
+    await disk.publishExclusive!(staged, target);
+    await rm(target); await writeFile(target, bytes);
+  } } }).then(library => { library.close(); });
+  await expect(attempt).rejects.toThrow('WORKSPACE_REUSE_CHANGED');
+  expect(value(await (await open(a, dataRoot, true)).connect('reader').collections.list({}))).toMatchObject([{ id: group.id }]);
+});
+
+test('a reported write error after marker publication does not discard the replacement database', async () => {
+  const { a, dataRoot } = await fixture();
+  const original = await open(a, dataRoot); original.close();
+  await rm(join(a, '.inknote-workspace.json'));
+  const replacement = await openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true, fileSystem: { ...disk, async publishExclusive(staged, target) {
+    await disk.publishExclusive!(staged, target);
+    throw Object.assign(Error('acknowledgement lost'), { code: 'EIO' });
+  } } });
+  cleanups.push(async () => replacement.close());
+  const noteId = await save(replacement, '# After reset'); replacement.close();
+  expect(value(await (await open(a, dataRoot, true)).connect('reader').notes.read({ noteId })).bodyMarkdown).toBe('# After reset');
+  expect(await readdir(join(dataRoot, 'workspaces'))).toHaveLength(1);
+});
+
+test('reset preserves the original metadata if the workspace is located at its moved path during reset', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const original = await open(a, dataRoot), noteId = await save(original, '# Moved workspace'); original.close();
+  const moved = join(folder, 'moved'); await rename(a, moved); await mkdir(a);
+  const replacement = await openLibrary({ selectedRoot: a, dataRoot, reuseClearedPath: true, fileSystem: { ...disk, async publishExclusive(staged, target) {
+    const found = await open(moved, dataRoot); found.close();
+    await disk.publishExclusive!(staged, target);
+  } } });
+  cleanups.push(async () => replacement.close());
+  expect(value(await replacement.connect('new').notes.search({ query: '' })).items).toEqual([]);
+  expect(value(await (await open(moved, dataRoot, true)).connect('found').notes.read({ noteId })).bodyMarkdown).toBe('# Moved workspace');
+});
+
+test('a note restored during the last deletion check keeps its identity and collection', async () => {
+  const { a, dataRoot } = await fixture();
+  let markerReads = 0, restore = false, notePath = '';
+  const body = '# Original note';
+  const library = await openLibrary({ selectedRoot: a, dataRoot, fileSystem: { ...disk, async read(path) {
+    const bytes = await disk.read(path);
+    if (restore && path.endsWith('.inknote-workspace.json') && ++markerReads === 2) await writeFile(notePath, body);
+    return bytes;
+  } } });
+  cleanups.push(async () => library.close());
+  const noteId = await save(library, body), api = library.connect('collections');
+  const group = value(await api.collections.create({ name: 'Research' }));
+  value(await api.collections.updateMemberships({ noteIds: [noteId], changes: [{ collectionId: group.id, included: true }] }));
+  library.disconnect('window');
+  notePath = value(await library.locateNoteFile({ noteId })).path;
+  await rm(notePath);
+  value(await library.reconcileNotes([noteId]));
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  restore = true;
+  value(await library.reconcileNotes([noteId]));
+  expect(await readFile(notePath, 'utf8')).toBe(body);
+  expect(value(await api.notes.read({ noteId })).bodyMarkdown).toBe(body);
+  expect(value(await api.collections.list({}))).toMatchObject([{ id: group.id, noteCount: 1 }]);
+});
+
+test('reconciliation keeps a note when its workspace moves during the final marker read', async () => {
+  const { a, folder, dataRoot } = await fixture();
+  const moved = join(folder, 'moved-during-reconciliation');
+  const body = '# Moving during reconciliation';
+  let markerReads = 0, move = false, noteName = '';
+  const library = await openLibrary({ selectedRoot: a, dataRoot, fileSystem: { ...disk, async read(path) {
+    const bytes = await disk.read(path);
+    if (move && path.endsWith('.inknote-workspace.json') && ++markerReads === 2) {
+      await rename(a, moved); await mkdir(a);
+      await writeFile(join(moved, 'notes', noteName), body);
+    }
+    return bytes;
+  } } });
+  cleanups.push(async () => library.close());
+  const noteId = await save(library, body);
+  library.disconnect('window');
+  [noteName] = await readdir(join(a, 'notes'));
+  await rm(join(a, 'notes', noteName));
+  value(await library.reconcileNotes([noteId]));
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  move = true;
+  value(await library.reconcileNotes([noteId]));
+  library.close();
+  expect(value(await (await open(moved, dataRoot)).connect('reader').notes.read({ noteId })).bodyMarkdown).toBe(body);
+});
+
+test.each([1, 2])('upgrading a version %i workspace registry keeps existing workspace records and notes', async version => {
+  const { a, dataRoot } = await fixture();
+  const library = await open(a, dataRoot), noteId = await save(library, '# Existing workspace'); library.close();
+  const database = new Database(join(dataRoot, 'library.sqlite'));
+  const column = version === 2 ? ', identity_published INTEGER NOT NULL DEFAULT 0' : '';
+  try {
+    database.exec(`ALTER TABLE inknote_workspaces RENAME TO registry_fixture;
+      CREATE TABLE inknote_workspaces(id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, schema_version INTEGER NOT NULL,
+        migration_backup TEXT${column});
+      INSERT INTO inknote_workspaces SELECT id,root,schema_version,migration_backup${version === 2 ? ',identity_published' : ''} FROM registry_fixture;
+      DROP TABLE registry_fixture; PRAGMA user_version=${version};`);
+  } finally { database.close(); }
+  expect(value(await (await open(a, dataRoot, true)).connect('upgraded').notes.read({ noteId })).bodyMarkdown).toBe('# Existing workspace');
 });
 
 test('a backup destination through a directory junction cannot overwrite a note', async () => {

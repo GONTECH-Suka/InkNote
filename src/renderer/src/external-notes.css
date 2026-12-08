@@ -1,6 +1,6 @@
-.external-change-banner{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:12px 24px;padding:12px 16px;border:1px solid #d4c28f;border-radius:8px;background:#f5f0df;font-size:14px;color:#5d4e29}
-.external-change-banner>span{color:#6d654f}
-.external-change-banner>button{margin-left:auto;white-space:nowrap}
+.external-change-banner{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin:12px 30px 0;padding:4px 11px;border:1px solid #e7d9b3;border-radius:7px;background:#f8f1df;font-size:13px;line-height:1.5;color:#705a32}
+.external-change-banner>span{flex:1;min-width:0;color:#6d654f}
+.external-change-banner>button{padding:3px 8px;white-space:nowrap}
 
 /* A compact header, a dedicated comparison surface and one primary action. */
 .external-change-dialog{

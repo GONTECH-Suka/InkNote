@@ -174,6 +174,6 @@ test('deleting the target collection during clipboard import still reveals the s
     await p.click('粘贴图片'); await p.wait(() => p.host.querySelector('.basket-heading h1')?.textContent?.startsWith('Screenshot ') === true);
     expect(value(await p.api.materials.get({ materialId: id })).collectionIds).toEqual([]);
     expect(p.button('清除素材集范围')).toBeUndefined();
-    expect(p.host.querySelector('.basket-notice[role="alert"]')).toBeNull();
+    expect(p.host.querySelector('.basket-overlay .inline-notice[role="alert"]')).toBeNull();
   } finally { await p.close(); restore(); }
 });

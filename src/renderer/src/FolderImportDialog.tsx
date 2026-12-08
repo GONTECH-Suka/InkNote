@@ -3,6 +3,7 @@ import { t } from '../../shared/i18n';
 import type { InkNoteBridge } from '../../shared/bridge';
 import type { FolderImportIssue, FolderImportPreview, FolderImportProgress, ImportedFolder } from '../../shared/folder-import';
 import { ErrorPopup } from './ErrorPopup';
+import { InlineNotice } from './InlineNotice';
 import { Icon } from './Icon';
 import { errorMessage, resultValue } from './user-feedback';
 import './folder-import.css';
@@ -68,7 +69,7 @@ export function FolderImportDialog({ initialPreview, runtime, workspacePath, onC
       <span>{pending}</span><progress aria-label={pending} max={progress?.total || undefined} value={progress?.total ? progress.done : undefined} />
     </div>}
     {!working && report && <div className="folder-import-report">
-      {result ? <p role="status">{t('已导入 {{1}} 篇笔记和 {{2}} 张图片', { 1: result.noteCount, 2: result.imageCount })}</p> : preview && <>
+      {result ? <InlineNotice message={t('已导入 {{1}} 篇笔记和 {{2}} 张图片', { 1: result.noteCount, 2: result.imageCount })} /> : preview && <>
         <div className="folder-import-summary" title={workspacePath && `${workspacePath} / notes / ${preview.name}`}>
           <span className="folder-import-mark"><Icon name="folder" /></span>
           <div><strong>{preview.name}</strong><p>{!preview.noteCount ? t('没有可导入的 Markdown 笔记') : preview.imageCount
@@ -79,7 +80,7 @@ export function FolderImportDialog({ initialPreview, runtime, workspacePath, onC
         {preview.previous && <div className="folder-import-duplicate"><span>{t('此文件夹已导入')}</span><button type="button" onClick={() => setResult(preview.previous)}>{t('查看导入结果')}</button></div>}
         {preview.noteCount > 0 && <label className="folder-import-collection">
           <input type="checkbox" aria-label={t('创建笔记集「{{1}}」', { 1: preview.collectionName })} checked={createCollection} onChange={event => setCreateCollection(event.target.checked)} />
-          <span>{t('创建笔记集')}{preview.collectionName !== preview.name && <small>{preview.collectionName}</small>}</span>
+          <span>{t('创建笔记集「{{1}}」', { 1: preview.collectionName })}</span>
         </label>}
       </>}
       {report.issueCount > 0 && <details className="folder-import-details"><summary>{t('查看 {{1}} 处待检查项', { 1: report.issueCount })}</summary>

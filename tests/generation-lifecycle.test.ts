@@ -3,7 +3,29 @@ import { expect, test } from 'vitest';
 import { generationFixture, respond, value } from './support/generation-fixture';
 import { disk } from '../src/service/storage/files';
 import type { ServerResponse } from 'node:http';
-import { sep } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+
+test('a valid AI answer remains available after the already-sent original image is deleted', async () => {
+  let receive!: (response: ServerResponse) => void;
+  const request = new Promise<ServerResponse>(resolve => { receive = resolve; });
+  const fixture = await generationFixture({ handle: (_body, _request, response) => receive(response) });
+  try {
+    const preview = value(await fixture.prepare());
+    const { jobId } = value(await fixture.api.generation.start({ previewId: preview.previewId }));
+    const response = await request;
+    await rm(join(fixture.folder, 'assets', `${fixture.image.asset.assetId}.png`));
+    respond(response);
+    expect(await fixture.wait(jobId)).toMatchObject({ state: 'completed', resultAvailable: true });
+    await fixture.reopen();
+    const candidate = value(await fixture.api.generation.getCandidate({ jobId }));
+    expect(candidate.bodyMarkdown).toContain('图片要点');
+    expect(candidate.bodyMarkdown).not.toContain(fixture.image.asset.assetId);
+    expect(candidate.warnings).toContain('GENERATION_ORIGINAL_IMAGE_MISSING');
+    expect(fixture.requests).toHaveLength(1);
+  } finally { await fixture.close(); }
+});
+
 test('saving a note preserves its in-flight job, and the eventual candidate cannot replace manual content', async () => {
   let response: ServerResponse | undefined;
   const fixture = await generationFixture({ handle(_body, _req, res) { response = res; } });

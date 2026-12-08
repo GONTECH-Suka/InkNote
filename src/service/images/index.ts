@@ -1,11 +1,11 @@
 import type Database from 'better-sqlite3';
 import sharp from 'sharp';
 import type { AssetView } from '../../shared/contracts';
-import { hash, type LibraryFiles } from '../storage/files';
+import { hash, isAbsentOnDisk, type LibraryFiles } from '../storage/files';
 import { pixelCrop, type RectPx } from '../../shared/image-geometry';
 import { randomUUID } from 'node:crypto';
 import { readdir, stat } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { localAssetPath, workspaceAssetPath, type AssetLink } from '../../shared/markdown';
 
 interface AssetRecord { id: string; relative_path: string; width: number; height: number; mime: string; kind: AssetView['kind']; original_asset_id?: string }
@@ -47,10 +47,26 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
       else if (entry.isFile() && /\.(png|jpe?g)$/i.test(entry.name)) yield child;
     }
   }
-  async function discover(isClosed: () => boolean) {
+  async function isMissing(ref: string) {
+    try { await stat(await files.path(ref, 'assets')); return false; }
+    catch (cause) { return (cause as NodeJS.ErrnoException).code === 'ENOENT'; }
+  }
+  const removeMissingAsset = db.transaction((id: string, ref: string) => {
+    if (!db.prepare('SELECT 1 FROM assets WHERE id=? AND relative_path=?').get(id, ref)) return false;
+    db.prepare('UPDATE assets SET material_id=NULL WHERE material_id IN (SELECT id FROM materials WHERE original_asset_id=?)').run(id);
+    db.prepare('DELETE FROM materials WHERE original_asset_id=?').run(id);
+    db.prepare('DELETE FROM note_assets WHERE asset_id=?').run(id);
+    db.prepare('DELETE FROM material_cleanup WHERE asset_id=?').run(id);
+    db.prepare('DELETE FROM assets WHERE id=?').run(id);
+    db.prepare("UPDATE library_meta SET value=value+1 WHERE key='basket_revision'").run();
+    return true;
+  });
+  async function discover(isClosed: () => boolean, confirmMissing: (key: string, missing: boolean) => Promise<boolean>) {
     const next = new Map<string, string>();
+    const seen = new Set<string>();
     for await (const ref of imagePaths()) {
       if (isClosed()) return false;
+      seen.add(ref.toLowerCase());
       try {
         const info = await stat(await files.path(ref, 'assets'));
         if (isClosed()) return false;
@@ -74,7 +90,18 @@ export function createImages(db: Database.Database, files: LibraryFiles) {
         else db.transaction(registerExternal)(ref, image, info.mtimeMs);
       } catch { /* Unsupported or incomplete files are reconsidered when they change. */ }
     }
-    const changed = next.size !== revisions.size || [...next].some(([ref, revision]) => revisions.get(ref) !== revision);
+    let removed = false;
+    const registered = db.prepare(`SELECT a.id,a.relative_path FROM assets a WHERE NOT EXISTS (
+      SELECT 1 FROM pending_captures p WHERE p.material_id=a.material_id)`).all() as { id: string; relative_path: string }[];
+    for (const { id, relative_path: ref } of registered) {
+      if (isClosed()) return false;
+      const missing = !seen.has(ref.toLowerCase()) && !writing.has(ref) && await isMissing(ref);
+      if (isClosed()) return false;
+      if (await confirmMissing(`asset:${id}`, missing) && !isClosed() && !writing.has(ref) && isAbsentOnDisk(join(files.root, ref))) {
+        removed = removeMissingAsset(id, ref) || removed;
+      }
+    }
+    const changed = removed || next.size !== revisions.size || [...next].some(([ref, revision]) => revisions.get(ref) !== revision);
     revisions = next;
     return changed;
   }

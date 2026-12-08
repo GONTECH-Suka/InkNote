@@ -104,7 +104,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.addInitScript(()=>{
       const call=(name,payload)=>window.modelCall(name,payload),noop=()=>()=>{};
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),getLanguage:async()=>({ok:true,value:'zh-CN'}),setSaveMode:async p=>({ok:true,value:p})},model:{getConfiguration:()=>call('configuration.get'),configure:p=>call('configuration.set',p),listModels:p=>call('configuration.list',p),test:p=>call('generation.test',p),getTest:p=>call('generation.get',p),cancelTest:p=>call('generation.cancel',p)},runtime:{getState:async()=>({state:'ready',libraryEpoch:'fixture'}),onStateChanged:noop,onCloseRequested:noop,confirmClose:async()=>{},getAssetUrl:id=>call('asset.url',id),getGenerationImageUrl:p=>call('preview.url',p)}};
-      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save','adoptMaterialOrganization','getMaterialOrganization','rememberMaterialSelection'],notes:['read','search','save','getOperation','recover','remove'],materials:['search','get','prepareDraft'],images:['inspect','prepareOutput'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
+      const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save','adoptMaterialOrganization','getMaterialOrganization','rememberMaterialSelection'],notes:['read','search','save','getOperation','recover','remove','getExternalState','resolveExternalChange'],materials:['search','get','prepareDraft'],images:['inspect','prepareOutput'],generation:['prepare','start','discardPreview','get','latest','cancel','retryPersist','getCandidate','resolveCandidate','markApplied']};
       for(const [module,names]of Object.entries(modules))window.inknote[module]=Object.fromEntries(names.map(name=>[name,payload=>call(`${module}.${name}`,payload)]));
       window.inknote.images.completeOutput=p=>call('completeImageOutput',{...p,bytes:Array.from(p.bytes)});
     });
@@ -221,6 +221,9 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     const savedFeedback=page.getByText('模型配置已保存',{exact:true});
     const feedbackBounds=await savedFeedback.boundingBox(),saveBounds=await page.getByRole('button',{name:'保存模型配置',exact:true}).boundingBox();
     assert.ok(Math.abs(feedbackBounds.y+feedbackBounds.height/2-saveBounds.y-saveBounds.height/2)<45,'save feedback belongs beside the save action, not below the settings page');
+    const savedNotice=page.getByRole('status').filter({hasText:'模型配置已保存'});
+    assert.ok((await savedNotice.boundingBox()).height<=34);
+    assert.equal(await savedNotice.getByRole('button',{name:'关闭提示',exact:true}).count(),1);
     assert.equal(await page.getByLabel('模型 Token',{exact:true}).getAttribute('placeholder'),`••••••••${token.slice(-4)}`);
     const savedModelName=await page.getByLabel('模型名称',{exact:true}).inputValue();
     await page.getByLabel('模型名称',{exact:true}).fill(savedModelName+'-edited');assert.equal(await savedFeedback.count(),0);
@@ -248,7 +251,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     const address=await page.getByLabel('模型服务基础地址',{exact:true}).boundingBox(), modelName=await page.locator('.model-picker-row').boundingBox();
     assert.ok(address.width>modelName.width*1.6,'the full URL needs its own row');
     await page.locator('.settings-scroll').evaluate(node=>{node.scrollTop=0});await page.screenshot({path:'.cache/model-settings.png'});
-    await assertTextContrast(page,'.settings-field small,.model-test-card p,.model-test-card button,.model-test-state,.settings-feedback.is-success,.model-config-state');
+    await assertTextContrast(page,'.settings-field small,.model-test-card p,.model-test-card button,.model-test-state,.model-settings .inline-notice-body,.model-config-state');
     await page.setViewportSize({width:940,height:640});await page.waitForTimeout(100);
     assert.ok(await page.locator('.settings-main').evaluate(node=>node.scrollWidth<=node.clientWidth));
     assert.ok(await page.locator('.settings-scroll').evaluate(node=>node.scrollWidth<=node.clientWidth));

@@ -1,9 +1,9 @@
 import type Database from 'better-sqlite3';
-import { hash, isWorkspaceNoteRef, type LibraryFiles } from '../storage/files';
+import { hash, isAbsentOnDisk, isWorkspaceNoteRef, type LibraryFiles } from '../storage/files';
 import { randomUUID } from 'node:crypto';
 import { BusinessError } from '../errors';
 import { readdir, stat } from 'node:fs/promises';
-import { basename, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { markdownImages } from '../../shared/markdown';
 import { projectNote, projectNoteImages } from './projection';
 import type { createImages } from '../images';
@@ -12,7 +12,10 @@ import type { ExternalNoteState } from '../../shared/external-notes';
 import { watch, type FSWatcher } from 'chokidar';
 
 // Baselines belong to an editing session, not to the latest watcher event.
-export function createExternalSync(db: Database.Database, files: LibraryFiles, images: ReturnType<typeof createImages>) {
+export function createExternalSync(db: Database.Database, files: LibraryFiles, images: ReturnType<typeof createImages>, deletion: {
+  workspaceIsPresent(): Promise<boolean>;
+  removeNote(noteId: string): boolean;
+}) {
   const recoveryBudget = 100 * 1024 * 1024;
   function writeJournal(draftId: string, value: unknown) {
     const serialized = JSON.stringify(value);
@@ -34,6 +37,23 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
   let watcher: FSWatcher | undefined, debounce: ReturnType<typeof setTimeout> | undefined;
   let fallback: ReturnType<typeof setInterval> | undefined;
   let starting: Promise<void> | undefined;
+  const missingSince = new Map<string, number>();
+  const deletionDelay = 1_000;
+  let deletionRetry: ReturnType<typeof setTimeout> | undefined;
+  let checkForChanges: ((noteIds?: string[]) => Promise<unknown>) | undefined;
+  function retryMissingCheck(delay = deletionDelay) {
+    if (deletionRetry || !checkForChanges || closed) return;
+    deletionRetry = setTimeout(() => { deletionRetry = undefined; if (!closed) void checkForChanges?.().catch(() => {}); }, delay);
+    deletionRetry.unref();
+  }
+  function confirmMissing(key: string, missing: boolean) {
+    if (!missing) { missingSince.delete(key); return false; }
+    const now = performance.now(), first = missingSince.get(key) ?? now;
+    if (now - first >= deletionDelay) return true;
+    missingSince.set(key, first);
+    retryMissingCheck(deletionDelay - (now - first));
+    return false;
+  }
   function recovery(draftId: string): { bodyMarkdown: string; createdAt: number; attachmentAssetIds: string[] } | null {
     const rows = db.prepare(`SELECT e.resolution_json FROM external_edits e JOIN drafts d ON d.id=e.draft_id
       WHERE d.target_note_id=(SELECT target_note_id FROM drafts WHERE id=?) AND e.resolution_json IS NOT NULL`).all(draftId) as { resolution_json: string }[];
@@ -127,8 +147,20 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
     if (scanning) return scanning.catch(() => []).then(() => reconcile(noteIds, requireIndexed));
     scanning = (async () => {
       const changed: string[] = [];
-      const assetsChanged = !noteIds && await images.discover(() => closed);
+      if (!await deletion.workspaceIsPresent()) {
+        missingSince.clear();
+        if (requireIndexed) throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE');
+        return changed;
+      }
       if (closed) return changed;
+      const assetsChanged = !noteIds && await images.discover(() => closed, async (key, missing) => {
+        if (!confirmMissing(key, missing) || !await deletion.workspaceIsPresent()) return false;
+        missingSince.delete(key);
+        return true;
+      });
+      if (closed) return changed;
+      // A directory event can discover a new file before the watcher has begun emitting events for it.
+      if (assetsChanged) retryMissingCheck();
       let candidates: string[] | undefined;
       const all = db.prepare('SELECT id,relative_path FROM notes').all() as { id: string; relative_path: string }[];
       const notes = noteIds ? all.filter(note => noteIds.includes(note.id)) : all;
@@ -139,13 +171,28 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
         try {
           const draft = { id: '', targetNoteId: note.id } as DraftSnapshot;
           let state = await inspect(draft, requireIndexed);
+          let matchingPath = false;
           if (state.kind === 'missing') {
             candidates ??= await discoverPaths();
             const occupied = db.prepare('SELECT 1 FROM notes WHERE relative_path=? COLLATE NOCASE AND id<>?');
             const matches = candidates.filter(ref => basename(ref).toLowerCase().endsWith(`--${note.id.toLowerCase()}.md`) && !occupied.get(ref, note.id));
+            matchingPath = matches.length > 0;
             if (matches.length === 1 && !isChanging(note.id)) {
               db.prepare('UPDATE notes SET relative_path=? WHERE id=? AND relative_path=?').run(matches[0], note.id, note.relative_path); renamed = true;
               state = await inspect(draft, requireIndexed);
+            }
+          }
+          const key = `note:${note.id}`;
+          if (confirmMissing(key, state.kind === 'missing' && !matchingPath && !isChanging(note.id)) &&
+              await deletion.workspaceIsPresent() && !closed && !isChanging(note.id) &&
+              (db.prepare('SELECT relative_path FROM notes WHERE id=?').get(note.id) as { relative_path: string } | undefined)?.relative_path === note.relative_path) {
+            if (!isAbsentOnDisk(join(files.root, note.relative_path))) {
+              missingSince.delete(key);
+              state = await inspect(draft, requireIndexed);
+            } else if (deletion.removeNote(note.id)) {
+              missingSince.delete(key);
+              changed.push(note.id);
+              continue;
             }
           }
           if (requireIndexed && state.kind === 'unreadable') throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE');
@@ -174,6 +221,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
               record(id, hash(bytes), mtime);
             })();
             changed.push(id);
+            retryMissingCheck();
           } catch { /* A removed, inaccessible, or non-UTF-8 file can be retried on a later scan. */ }
         }
       }
@@ -206,6 +254,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
     },
     startWatching(check: (noteIds?: string[]) => Promise<unknown> = reconcile) {
       if (starting) return starting;
+      checkForChanges = check;
       starting = (async () => {
         if (closed) return;
         watcher = watch(files.root, { ignoreInitial: true, followSymlinks: false, atomic: 1000,
@@ -239,7 +288,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
       })();
       return starting;
     },
-    close() { closed = true; listeners.clear(); clearTimeout(debounce); clearInterval(fallback); void watcher?.close(); },
+    close() { closed = true; listeners.clear(); clearTimeout(debounce); clearTimeout(deletionRetry); clearInterval(fallback); void watcher?.close(); },
     retainedAssetIds() {
       const ids = new Set<string>();
       for (const row of db.prepare(`SELECT e.draft_id,e.base_body,e.resolution_json,d.lifecycle,n.relative_path FROM external_edits e

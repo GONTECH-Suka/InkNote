@@ -329,11 +329,16 @@ test('a user can explicitly associate a missing note with a renamed file without
   expect(state.kind).toBe('unchanged');
   expect(value(await f.api.notes.read({ noteId: f.noteId })).bodyMarkdown).toBe('# Original');
 });
-test('a missing closed note can be opened from its last indexed text without recreating the file', async () => {
-  const f = await fixture(); value(await f.api.drafts.close({ draftId: f.draftId, leaseId: f.leaseId, action: 'retain' }));
-  await rm(f.path); await f.library.reconcileNotes();
-  const opened = value(await f.api.drafts.open({ intent: 'edit', noteId: f.noteId }));
-  expect(opened.bodyMarkdown).toBe('# Original');
+test('a stable external deletion removes a closed note and its collection membership', async () => {
+  const f = await fixture();
+  const group = value(await f.api.collections.create({ name: 'Research' }));
+  value(await f.api.collections.updateMemberships({ noteIds: [f.noteId], changes: [{ collectionId: group.id, included: true }] }));
+  value(await f.api.drafts.close({ draftId: f.draftId, leaseId: f.leaseId, action: 'retain' }));
+  await f.library.startWatchingNotes();
+  await rm(f.path);
+  await expect.poll(async () => value(await f.api.notes.search({ query: '' })).items, { timeout: 4000 }).toEqual([]);
+  expect(await f.api.drafts.open({ intent: 'edit', noteId: f.noteId })).toMatchObject({ ok: false, error: { code: 'NOTE_NOT_FOUND' } });
+  expect(value(await f.api.collections.list({}))).toMatchObject([{ id: group.id, noteCount: 0 }]);
   expect(await readFile(f.path).catch(() => null)).toBeNull();
 });
 test('simultaneous saves remain idempotent while both await their external baseline check', async () => {

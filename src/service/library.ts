@@ -2,7 +2,9 @@ import { openLibraryDatabase } from './storage/database';
 import { openWorkspaceStorage } from './storage/workspaces';
 import { backupWorkspace } from './storage/backup';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, isWorkspaceNoteRef, LibraryFiles, type FileSystem } from './storage/files';
 import { localAssetPath, markdownImages, markdownTitle, relativeAssetUrl, rewriteMarkdownImages, workspaceAssetPath } from '../shared/markdown';
@@ -24,6 +26,7 @@ import { createImageOutputs } from './images/outputs';
 import { createGeneration } from './model/generation';
 import { ModelError, type ModelRuntime } from '../shared/model';
 import type { createModelTransport } from './model/transport';
+import { workspaceIdentityFile, workspaceStamp } from './storage/workspace-location';
 
 const fail = (code: string): never => { throw new DomainError(code); };
 async function withResult<T>(run: () => T | Promise<T>): Promise<Result<T>> {
@@ -47,9 +50,10 @@ interface Operation {
   pending_effects_json: string | null;
 }
 
-export async function openLibrary(options: { selectedRoot: string; dataRoot?: string; fileSystem?: FileSystem; expectedExisting?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
+export async function openLibrary(options: { selectedRoot: string; dataRoot?: string; fileSystem?: FileSystem; expectedExisting?: boolean; reuseClearedPath?: boolean; modelRuntime?: ModelRuntime; modelTransport?: ReturnType<typeof createModelTransport> }) {
   const root = await realpath(options.selectedRoot);
-  const storage = options.dataRoot ? await openWorkspaceStorage({ root, dataRoot: options.dataRoot, fileSystem: options.fileSystem, expectedExisting: options.expectedExisting }) : null;
+  if (options.reuseClearedPath && relative(options.selectedRoot, root)) throw Error('WORKSPACE_REUSE_CHANGED');
+  const storage = options.dataRoot ? await openWorkspaceStorage({ root, dataRoot: options.dataRoot, fileSystem: options.fileSystem, expectedExisting: options.expectedExisting, reuseClearedPath: options.reuseClearedPath }) : null;
   const files = storage?.files ?? new LibraryFiles(root, options.fileSystem);
   const db = storage?.db ?? await openLibraryDatabase(files, options.expectedExisting);
   let maintaining = false;
@@ -66,7 +70,35 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   const materials = createMaterials(db);
   const catalog = createNoteCatalog(db);
   const materialCatalog = createMaterialCatalog(db);
-  const external = createExternalSync(db, files, images);
+  const openedWorkspace = workspaceStamp(root);
+  function workspaceIsCurrent() {
+    try {
+      return Boolean(openedWorkspace && workspaceStamp(root) === openedWorkspace &&
+        (!storage || JSON.parse(readFileSync(join(root, workspaceIdentityFile), 'utf8')).id === storage.id));
+    } catch { return false; }
+  }
+  function assertWorkspaceCurrent() {
+    if (!workspaceIsCurrent()) fail('WORKSPACE_DISCONNECTED');
+  }
+  async function workspaceIsPresent() {
+    try {
+      if (storage) {
+        const marker = await files.read(workspaceIdentityFile);
+        if (!marker || JSON.parse(marker.toString('utf8')).id !== storage.id) return false;
+      }
+      return workspaceIsCurrent();
+    } catch { return false; }
+  }
+  const external = createExternalSync(db, files, images, {
+    workspaceIsPresent,
+    removeNote(noteId) {
+      const drafts = noteDrafts(noteId);
+      if (drafts.some(draft => leases.has(draft.id) ||
+          ['active', 'retained'].includes(draft.lifecycle) && draft.edit_seq !== draft.saved_seq)) return false;
+      forgetNote(noteId, drafts);
+      return true;
+    },
+  });
   async function maintain<T>(run: () => Promise<T>, publishingFolder = false) {
     maintaining = true;
     const task = (maintenance?.catch(() => {}) ?? Promise.all([...commands])).then(run);
@@ -79,7 +111,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     }
   }
   const folderImport = createFolderImport({ db, files, images, catalog, record: external.record,
-    publish: run => maintain(run, true), changed: external.notify, dataRoot: options.dataRoot });
+    publish: run => maintain(run, true), changed: external.notify, assertWorkspaceCurrent, dataRoot: options.dataRoot });
   const outputs = createImageOutputs(db, images);
   const seeds = new Map<string, { owner: string; attachments: string[]; body: string; organizationMarkdown: string; groups: MaterialSourceGroup[]; inputs: MaterialStamp[]; materialIds: string[]; draftId?: string; expires: number }>();
   const assertAvailable = (noteId: string | null) => {
@@ -202,6 +234,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       throw cause;
     });
     const bytes = await files.read(op.target_ref, 'notes');
+    assertWorkspaceCurrent();
     if (!info || !bytes || hash(bytes) !== op.expected_hash) return releaseConflictingSave(op);
     const saved = finish(op, bytes.toString('utf8'), info.mtimeMs);
     if (op.stage_ref) await files.cleanStage(op.stage_ref).catch(() => {});
@@ -247,9 +280,11 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         WHERE operation_id=? AND attempt_no=? AND phase='preparing'`)
         .run(base ? hash(base) : null, hash(bytes), stageRef, hasMissingOldImage ? '["EXISTING_IMAGE_NOT_READY"]' : null, op.operation_id, op.attempt_no);
       op = getOperation(op.operation_id);
+      assertWorkspaceCurrent();
       const check = await files.read(op.target_ref, 'notes');
+      assertWorkspaceCurrent();
       if ((check ? hash(check) : null) !== op.base_hash) return await releaseConflictingSave(op);
-      await files.write(op.target_ref, bytes, 'notes');
+      await files.write(op.target_ref, bytes, 'notes', assertWorkspaceCurrent);
       return await commitSavedTarget(op);
     } catch (error) {
       const current = getOperation(op.operation_id);
@@ -258,7 +293,8 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
           .run(error instanceof DomainError ? error.message : 'SAVE_PREPARATION_FAILED', op.operation_id, op.attempt_no);
         db.prepare('UPDATE drafts SET active_operation_id=NULL WHERE id=? AND active_operation_id=?').run(op.draft_id, op.operation_id);
       })();
-      return operationView(getOperation(op.operation_id));
+      const view = operationView(getOperation(op.operation_id));
+      return error instanceof DomainError && error.message === 'WORKSPACE_DISCONNECTED' ? { ...view, errorCode: error.message } : view;
     }
   };
   const running = new Map<string, Promise<SaveView>>();
@@ -277,18 +313,24 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   });
   const continuePrepared = async (op: Operation): Promise<SaveView> => {
     try {
+      assertWorkspaceCurrent();
       const target = await files.read(op.target_ref, 'notes');
+      assertWorkspaceCurrent();
       const currentHash = target ? hash(target) : null;
       if (target && currentHash === op.expected_hash) return await commitSavedTarget(op);
       if (currentHash !== op.base_hash) return await releaseConflictingSave(op);
       const stage = op.stage_ref ? await files.read(op.stage_ref) : null;
       if (!stage || hash(stage) !== op.expected_hash) return { ...operationView(op), errorCode: 'STAGE_NOT_AVAILABLE' };
       const latest = await files.read(op.target_ref, 'notes');
+      assertWorkspaceCurrent();
       if (latest && hash(latest) === op.expected_hash) return await commitSavedTarget(op);
       if ((latest ? hash(latest) : null) !== op.base_hash) return await releaseConflictingSave(op);
-      await files.write(op.target_ref, stage, 'notes');
+      await files.write(op.target_ref, stage, 'notes', assertWorkspaceCurrent);
       return await commitSavedTarget(op);
-    } catch { return { ...operationView(getOperation(op.operation_id)), errorCode: 'SAVE_RETRY_FAILED' }; }
+    } catch (cause) {
+      return { ...operationView(getOperation(op.operation_id)),
+        errorCode: cause instanceof DomainError && cause.message === 'WORKSPACE_DISCONNECTED' ? cause.message : 'SAVE_RETRY_FAILED' };
+    }
   };
   // A preparing operation has never been allowed to write its target.
   db.transaction(() => {
@@ -303,6 +345,21 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       if (target && currentHash === op.expected_hash) await commitSavedTarget(op);
       else if (op.target_note_id && currentHash !== op.base_hash) await releaseConflictingSave(op);
     } catch { /* Retain the operation and its lock when a file cannot be inspected. */ }
+  }
+  function noteDrafts(noteId: string) {
+    return db.prepare('SELECT id,lifecycle,edit_seq,saved_seq FROM drafts WHERE target_note_id=?').all(noteId) as
+      { id: string; lifecycle: string; edit_seq: number; saved_seq: number | null }[];
+  }
+  function forgetNote(noteId: string, drafts = noteDrafts(noteId)) {
+    db.transaction(() => {
+      for (const { id } of drafts) generation.invalidateDraft(id);
+      db.prepare('DELETE FROM save_operations WHERE note_id=? OR draft_id IN (SELECT id FROM drafts WHERE target_note_id=?)').run(noteId, noteId);
+      db.prepare('DELETE FROM drafts WHERE target_note_id=?').run(noteId);
+      db.prepare('DELETE FROM note_assets WHERE note_id=?').run(noteId);
+      db.prepare('DELETE FROM note_deletions WHERE note_id=?').run(noteId);
+      db.prepare('DELETE FROM notes WHERE id=?').run(noteId);
+    })();
+    for (const { id } of drafts) leases.delete(id);
   }
   async function completeDeletion(noteId: string, ref: string, expectedHash: string | null) {
     let bytes: Buffer | null;
@@ -320,16 +377,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         return fail('NOTE_DELETE_FAILED');
       }
     }
-    const drafts = db.prepare('SELECT id FROM drafts WHERE target_note_id=?').all(noteId) as { id: string }[];
-    try { db.transaction(() => {
-      for (const { id } of drafts) generation.invalidateDraft(id);
-      db.prepare('DELETE FROM save_operations WHERE note_id=? OR draft_id IN (SELECT id FROM drafts WHERE target_note_id=?)').run(noteId, noteId);
-      db.prepare('DELETE FROM drafts WHERE target_note_id=?').run(noteId);
-      db.prepare('DELETE FROM note_assets WHERE note_id=?').run(noteId);
-      db.prepare('DELETE FROM note_deletions WHERE note_id=?').run(noteId);
-      db.prepare('DELETE FROM notes WHERE id=?').run(noteId);
-    })(); } catch { return fail('NOTE_DELETE_PENDING'); }
-    for (const { id } of drafts) leases.delete(id);
+    try { forgetNote(noteId); } catch { return fail('NOTE_DELETE_PENDING'); }
     return { noteId };
   }
   // The intent is durable before unlink: interruption cannot resurrect a deleted note.
@@ -376,6 +424,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   await folderImport.recover();
   await cleanupMaterials();
   const library = {
+    workspaceIsPresent,
     folderImport: {
       prepare: (owner: string, source: string, progress: (value: FolderImportProgress) => void = () => {}) =>
         withResult(() => folderImport.prepare(owner, source, progress)),
@@ -704,7 +753,7 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
             db.prepare("UPDATE drafts SET lifecycle='active' WHERE id=?").run(draftId);
             return getDraft(draftId);
           }),
-          close: ({ draftId, leaseId, action }: { draftId: string; leaseId: string; action: 'retain' | 'discard' }) => result(() => {
+          close: ({ draftId, leaseId, action }: { draftId: string; leaseId: string; action: 'retain' | 'discard' }) => result(async () => {
             own(draftId, leaseId);
             const draft = getDraft(draftId);
             if (action === 'discard' && draft.activeOperationId) return fail('DRAFT_LOCKED');
@@ -715,6 +764,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
               .run(lifecycle, action === 'discard' ? 1 : 0, Date.now(), draftId);
             if (lifecycle === 'discarded' || lifecycle === 'closed') external.release(draftId);
             leases.delete(draftId);
+            if (draft.targetNoteId && db.prepare("SELECT 1 FROM note_files WHERE note_id=? AND status='missing'").get(draft.targetNoteId)) {
+              await external.reconcile([draft.targetNoteId]).catch(() => {});
+            }
           }),
           acquireEditor: ({ draftId }: { draftId: string }) => result(() => {
             const draft = getDraft(draftId);

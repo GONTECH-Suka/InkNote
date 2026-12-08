@@ -8,7 +8,7 @@ import type { OutputSpec } from '../../shared/images';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Icon, IconButton } from './Icon';
 import { SafeImage } from './SafeImage';
-import { BasketNotice } from './BasketNotice';
+import { InlineNotice, type NoticeTone } from './InlineNotice';
 import { ErrorPopup } from './ErrorPopup';
 import { MaterialNotePicker, type CurrentMaterialNote, type MaterialNoteTarget } from './MaterialNotePicker';
 import { ActionMenu } from './ActionMenu';
@@ -38,7 +38,14 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   const [loading, setLoading] = useState(true);
   const latestView = useRef(view); latestView.current = view;
   const mounted = useRef(true), locked = useRef(false), lastAction = useRef<HTMLElement | null>(null);
-  useEffect(() => () => { mounted.current = false; request.current++; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      request.current++;
+      if (locked.current) onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
   function commitView(next: MaterialBrowserView) { latestView.current = next; setLocalView(next); onViewChange?.(next); setQueryDraft(next.query); }
   const [rows, setRows] = useState<MaterialSnapshot[]>([]), [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<string[]>([]), [detail, setDetail] = useState<MaterialSnapshot | null>(null);
@@ -46,7 +53,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   const selectionButton = useRef<HTMLButtonElement>(null);
   const [ranges, setRanges] = useState<Record<string, OutputSpec['range']>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [noticeInfo, setNoticeInfo] = useState(false);
+  const [noticeTone, setNoticeTone] = useState<NoticeTone>('success');
   const [deleting, setDeleting] = useState<string[] | null>(null);
   const [renaming, setRenaming] = useState<MaterialSnapshot | null>(null), [name, setName] = useState(''), [nameInvalid, setNameInvalid] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -88,14 +95,14 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     if (!mounted.current) return;
     const matches = read(await api.materials.search({ ...materialFilters(latestView.current), materialId, limit: 1 }));
     if (matches.items.length) { setDetail(material); setAddedId(undefined); }
-    else { setAddedId(materialId); setNoticeInfo(true); setNotice(t('素材已添加')); }
+    else { setAddedId(materialId); setNoticeTone('info'); setNotice(t('素材已添加')); }
   }
   useEffect(() => {
     if (initialMaterialId) void run(() => focusAdded(initialMaterialId));
   }, [initialMaterialId]);
   async function run(action: () => Promise<void>, reportError: (message: string) => void = setError): Promise<boolean> {
     if (locked.current) return false; locked.current = true; lastAction.current = document.activeElement as HTMLElement | null;
-    setBusy(true); onBusyChange?.(true); setError(''); setNotice(''); setNoticeInfo(false); setAddedId(undefined);
+    setBusy(true); onBusyChange?.(true); setError(''); setNotice(''); setNoticeTone('success'); setAddedId(undefined);
     try { await flush(); await action(); return true; } catch (cause) { if (mounted.current) reportError(errorMessage(cause)); return false; }
     finally { locked.current = false; if (mounted.current) { setBusy(false); onBusyChange?.(false); } }
   }
@@ -158,7 +165,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
       {selectionTarget === undefined && selectionToggle}
       <button className="basket-paste" disabled={unavailable} onClick={() => void run(async () => {
         const result = await api.runtime.importClipboard(materialCaptureContext(latestView.current));
-        if (!result.ok && result.error.code === 'CLIPBOARD_IMAGE_EMPTY') { setNoticeInfo(true); setNotice(userMessage(result.error.code)); return; }
+        if (!result.ok && result.error.code === 'CLIPBOARD_IMAGE_EMPTY') { setNoticeTone('info'); setNotice(userMessage(result.error.code)); return; }
         await focusAdded(read(result).materialId);
       })}><Icon name="clipboard" />{t('粘贴图片')}</button>
     </div>
@@ -186,7 +193,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   return <section className="basket-overlay" aria-label={t('素材篮')}>
     <header className="toolbar basket-heading"><div className="basket-heading-title"><Icon name="basket" /><h1 title={detail?.name}>{sidebarTarget !== undefined ? detail?.name ?? t('素材详情') : t('素材篮')}</h1><details className="basket-guide" ref={guide} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}><summary aria-label={t('素材使用说明')} title={t('素材使用说明')}><Icon name="help" /></summary><p>{t('已使用素材须移除所有笔记引用后才能删除')}</p></details></div></header>
     {!deleting && !choosingNote && !renaming && !memberships && <ErrorPopup message={error} onDismiss={() => setError('')} returnFocus={() => lastAction.current} />}
-    {notice && <BasketNotice action={addedId ? { label: t('查看'), onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={`notice:${notice}`} message={notice} informational={noticeInfo} onDismiss={() => setNotice('')} />}
+    {notice && <InlineNotice action={addedId ? { label: t('查看'), onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={notice} message={notice} tone={noticeTone} onDismiss={() => setNotice('')} />}
     {sidebarTarget && createPortal(directory, sidebarTarget)}
     {selectionTarget && createPortal(selectionToggle, selectionTarget)}
     <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`} >{sidebarTarget === undefined && directory}<div className="material-detail">{detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updated => { setDetail(updated); setRows(old => old.map(item => item.id === updated.id ? updated : item)); }} /> : <div className="material-detail-empty"><Icon name="image" /><h2>{t('选择一张图片')}</h2><p>{t('查看、标注，或选中多张写入笔记')}</p></div>}</div></div>
@@ -211,6 +218,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     {deleting && <ConfirmDialog title={t('删除 {{1}} 项图片素材？', { 1: deleting.length })} confirmLabel={t('确认删除')} busy={busy} error={error} onCancel={() => { setDeleting(null); setError(''); }} onConfirm={() => void run(async () => {
       const result = read(await api.materials.remove({ materialIds: deleting, expectedBasketRevision: revision, retainedAssetIds }));
       if (detail && deleting.includes(detail.id)) setDetail(null); setSelected([]); setDeleting(null);
+      setNoticeTone('deletion');
       setNotice(result.pendingCount ? t('素材已移除，部分图片文件暂未清理，重启后会重试') : result.retainedCount ? t('素材已删除，当前打开文件仍用到的图片资源已保留') : t('已删除素材及未引用图片')); await load();
     })}><p>{t('删除后无法恢复，正在编辑的笔记所用图片会保留')}</p></ConfirmDialog>}
   </section>;

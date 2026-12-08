@@ -29,9 +29,10 @@ const stageRoot = (id: string) => `.staging/folder-import/${folderImportId.parse
 const publishRoot = (id: string) => `.inknote-import-${folderImportId.parse(id)}`;
 const scopes = ['assets', 'notes'] as const;
 
-export function createFolderImport({ db, files, images, catalog, record, publish, changed, dataRoot }: {
+export function createFolderImport({ db, files, images, catalog, record, publish, changed, assertWorkspaceCurrent, dataRoot }: {
   db: Database.Database; files: LibraryFiles; images: ReturnType<typeof createImages>; catalog: ReturnType<typeof createNoteCatalog>;
-  record(noteId: string, revision: string, mtime: number): void; publish: Publish; changed(ids: string[]): void; dataRoot?: string;
+  record(noteId: string, revision: string, mtime: number): void; publish: Publish; changed(ids: string[]): void;
+  assertWorkspaceCurrent(): void; dataRoot?: string;
 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS folder_imports (
     id TEXT PRIMARY KEY, source_key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT, refs TEXT, recovery TEXT);
@@ -57,6 +58,9 @@ export function createFolderImport({ db, files, images, catalog, record, publish
     if (path && await existing(path) && samePath(await realpath(path), path)) await rm(path, { recursive: true, force: true });
   }
   async function recover(id: string, committed: boolean) {
+    // An absent root is not evidence that the imported files are gone. Keep
+    // the journal and staged bytes so reopening the moved workspace can recover.
+    assertWorkspaceCurrent();
     const retained: FolderImportIssue[] = [];
     const holding = publishRoot(id);
     const claimed = db.prepare('SELECT ref,stage,device,inode,stamp FROM folder_import_files WHERE job_id=? ORDER BY length(ref) DESC').all(id) as OwnedFile[];
@@ -80,20 +84,27 @@ export function createFolderImport({ db, files, images, catalog, record, publish
           const current = await existing(path);
           if (!current) continue;
           if (!sameFile(file, current) || !samePath(await realpath(path), path)) throw Error('FILE_CHANGED');
-          if (file.stage === null) { await rmdir(path); continue; }
+          if (file.stage === null) { assertWorkspaceCurrent(); await rmdir(path); continue; }
           const staged = await files.read(file.stage);
           if (!current.isFile() || !staged || current.size !== BigInt(staged.length) || file.stamp !== null && String(current.ctimeNs) !== file.stamp) throw Error('FILE_CHANGED');
           const bytes = await readFile(path);
           if (!staged.equals(bytes)) throw Error('FILE_CHANGED');
           const latest = await existing(path);
           if (latest?.ino !== current.ino || latest?.dev !== current.dev || latest?.ctimeNs !== current.ctimeNs) throw Error('FILE_CHANGED');
+          assertWorkspaceCurrent();
           await unlink(path);
-        } catch (cause) { if (!missingPath(cause)) retained.push({ note: file.ref, reason: 'recovery' }); }
+        } catch (cause) {
+          assertWorkspaceCurrent();
+          if (!missingPath(cause)) retained.push({ note: file.ref, reason: 'recovery' });
+        }
       }
     }
+    assertWorkspaceCurrent();
     if (ownsHolding) await rm(holdingPath, { recursive: true, force: true });
     else if (holdingInfo?.isDirectory() && !privateRoot) await rmdir(holdingPath).catch(() => {});
+    assertWorkspaceCurrent();
     await cleanStage(id);
+    assertWorkspaceCurrent();
     db.transaction(() => {
       db.prepare('DELETE FROM folder_import_files WHERE job_id=?').run(id);
       if (retained.length) db.prepare('UPDATE folder_imports SET recovery=? WHERE id=?').run(JSON.stringify(retained), id);
@@ -167,7 +178,7 @@ export function createFolderImport({ db, files, images, catalog, record, publish
     const recovery = db.prepare('SELECT recovery FROM folder_imports WHERE source_key=? AND recovery IS NOT NULL ORDER BY rowid DESC LIMIT 1')
       .get(job.sourceKey) as { recovery: string } | undefined;
     const recoveryIssues = recovery ? rows(recovery.recovery) : [];
-    return { id: job.id, name, collectionName: collectionName(name), previous, noteCount: scan.notes.length, imageCount: scan.images.length,
+    return { id: job.id, name, collectionName: collectionName(job.baseName), previous, noteCount: scan.notes.length, imageCount: scan.images.length,
       issues: [...recoveryIssues, ...scan.issues].slice(0, 250), issueCount: recoveryIssues.length + scan.issueCount };
   }
   async function scanJob(job: Job, progress: Progress, cachedImages?: ScannedImage[]) {
@@ -281,7 +292,7 @@ export function createFolderImport({ db, files, images, catalog, record, publish
       revised = undefined;
       const commit = async () => {
         check(job);
-        if (await targetName(job.baseName) !== preview.name || input.createCollection && collectionName(preview.name) !== preview.collectionName) {
+        if (await targetName(job.baseName) !== preview.name || input.createCollection && collectionName(job.baseName) !== preview.collectionName) {
           return fail('FOLDER_IMPORT_DESTINATION_CHANGED');
         }
         check(job);
@@ -291,12 +302,14 @@ export function createFolderImport({ db, files, images, catalog, record, publish
         for (const scope of scopes) {
           const count = scope === 'assets' ? scan.images.length : scan.notes.length;
           if (!count) continue;
+          assertWorkspaceCurrent();
           const folder = `${scope}/${preview.name}`;
           const source = await files.path(`${holding}/${folder}`);
           const target = await files.path(folder);
           if (!samePath(await realpath(dirname(target)), dirname(target)) || await existing(target)) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
           // Both directories are on the workspace volume. Publishing the completed
           // directory makes its Markdown visible only after its claims are durable.
+          assertWorkspaceCurrent();
           await rename(source, target).catch(async cause => {
             if (await existing(target)) return fail('FOLDER_IMPORT_DESTINATION_CHANGED');
             throw cause;
@@ -310,6 +323,7 @@ export function createFolderImport({ db, files, images, catalog, record, publish
             fail('FOLDER_IMPORT_DESTINATION_CHANGED');
           }
         }
+        assertWorkspaceCurrent();
         const notes: ImportedFolder['notes'] = [];
         const refs: ImportedPath[] = [];
         const result = db.transaction(() => {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, realpath, rm, unlink } from 'node:fs/promises';
+import { constants, lstatSync } from 'node:fs';
+import { copyFile, link, mkdir, readFile, realpath, rm, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 
@@ -7,14 +8,28 @@ import writeFileAtomic from 'write-file-atomic';
 export interface FileSystem {
   read(path: string): Promise<Buffer>;
   writeAtomic(path: string, bytes: Buffer): Promise<void>;
+  publishExclusive?(source: string, target: string): Promise<void>;
   remove?(path: string): Promise<void>;
+}
+
+async function publishExclusive(source: string, target: string) {
+  try { await link(source, target); }
+  catch (cause) {
+    if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes((cause as NodeJS.ErrnoException).code ?? '')) throw cause;
+    await copyFile(source, target, constants.COPYFILE_EXCL);
+  }
 }
 export const disk: FileSystem = {
   read: readFile,
   async writeAtomic(path, bytes) { await writeFileAtomic(path, bytes, { fsync: true }); },
+  publishExclusive,
   remove: unlink,
 };
 export const hash = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+export function isAbsentOnDisk(path: string) {
+  try { lstatSync(path); return false; }
+  catch (cause) { return (cause as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
 export const isWorkspaceNoteRef = (ref: string): boolean => /^(?:notes\/)?[^\\:\0]+\.md$/i.test(ref) &&
   (/^notes\//i.test(ref) || !ref.includes('/')) && ref.split('/').every(part => part && part !== '.' && part !== '..');
 
@@ -36,6 +51,7 @@ export class LibraryFiles {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       real = await realpath(dirname(target));
+      if (scope && target === permitted && real === baseRoot && isAbsentOnDisk(target)) return target;
     }
     if (!inside(real) || !inside(real, permitted) || rootNote && real !== target && real !== baseRoot) throw new Error('PATH_NOT_ALLOWED');
     return target;
@@ -49,8 +65,24 @@ export class LibraryFiles {
     }
   }
 
-  async write(ref: string, bytes: Buffer, scope?: 'assets' | 'notes'): Promise<void> {
-    await this.fs.writeAtomic(await this.path(ref, scope), bytes);
+  async write(ref: string, bytes: Buffer, scope?: 'assets' | 'notes', beforeWrite?: () => void): Promise<void> {
+    let target: string;
+    try { target = await this.path(ref, scope); }
+    catch (cause) {
+      if (!scope || (cause as NodeJS.ErrnoException).code !== 'ENOENT' || !isAbsentOnDisk(resolve(this.root, scope))) throw cause;
+      // Recreate a removed content directory only for a write into the still-present root.
+      const directory = await this.path(scope, scope);
+      beforeWrite?.();
+      try { await mkdir(directory); }
+      catch (mkdirError) { if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError; }
+      target = await this.path(ref, scope);
+    }
+    beforeWrite?.();
+    await this.fs.writeAtomic(target, bytes);
+  }
+
+  async publishNew(stagedRef: string, ref: string): Promise<void> {
+    await (this.fs.publishExclusive ?? publishExclusive)(await this.path(stagedRef), await this.path(ref));
   }
 
   async removeNote(ref: string): Promise<void> {

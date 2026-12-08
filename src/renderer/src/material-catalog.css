@@ -49,5 +49,4 @@ form.material-filter-panel > footer { display:flex; justify-content:flex-end; ga
 .sidebar-basket-content .basket-controls > .basket-paste { order:-1; flex:1 1 auto; min-width:0; }
 .sidebar-basket-content .basket-controls > .icon-button { flex-shrink:0; }
 .sidebar-basket-content .material-card-actions { flex-wrap:wrap; }
-.notice-action { white-space:nowrap; flex-shrink:0; }
 @media(forced-colors:active){.material-status-segments .is-selected,.material-date-options .is-selected { outline:2px solid Highlight; }.material-filter-count { background:Highlight; color:HighlightText; }}

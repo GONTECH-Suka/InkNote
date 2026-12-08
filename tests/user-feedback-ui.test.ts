@@ -9,9 +9,9 @@ test('pasting an empty clipboard explains what to do without exposing a service 
   try {
     window.inknote.runtime.importClipboard = async () => ({ ok: false, error: { code: 'CLIPBOARD_IMAGE_EMPTY', messageKey: 'CLIPBOARD_IMAGE_EMPTY', actions: [] } });
     await p.click('打开素材篮'); await p.click('粘贴图片');
-    await p.wait(() => Boolean(p.host.querySelector('.basket-notice[role="status"]')));
-    expect(p.host.querySelector('.basket-notice[role="status"]')!.textContent).toContain('剪贴板没有图片，请先复制图片');
-    expect(p.host.querySelector('.basket-notice[role="status"]')!.getAttribute('aria-label')).toBe('提示');
+    await p.wait(() => Boolean(p.host.querySelector('.basket-overlay .inline-notice[role="status"]')));
+    expect(p.host.querySelector('.basket-overlay .inline-notice[role="status"]')!.textContent).toContain('剪贴板没有图片，请先复制图片');
+    expect(p.host.querySelector('.basket-overlay .inline-notice[role="status"]')!.getAttribute('aria-label')).toBe('提示');
     expect(p.host.querySelector('[role="alert"]')).toBeNull();
     expect(p.host.textContent).not.toContain('CLIPBOARD_IMAGE_EMPTY');
     expect(p.button('粘贴图片').disabled).toBe(false);

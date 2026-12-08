@@ -7,6 +7,7 @@ import type { DesktopStatusController } from './useDesktopStatus';
 import './settings.css';
 import { errorMessage, resultValue } from './user-feedback';
 import { ErrorPopup } from './ErrorPopup';
+import { InlineNotice } from './InlineNotice';
 import { t, setLanguage, type Language } from '../../shared/i18n';
 import { useLanguage } from './useLanguage';
 export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSection = 'general', desktop, onBackup, onImport }: {
@@ -71,8 +72,8 @@ export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSe
               {onBackup && <button disabled={blocked} onClick={() => void runData(onBackup)}>{t('备份当前工作区')}</button>}
               {onImport && <button disabled={blocked} onClick={() => void runData(onImport)}>{t('导入工作区')}</button>}
             </div>
-            {dataBusy && <p className="settings-feedback" role="status"><span className="workspace-data-spinner" aria-hidden="true" />{t('正在处理工作区数据…')}</p>}
-            {dataMessage && <p className="settings-feedback" role="status">{dataMessage}</p>}
+            {dataBusy && <p className="workspace-data-progress" role="status"><span className="workspace-data-spinner" aria-hidden="true" />{t('正在处理工作区数据…')}</p>}
+            {dataMessage && <InlineNotice key={dataMessage} message={dataMessage} onDismiss={() => setDataMessage('')} />}
           </section>
         </section>}
         <div hidden={section !== 'model'}><ModelSettings onSaving={setModelSaving} showFeedback={section === 'model' && !error} /></div>

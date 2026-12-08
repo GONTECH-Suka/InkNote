@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { commandSchemas, type Command } from '../shared/commands';
@@ -22,6 +22,7 @@ import { launchTerminal } from './terminal-process';
 import { terminalInput, terminalResize, terminalSessionId, terminalStart } from '../shared/terminal';
 import trayIcon from '../../resources/inknote-tray.png?asset';
 import appIcon from '../../resources/inknote.png?asset';
+import { isClearedWorkspacePath, workspaceIdentityFile } from '../service/storage/workspace-location';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 const testMode = process.env.INKNOTE_TEST_MODE === '1';
@@ -47,12 +48,14 @@ const capabilities = new Map<string, { epoch: string; windowId: number; assetId:
 const previewCapabilities = new Map<string, { epoch: string; windowId: number; previewId: string; imageId: string; expires: number }>();
 const error = (code: string): Result<never> => ({ ok: false, error: { code, messageKey: code, actions: [] } });
 const notify = () => { window?.webContents.send('inknote:runtime:stateChanged', state); };
-async function startService(selectedRoot: string, expectedExisting = false, beforeActivate?: () => Promise<void>, importSource?: string) {
+async function startService(selectedRoot: string, { expectedExisting, beforeActivate, importSource, reuseClearedPath }: {
+  expectedExisting?: boolean; beforeActivate?: () => Promise<void>; importSource?: string; reuseClearedPath?: boolean;
+} = {}) {
   const contains = (base: string, path: string) => { const ref = relative(base, path); return !ref || ref !== '..' && !ref.startsWith(`..${sep}`) && !isAbsolute(ref); };
   if (contains(app.getPath('userData'), selectedRoot) || app.isPackaged && contains(dirname(app.getPath('exe')), selectedRoot)) throw Error('WORKSPACE_LOCATION_INVALID');
   const attempt = ++serviceAttempt;
   const epoch = randomUUID();
-  const child = utilityProcess.fork(join(__dirname, 'service.js'), [selectedRoot, epoch, expectedExisting ? '1' : '0', join(app.getPath('userData'), 'storage'), ...(importSource ? [importSource] : [])], { serviceName: 'InkNote local library', stdio: 'pipe' });
+  const child = utilityProcess.fork(join(__dirname, 'service.js'), [selectedRoot, epoch, expectedExisting ? '1' : '0', join(app.getPath('userData'), 'storage'), importSource ?? '', reuseClearedPath ? '1' : '0'], { serviceName: 'InkNote local library', stdio: 'pipe' });
   child.stdout?.on('data', () => {});
   child.stderr?.on('data', chunk => { if (testMode) console.error('InkNote service:', String(chunk)); });
   let wasReady = false, activating = false, failed = false;
@@ -62,6 +65,18 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
     child.on('message', message => {
       if (message.epoch !== epoch || failed) return;
       if (message.type === 'startupFailed') { fail(new Error(serviceStartupCode(message.error))); return; }
+      if (message.type === 'workspaceUnavailable') {
+        const code = serviceStartupCode(message.error, 'WORKSPACE_DISCONNECTED');
+        if (worker !== child) { fail(new Error(code)); return; }
+        worker = null;
+        state = { state: 'unavailable', libraryEpoch: null, errorCode: code };
+        capabilities.clear(); previewCapabilities.clear();
+        for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error(code)); }
+        requests.clear();
+        notify(); disposeTerminal(); void captureWindows?.cancelIfStale();
+        child.kill();
+        return;
+      }
       if (message.type === 'ready') {
         if (activating) return; activating = true; clearTimeout(timer);
         void (async () => {
@@ -107,7 +122,7 @@ async function startService(selectedRoot: string, expectedExisting = false, befo
       state = { state: 'unavailable', libraryEpoch: null, errorCode: state.errorCode ?? 'SERVICE_EXITED' };
       for (const pending of requests.values()) { clearTimeout(pending.timer); pending.resolve(error('SERVICE_UNAVAILABLE')); }
       requests.clear(); notify(); void captureWindows?.cancelIfStale();
-      if (wasReady && restarts++ === 0 && root && !permitClose && !desktopShell?.isQuitting() && !choosingLibrary) void startService(root, true).catch(cause => {
+      if (wasReady && restarts++ === 0 && root && !permitClose && !desktopShell?.isQuitting() && !choosingLibrary) void startService(root, { expectedExisting: true }).catch(cause => {
         if (worker) return;
         state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) }; notify();
       });
@@ -303,15 +318,25 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
     const picked = await dialog.showOpenDialog(window!, { title: root ? t('更换 InkNote 工作区') : t('选择 InkNote 本地笔记库目录'), properties: ['openDirectory', 'createDirectory'] });
     if (picked.canceled || !picked.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(picked.filePaths[0]);
-    if (root && state.state === 'ready') {
-      const currentRoot = root;
-      if ((process.platform === 'win32' ? currentRoot.toLowerCase() === selectedRoot.toLowerCase() : currentRoot === selectedRoot)) return { ok: true, value: state };
+    if (root && state.state === 'ready' && !relative(root, selectedRoot)) {
+      try { await stat(join(selectedRoot, workspaceIdentityFile)); return { ok: true, value: state }; }
+      catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; }
     }
-    await startService(selectedRoot, false, async () => {
+    const beforeActivate = async () => {
       await mkdir(app.getPath('userData'), { recursive: true });
       settingsTouched = true;
       await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot }), { fsync: true });
-    });
+    };
+    try { await startService(selectedRoot, { beforeActivate }); }
+    catch (cause) {
+      if (serviceStartupCode(cause) !== 'WORKSPACE_IDENTITY_MISSING' || !await isClearedWorkspacePath(selectedRoot)) throw cause;
+      if (worker && root && !relative(root, selectedRoot)) {
+        const previous = worker;
+        worker = null;
+        await new Promise<void>(resolveExit => { previous.once('exit', () => resolveExit()); previous.kill(); });
+      }
+      await startService(selectedRoot, { beforeActivate, reuseClearedPath: true });
+    }
     restarts = 0;
     return { ok: true, value: state };
   } catch (cause) {
@@ -319,7 +344,7 @@ ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
     if (settingsTouched && previousRoot && root === previousRoot) try {
       await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot: previousRoot }), { fsync: true });
     } catch { return error('PREFERENCES_UNAVAILABLE'); }
-    if (!worker || state.state !== 'ready') { state = { state: 'unavailable', libraryEpoch: null, errorCode: code }; notify(); }
+    if ((!worker || state.state !== 'ready') && state.errorCode !== 'WORKSPACE_DISCONNECTED') { state = { state: 'unavailable', libraryEpoch: null, errorCode: code }; notify(); }
     return error(code);
   } finally { choosingLibrary = false; }
 });
@@ -410,10 +435,10 @@ ipcMain.handle('inknote:runtime:importLibrary', async event => {
     const target = await dialog.showOpenDialog(window!, { title: t('选择一个新的空文件夹'), properties: ['openDirectory', 'createDirectory'] });
     if (target.canceled || !target.filePaths.length) return error('CANCELLED');
     const selectedRoot = await realpath(target.filePaths[0]);
-    await startService(selectedRoot, false, async () => {
+    await startService(selectedRoot, { importSource: source.filePaths[0], beforeActivate: async () => {
       await mkdir(app.getPath('userData'), { recursive: true }); settingsTouched = true;
       await writeFileAtomic(join(app.getPath('userData'), 'library.json'), JSON.stringify({ selectedRoot }), { fsync: true });
-    }, source.filePaths[0]);
+    } });
     restarts = 0; return { ok: true, value: state };
   } catch (cause) {
     if (settingsTouched && previousRoot && root === previousRoot) try {
@@ -504,7 +529,7 @@ try {
     JSON.parse(await readFile(join(app.getPath('userData'), 'library.json'), 'utf8')) as { selectedRoot: string };
   if (typeof saved.selectedRoot !== 'string') throw new Error('INVALID_LIBRARY_SETTING');
   reopeningWorkspace = true;
-  await startService(saved.selectedRoot, !testMode);
+  await startService(saved.selectedRoot, { expectedExisting: !testMode });
 } catch (cause) {
   if (reopeningWorkspace || (cause as NodeJS.ErrnoException).code !== 'ENOENT') state = { state: 'unavailable', libraryEpoch: null, errorCode: serviceStartupCode(cause) };
 }

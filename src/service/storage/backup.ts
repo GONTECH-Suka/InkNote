@@ -30,7 +30,9 @@ const fileScope = (ref: string) => {
   return folder === 'assets' ? 'assets' : folder === 'notes' || isWorkspaceNoteRef(ref) ? 'notes' : undefined;
 };
 function assertUnregistered(db: Database.Database, target: string) {
-  if (db.prepare('SELECT 1 FROM inknote_workspaces WHERE root=? COLLATE NOCASE').get(target)) fail('WORKSPACE_TARGET_REGISTERED');
+  const version = Number(db.pragma('user_version', { simple: true }));
+  const claim = version >= 3 ? ' AND root_claimed=1' : '';
+  if (db.prepare(`SELECT 1 FROM inknote_workspaces WHERE root=? COLLATE NOCASE${claim}`).get(target)) fail('WORKSPACE_TARGET_REGISTERED');
 }
 
 // Deleting a material intentionally keeps tombstones for old draft decisions,
@@ -136,7 +138,9 @@ async function* readBackupFile(files: LibraryFiles, ref: string): AsyncGenerator
 
 export async function backupWorkspace(options: { db: Database.Database; files: LibraryFiles; dataRoot: string; destination: string }) {
   const destination = join(await realpath(dirname(resolve(options.destination))), basename(options.destination));
-  const protectedRoots = await Promise.all([options.dataRoot, join(options.files.root, 'notes'), join(options.files.root, 'assets')].map(path => realpath(path)));
+  const protectedRoots = await Promise.all([
+    realpath(options.dataRoot), options.files.path('notes', 'notes'), options.files.path('assets', 'assets'),
+  ]);
   if (protectedRoots.some(root => isInside(root, destination))) fail('BACKUP_DESTINATION_INVALID');
   if (options.db.prepare("SELECT 1 FROM save_operations WHERE phase IN ('preparing','prepared')").get() ||
     options.db.prepare("SELECT 1 FROM generation_jobs WHERE state IN ('queued','running','persistencePending')").get() ||

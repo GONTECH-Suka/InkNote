@@ -7,9 +7,10 @@ const { mkdir, mkdtemp, readdir, readFile, realpath, rename, writeFile, rm } = r
 const Database = require('better-sqlite3');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
-function launch(folder, existing = false, dataRoot, importSource, interruptImport) {
+const { setTimeout: delay } = require('node:timers/promises');
+function launch(folder, existing = false, dataRoot, importSource, interruptImport, reuseClearedPath = false) {
   const epoch = randomUUID(); let stderr = '';
-  const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve(process.env.INKNOTE_SERVICE_BUNDLE || 'out/main/service.js'), folder, epoch, existing ? '1' : '0', ...(dataRoot ? [dataRoot] : []), ...(importSource ? [importSource] : [])],
+  const child = fork(resolve('scripts/utility-node-harness.cjs'), [resolve(process.env.INKNOTE_SERVICE_BUNDLE || 'out/main/service.js'), folder, epoch, existing ? '1' : '0', dataRoot ?? '', importSource ?? '', reuseClearedPath ? '1' : '0'],
     { windowsHide: true, serialization: 'advanced', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: { ...process.env, INKNOTE_TEST_INTERRUPT_IMPORT: interruptImport ?? '' } });
   child.stderr.on('data', bytes => { stderr += bytes; }); child.stdout.resume();
@@ -33,6 +34,18 @@ function launch(folder, existing = false, dataRoot, importSource, interruptImpor
   });
   return {
     ready,
+    waitForEvent(type, match = () => true) {
+      return new Promise((resolveEvent, reject) => {
+        const onMessage = message => {
+          if (message.epoch === epoch && message.type === type && match(message)) { cleanup(); resolveEvent(message); }
+        };
+        const onExit = () => { cleanup(); reject(new Error(`service exited before ${type}`)); };
+        const timer = setTimeout(() => { cleanup(); reject(new Error(`missing service event: ${type}`)); }, 6000);
+        function cleanup() { clearTimeout(timer); child.off('message', onMessage); child.off('exit', onExit); }
+        child.on('message', onMessage);
+        child.once('exit', onExit);
+      });
+    },
     async call(command, payload) {
       const requestId = randomUUID();
       const result = await new Promise((resolveRequest, reject) => {
@@ -50,6 +63,83 @@ function launch(folder, existing = false, dataRoot, importSource, interruptImpor
     },
   };
 }
+
+test('the active workspace reports when its folder is moved away', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-offline-'));
+  const workspace = join(folder, 'workspace'), moved = join(folder, 'moved');
+  let service;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, 'note.md'), '# Move with the workspace');
+    service = launch(workspace, false, join(folder, 'storage')); await service.ready;
+    const offline = service.waitForEvent('workspaceUnavailable');
+    const [event] = await Promise.all([offline, rename(workspace, moved)]);
+    assert.equal(event.error.code, 'WORKSPACE_DISCONNECTED');
+    await assert.rejects(service.call('notes.search', { query: '' }), /WORKSPACE_DISCONNECTED/);
+    await service.stop();
+    service = launch(moved, false, join(folder, 'storage')); await service.ready;
+    assert.equal((await service.call('notes.search', { query: '' })).items.length, 1);
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('the active workspace reconciles removed notes and assets directories and can save new content', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-cleared-'));
+  const workspace = join(folder, 'workspace');
+  let service;
+  try {
+    await mkdir(join(workspace, 'notes', 'subfolder'), { recursive: true });
+    await writeFile(join(workspace, 'notes', 'subfolder', 'old.md'), '# Removed note');
+    service = launch(workspace, false, join(folder, 'storage')); await service.ready;
+    const [note] = (await service.call('notes.search', { query: '' })).items;
+    const png = await require('sharp')({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer();
+    await service.call('importCaptured', { importId: randomUUID(), bytes: png });
+    assert.equal((await service.call('materials.search', {})).items.length, 1);
+
+    const changed = service.waitForEvent('notesChanged', message => message.noteIds.includes(note.id));
+    await Promise.all([changed, (async () => {
+      await rename(join(workspace, 'assets'), join(folder, 'removed-assets'));
+      await rename(join(workspace, 'notes'), join(folder, 'removed-notes'));
+    })()]);
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const notes = await service.call('notes.search', { query: '' });
+      const materials = await service.call('materials.search', {});
+      if (!notes.items.length && !materials.items.length) break;
+      await delay(100);
+    }
+    assert.deepEqual((await service.call('notes.search', { query: '' })).items, []);
+    assert.deepEqual((await service.call('materials.search', {})).items, []);
+    assert.deepEqual(await readdir(workspace), ['.inknote-workspace.json']);
+
+    const draft = await service.call('drafts.open', { intent: 'create' });
+    const editor = await service.call('drafts.acquireEditor', { draftId: draft.id });
+    await service.call('drafts.save', { draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# New note', attachmentAssetIds: [] } });
+    assert.equal((await service.call('notes.save', { draftId: draft.id, expectedEditSeq: 1 })).state, 'saved');
+    await service.call('importCaptured', { importId: randomUUID(), bytes: png });
+    assert.deepEqual((await service.call('notes.search', { query: '' })).items.map(item => item.title), ['New note']);
+    assert.equal((await service.call('materials.search', {})).items.length, 1);
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('clearing the active workspace marker disconnects it and explicit reuse opens an empty workspace', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'inknote-built-reset-active-'));
+  const workspace = join(folder, 'workspace'), storage = join(folder, 'storage');
+  let service;
+  try {
+    await mkdir(workspace);
+    service = launch(workspace, false, storage); await service.ready;
+    await service.call('collections.create', { name: 'Research' });
+    const oldMarker = await readFile(join(workspace, '.inknote-workspace.json'), 'utf8');
+    const offline = service.waitForEvent('workspaceUnavailable');
+    await Promise.all([offline, rm(join(workspace, '.inknote-workspace.json'))]);
+    await assert.rejects(readFile(join(workspace, '.inknote-workspace.json')), { code: 'ENOENT' });
+    await service.stop();
+
+    service = launch(workspace, false, storage, undefined, undefined, true); await service.ready;
+    assert.deepEqual(await service.call('collections.list', {}), []);
+    assert.equal((await service.call('collections.create', { name: 'Research' })).name, 'Research');
+    assert.notEqual(await readFile(join(workspace, '.inknote-workspace.json'), 'utf8'), oldMarker);
+  } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
 
 test('the production worker removes an interrupted folder import on reopen and can then import the whole batch', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-built-folder-'));
@@ -125,7 +215,7 @@ test('the production service build saves, reopens and deletes a note in a Chines
   } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
-test('the production worker uses central storage, reopens a moved workspace and imports its backup independently', async () => {
+test('the production worker resets a cleared path and imports a previously exported backup independently', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-built-central-'));
   const data = join(folder, 'data'), original = join(folder, 'original'), moved = join(folder, 'moved'), imported = join(folder, 'imported');
   let service;
@@ -139,8 +229,15 @@ test('the production worker uses central storage, reopens a moved workspace and 
     const backup = join(folder, 'backup.inknote'); await service.call('backupWorkspace', { destination: backup });
     assert.equal((await readdir(original)).includes('library.sqlite'), false);
     await service.stop(); await rename(original, moved);
-    service = launch(moved, false, data); await service.ready;
-    assert.equal((await service.call('notes.read', { noteId: saved.noteId })).bodyMarkdown, '# 安装版数据回归');
+    await mkdir(original);
+    service = launch(original, false, data);
+    await assert.rejects(service.ready, { message: 'WORKSPACE_IDENTITY_MISSING' });
+    await service.stop();
+    service = launch(original, false, data, undefined, undefined, true); await service.ready;
+    assert.deepEqual((await service.call('notes.search', { query: '' })).items, []);
+    await service.stop();
+    service = launch(moved, false, data);
+    await assert.rejects(service.ready, { message: 'WORKSPACE_METADATA_MISSING' });
     await service.stop(); service = launch(imported, false, data, backup); await service.ready;
     assert.equal((await service.call('notes.read', { noteId: saved.noteId })).bodyMarkdown, '# 安装版数据回归');
     assert.equal((await readdir(data)).filter(name => name.endsWith('.sqlite')).length, 1);

@@ -1,7 +1,55 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { workbenchPage } from './support/workbench-page';
+
+const disconnected = { state: 'unavailable', libraryEpoch: null, errorCode: 'WORKSPACE_DISCONNECTED' } as const;
+
+test('disconnecting before the merge autosaves keeps the new merge text available to copy', async () => {
+  const page = await workbenchPage();
+  try {
+    await page.open('First');
+    const notes = join(page.folder, 'notes');
+    const file = join(notes, (await readdir(notes)).find(name => name.startsWith('First--'))!);
+    await act(async () => page.editor().dispatch({ changes: { from: 0, to: page.editor().state.doc.length, insert: '# Local' } }));
+    await writeFile(file, '# Externally edited');
+    await page.click('查看差异');
+    const merge = EditorView.findFromDOM(page.host.querySelector<HTMLElement>('[aria-label="软件内修改"]')!)!;
+    const suffix = '\n\nOnly in the merge editor';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => merge.dispatch({ changes: { from: merge.state.doc.length, insert: suffix } }));
+    await page.state(disconnected);
+    vi.useRealTimers();
+    await page.click('知道了');
+    await page.click('复制当前笔记');
+    expect(page.button('复制合并内容')).toBeDefined();
+    await page.click('复制合并内容');
+    expect(page.copied).toEqual(['# Local', '# Local' + suffix]);
+  } finally { vi.useRealTimers(); await page.close(); }
+});
+
+test('disconnecting during a material action leaves the workspace picker and open tabs available', async () => {
+  const page = await workbenchPage();
+  let finish!: (result: Awaited<ReturnType<typeof window.inknote.runtime.importClipboard>>) => void;
+  const pending = new Promise<Awaited<ReturnType<typeof window.inknote.runtime.importClipboard>>>(resolve => { finish = resolve; });
+  let entered = false;
+  window.inknote.runtime.importClipboard = () => { entered = true; return pending; };
+  try {
+    await page.open('First');
+    await page.click('打开素材篮');
+    await page.click('粘贴图片');
+    await page.wait(() => entered);
+    await page.state(disconnected);
+    await page.click('知道了');
+    expect(page.button('工作区').disabled).toBe(false);
+    expect(page.button('关闭First').disabled).toBe(false);
+    await act(async () => finish({ ok: false, error: { code: 'WORKSPACE_DISCONNECTED', actions: [], messageKey: 'WORKSPACE_DISCONNECTED' } }));
+    expect(page.button('工作区').disabled).toBe(false);
+  } finally { await page.close(); }
+});
 
 test('backing up from settings saves manual edits first, keeps the note open and reports success beside the backup action', async () => {
   const page = await workbenchPage(); let bodyAtBackup = '', called = false;
@@ -27,12 +75,20 @@ test('backing up from settings saves manual edits first, keeps the note open and
     expect(page.host.querySelector('.settings-breadcrumb')?.textContent).toContain('工作区数据');
     expect(page.host.querySelector('.settings-footer')?.textContent).not.toContain('模型配置');
     await page.click('通用'); expect(workspace.hidden).toBe(true);
-    await page.click('工作区数据'); await page.click('备份当前工作区');
+    await page.click('工作区数据');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await page.click('备份当前工作区');
     await page.wait(() => called && page.host.textContent!.includes('工作区备份已保存'));
     expect(bodyAtBackup).toBe('First');
     expect(page.host.querySelector('[aria-label="工作区数据"]')?.textContent).toContain('工作区备份已保存');
+    expect(workspace.querySelector('[role=status] button[aria-label="关闭提示"]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(workspace.textContent).toContain('工作区备份已保存');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+    expect(workspace.textContent).not.toContain('工作区备份已保存');
     await page.click('完成'); expect(page.editor().state.doc.toString()).toContain('备份前未保存的正文');
-  } finally { await page.close(); }
+  } finally { vi.useRealTimers(); await page.close(); }
 });
 
 test('a missing workspace path shows a dismissible error and opening its new location restores the existing note list', async () => {
@@ -46,6 +102,39 @@ test('a missing workspace path shows a dismissible error and opening its new loc
     await page.click('知道了'); expect(page.host.querySelector('[role="alertdialog"]')).toBeNull();
     await page.click('更换工作区'); await page.open('First');
     expect(page.editor().state.doc.toString()).toBe('# First');
+  } finally { await page.close(); }
+});
+
+test('losing an open workspace shows one warning and keeps unsaved text available until the user switches', async () => {
+  const page = await workbenchPage();
+  let picks = 0;
+  window.inknote.runtime.chooseLibrary = async () => {
+    picks++;
+    if (picks === 1) return { ok: false, error: { code: 'CANCELLED', messageKey: 'CANCELLED', actions: [] } };
+    const next = { state: 'ready', libraryEpoch: 'two' } as const;
+    window.inknote.runtime.getState = async () => next;
+    return { ok: true, value: next };
+  };
+  try {
+    await page.open('First');
+    const text = '# First\n\nKeep this edit';
+    await act(async () => page.editor().dispatch({ changes: { from: 0, to: page.editor().state.doc.length, insert: text } }));
+    await page.state({ state: 'unavailable', libraryEpoch: null, errorCode: 'WORKSPACE_DISCONNECTED' });
+    expect([...page.host.querySelectorAll('[role="alert"]')].map(node => node.textContent)).toEqual(['工作区已断开，请重新选择工作区']);
+    expect(page.button('保存').disabled).toBe(true);
+    await page.click('知道了');
+    await page.click('复制当前笔记');
+    expect(page.copied).toEqual([text]);
+    await page.click('更换工作区');
+    await page.click('取消');
+    expect(picks).toBe(0);
+    expect(page.editor().state.doc.toString()).toBe(text);
+    await page.click('更换工作区'); await page.click('选择工作区');
+    await page.wait(() => !page.button('工作区').disabled);
+    expect(page.editor().state.doc.toString()).toBe(text);
+    await page.click('更换工作区'); await page.click('选择工作区');
+    await page.open('Second');
+    expect(page.editor().state.doc.toString()).toBe('# Second');
   } finally { await page.close(); }
 });
 

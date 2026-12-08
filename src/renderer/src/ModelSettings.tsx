@@ -6,8 +6,9 @@ import type { GenerationJob } from '../../shared/generation';
 import { modelMessage, modelValue } from './model-messages';
 import { Icon } from './Icon';
 import { ErrorPopup } from './ErrorPopup';
+import { InlineNotice } from './InlineNotice';
 const testLabel = (result: ModelTestResult) => ({ untested: t('未测试'), success: t('通过'), failed: t('失败'), needsReview: t('需核对回答') })[result.state];
-interface Feedback { error?: string; notice?: string }
+interface Feedback { error?: string; notice?: string; needsAttention?: boolean }
 export function ModelSettings({ onSaving, showFeedback = true }: { onSaving(saving: boolean): void; showFeedback?: boolean }) {
   const api = window.inknote.model;
   const fieldId = useId();
@@ -76,7 +77,17 @@ export function ModelSettings({ onSaving, showFeedback = true }: { onSaving(savi
     if (!job) return; let active = true; let timer: ReturnType<typeof setTimeout>;
     const poll = async () => { try { const next = modelValue(await api!.getTest({ jobId: job.jobId })); if (!active) return; setJob(next);
       if (['queued','running'].includes(next.state)) timer = setTimeout(() => void poll(), 300);
-      else { setTestFeedback(next.errorCode ? { error: modelMessage(next.errorCode) } : { notice: next.testResult === 'success' ? t('本次测试通过') : next.testResult === 'needsReview' ? t('服务已响应，请核对测试结果') : t('测试已结束') }); const latest = modelValue(await api!.getConfiguration()); if (active) { setConfig(latest); if (testedRevision.current !== latest.revision) setTestFeedback({ notice: t('本次测试使用旧配置，请重新测试') }); } }
+      else {
+        setTestFeedback(next.errorCode ? { error: modelMessage(next.errorCode) } : {
+          notice: next.testResult === 'success' ? t('本次测试通过') : next.testResult === 'needsReview' ? t('服务已响应，请核对测试结果') : t('测试已结束'),
+          needsAttention: next.testResult === 'needsReview',
+        });
+        const latest = modelValue(await api!.getConfiguration());
+        if (active) {
+          setConfig(latest);
+          if (testedRevision.current !== latest.revision) setTestFeedback({ notice: t('本次测试使用旧配置，请重新测试'), needsAttention: true });
+        }
+      }
     } catch (cause) { if (active) setTestFeedback({ error: errorMessage(cause, t('模型设置暂时无法读取或保存，请稍后重试')) }); } }; void poll(); return () => { active = false; clearTimeout(timer); };
   }, [job?.jobId]);
   if (!api) return <ErrorPopup enabled={showFeedback} message={t('模型设置暂不可用，请重启应用后再试')} />;
@@ -152,7 +163,9 @@ export function ModelSettings({ onSaving, showFeedback = true }: { onSaving(savi
       </div>
       {url.startsWith('http:') && <p className="settings-inline-warning">{t('HTTP 地址会以明文发送内容和 Token')}</p>}
       {config?.tokenConfigured && url !== config.baseURL && !token && <p className="settings-inline-warning">{t('新地址将沿用原 Token，请核对服务地址')}</p>}
-      <div className="model-config-actions"><div className="model-config-state">{connectionFeedback.notice ? <p className="model-config-feedback is-success" role="status"><Icon name="check" />{connectionFeedback.notice}</p> : <span className={dirty ? 'is-dirty' : ''}>{dirty ? t('有未保存的配置更改') : config?.tokenConfigured ? t('配置已保存，修改后需重测') : t('保存配置后，可以检查连接与图像能力')}</span>}</div><button className="primary" disabled={busy || !config || !url.trim() || !model.trim() || Boolean(token && !token.trim())} onClick={() => void run('connection', async () => {
+      <div className="model-config-actions"><div className="model-config-state">{connectionFeedback.notice
+        ? <InlineNotice key={connectionFeedback.notice} message={connectionFeedback.notice} onDismiss={() => setConnectionFeedback({})} />
+        : <span className={dirty ? 'is-dirty' : ''}>{dirty ? t('有未保存的配置更改') : config?.tokenConfigured ? t('配置已保存，修改后需重测') : t('保存配置后，可以检查连接与图像能力')}</span>}</div><button className="primary" disabled={busy || !config || !url.trim() || !model.trim() || Boolean(token && !token.trim())} onClick={() => void run('connection', async () => {
         resetDiscovery();
         const next = modelValue(await api.configure({ expectedRevision: config!.revision, baseURL: url, model, tokenUpdate: token.trim() ? { mode: 'replace', value: token.trim() } : { mode: 'keep' } })); setConfig(next); setUrl(next.baseURL); setModel(next.model); setConnectionFeedback({ notice: t('模型配置已保存') });
       })}>{operation === 'connection' ? t('保存中…') : t('保存模型配置')}</button></div>
@@ -178,7 +191,8 @@ export function ModelSettings({ onSaving, showFeedback = true }: { onSaving(savi
           })}>{isText ? t('测试连接') : t('测试图片')}</button>
         </div>;
       })}</div>
-      {testFeedback.notice && <p className="settings-feedback is-success" role="status"><Icon name="check" />{testFeedback.notice}</p>}
+      {testFeedback.notice && <InlineNotice key={testFeedback.notice} message={testFeedback.notice} tone={testFeedback.needsAttention ? 'warning' : 'success'}
+        persistent={testFeedback.needsAttention} onDismiss={() => setTestFeedback({})} />}
       {dirty && <p className="settings-test-hint">{t('先保存配置，再测试新的连接')}</p>}
     </section>}
     <ErrorPopup enabled={showFeedback} message={connectionFeedback.error || testFeedback.error || ''} onDismiss={() => {

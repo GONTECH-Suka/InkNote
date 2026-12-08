@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { unlinkSync, writeFileSync } from 'node:fs';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -56,6 +56,33 @@ test('a Markdown folder is previewed and copied with its hierarchy and one share
   }
 });
 
+test('moving a workspace during publication resumes rollback when the moved workspace is reopened', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'inknote-folder-moved-'));
+  const root = join(base, 'workspace'), moved = join(base, 'moved'), source = join(base, 'source'), dataRoot = join(base, 'data');
+  await mkdir(root); await mkdir(source);
+  await writeFile(join(source, 'one.md'), '# Import\n\n![Image](image.png)');
+  await sharp({ create: { width: 3, height: 2, channels: 3, background: '#fff' } }).png().toFile(join(source, 'image.png'));
+  let library = await openLibrary({ selectedRoot: root, dataRoot });
+  try {
+    const preview = value(await library.folderImport.prepare('editor', source));
+    expect(preview).toMatchObject({ noteCount: 1, imageCount: 1 });
+    const result = await library.folderImport.confirm('editor', { id: preview.id, createCollection: true, copyAgain: false }, progress => {
+      if (progress.phase === 'publish' && progress.done === 1) renameSync(root, moved);
+    });
+    expect(result.ok).toBe(false);
+    library.close();
+    library = await openLibrary({ selectedRoot: moved, dataRoot });
+    await library.startWatchingNotes();
+    const api = library.connect('editor');
+    expect(value(await api.notes.search({ query: '' })).items).toEqual([]);
+    expect(value(await api.collections.list({}))).toEqual([]);
+    expect(value(await api.materials.search({})).items).toEqual([]);
+    expect((await readdir(moved)).some(name => name.startsWith('.inknote-import-'))).toBe(false);
+    const retry = value(await library.folderImport.prepare('editor', source));
+    expect(value(await library.folderImport.confirm('editor', { id: retry.id, createCollection: true, copyAgain: false }))).toMatchObject({ kind: 'imported', noteCount: 1, imageCount: 1 });
+  } finally { library.close(); await rm(base, { recursive: true, force: true }); }
+});
+
 test('a changed source requires confirmation again and a completed import is recognized after reopening', async () => {
   const base = await mkdtemp(join(tmpdir(), 'inknote-folder-changed-'));
   const target = join(base, 'workspace'), source = join(base, 'source'), dataRoot = join(base, 'central');
@@ -84,6 +111,30 @@ test('a changed source requires confirmation again and a completed import is rec
     await writeFile(join(target, 'notes', 'source', 'one.md'), '# Unrelated replacement');
     value(await library.reconcileNotes());
     expect(value(await library.folderImport.prepare('editor', source)).previous).toBeUndefined();
+  } finally { library.close(); await rm(base, { recursive: true, force: true }); }
+});
+
+test('reimporting after deleting a collection reuses its name even when the old note files occupy the folder name', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'inknote-folder-collection-name-'));
+  const root = join(base, 'workspace'), source = join(base, '课程');
+  await mkdir(root); await mkdir(source);
+  await writeFile(join(source, 'one.md'), '# Intro');
+  const library = await openLibrary({ selectedRoot: root, dataRoot: join(base, 'data') });
+  try {
+    const api = library.connect('editor');
+    const first = value(await library.folderImport.prepare('editor', source));
+    value(await library.folderImport.confirm('editor', { id: first.id, createCollection: true, copyAgain: false }));
+    const [previous] = value(await api.collections.list({}));
+    const conflict = value(await library.folderImport.prepare('editor', source));
+    expect(conflict.collectionName).toBe('课程 (2)');
+    await library.folderImport.cancel('editor', conflict.id);
+    value(await api.collections.remove({ collectionId: previous.id }));
+    expect(value(await api.collections.list({}))).toEqual([]);
+    const second = value(await library.folderImport.prepare('editor', source));
+    expect(second).toMatchObject({ name: '课程 (2)', collectionName: '课程' });
+    expect(value(await library.folderImport.confirm('editor', { id: second.id, createCollection: true, copyAgain: true })).kind).toBe('imported');
+    expect(value(await api.collections.list({}))).toMatchObject([{ name: '课程', noteCount: 1 }]);
+    expect(value(await api.notes.search({ query: '' })).items).toHaveLength(2);
   } finally { library.close(); await rm(base, { recursive: true, force: true }); }
 });
 

@@ -4,6 +4,8 @@ import { act } from 'react';
 import { compositionPage } from './support/composition-page';
 import { value } from './support/generation-fixture';
 import type { CaptureCompleted } from '../src/shared/capture';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 test('model settings can be dismissed without closing the AI candidate or losing its selection and insertion destination', async () => {
   const p = await compositionPage('# AI 标题\n\n## 章节\n\n继续采用的段落');
@@ -186,6 +188,31 @@ test('moving an image from the image list can be cancelled from the same action 
     await p.click('继续原操作'); await p.click('取消移动图片 1');
     expect(p.button('插入位置 1')).toBeUndefined();
     expect(p.editor.state.doc.toString()).toBe(before);
+  } finally { await p.close(); }
+});
+
+test('an older AI candidate calls out a synchronized external edit before replacing the note', async () => {
+  const p = await compositionPage('# Candidate\n\nBased on the original');
+  try {
+    await p.click('保存');
+    await p.settle(() => p.host.querySelector('.document-meta')?.textContent?.includes('已保存') === true);
+    const notes = join(p.f.folder, 'notes');
+    const file = join(notes, (await readdir(notes))[0]);
+    await writeFile(file, '# External version');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await p.settle(() => p.editor.state.doc.toString() === '# External version');
+    await p.click('替换整篇笔记');
+    await p.settle(() => Boolean(p.button('确认替换') && !p.button('确认替换').disabled));
+    expect(p.host.querySelector('[role=alertdialog]')?.textContent).toContain('笔记在生成后已有修改');
+    await p.click('取消');
+    expect(p.editor.state.doc.toString()).toBe('# External version');
+
+    await p.click('替换整篇笔记');
+    await writeFile(file, '# Another external edit');
+    await p.click('确认替换');
+    await p.settle(() => p.host.textContent?.includes('笔记已变化，请核对后重新发起整篇替换') === true);
+    expect(p.editor.state.doc.toString()).not.toContain('Based on the original');
+    expect(await readFile(file, 'utf8')).toBe('# Another external edit');
   } finally { await p.close(); }
 });
 

@@ -49,9 +49,9 @@ html[lang=en-US] .settings-brand small { letter-spacing: 0; }
 .settings-shortcut-row kbd { padding: 5px 9px; border: 1px solid #dbe2d3; border-bottom-width: 2px; border-radius: 5px; background: #f5f6ef; color: #526848; font: 13px Consolas, monospace; white-space: nowrap; }
 .shortcut-ready { color: #607d4f; white-space: nowrap; }
 .shortcut-unavailable { color: #987237; white-space: nowrap; }
-.settings-shortcut-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 14px; padding: 12px; border-radius: 7px; background: #f8f2e5; color: #8b6f3d; font-size: 13px; line-height: 1.8; }
+.settings-shortcut-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; padding: 4px 11px; border: 1px solid #e7d9b3; border-radius: 7px; background: #f8f1df; color: #705a32; font-size: 13px; line-height: 1.5; }
 .settings-shortcut-warning p { flex: 1; min-width: 160px; }
-.settings-shortcut-warning button { flex-shrink: 0; padding: 6px 10px; border-color: #e2d7bd; background: #fffdf7; font-size: 13px; color: #826837; }
+.settings-shortcut-warning button { flex-shrink: 0; padding: 3px 8px; border-color: #e2d7bd; background: #fffdf7; font-size: 13px; color: #705a32; }
 .settings-tray-detail { margin-top: 17px; padding-top: 15px; border-top: 1px solid #e9ecdf; font-size: 13px; line-height: 1.9; color: #728267; }
 .settings-dialog .model-settings { container-type: inline-size; margin: 0; padding: 0; border: 0; }
 .model-settings>.settings-page-heading { margin-bottom: 18px; }
@@ -87,10 +87,6 @@ html[lang=en-US] .settings-brand small { letter-spacing: 0; }
 .model-config-actions { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding-top: 16px; margin-top: 18px; border-top: 1px solid var(--ink-border); }
 .model-config-state { min-width: 0; flex: 1; font-size: 12px; line-height: 1.7; color: #6f7f65; }
 .model-config-state>.is-dirty { color: #a18c55; }
-.model-config-feedback { display: flex; align-items: start; gap: 6px; margin: 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; color: #527345; }
-.model-config-feedback>.ui-icon { flex-shrink: 0; width: 15px; height: 15px; margin-top: 3px; }
-.model-config-feedback.is-error { color: #a36e59; }
-.model-diagnostics>.settings-feedback { margin: 12px 0 0; padding: 9px 12px; }
 .model-config-actions>button { flex-shrink: 0; min-height: 44px; font-size: 14px; padding: 9px 16px; margin-left: auto; }
 .model-diagnostics { margin-top: 20px; }
 .model-test-list { border: 1px solid var(--ink-border); border-radius: var(--ink-radius); background: #f7f8f2; }
@@ -112,9 +108,7 @@ html[lang=en-US] .settings-brand small { letter-spacing: 0; }
   .model-test-card + .model-test-card { border-top: 0; border-left: 1px solid var(--ink-border); }
 }
 .settings-test-hint { margin: 11px 0 0; font-size: 12px; line-height: 1.7; color: #a1987a; }
-.settings-feedback { display: flex; align-items: start; gap: 8px; padding: 11px 13px; margin: 17px 0 0; color: #7c8f6d; background: #eff3e8; border: 1px solid #e2e9d8; border-radius: 7px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
-.settings-feedback .ui-icon { width: 15px; height: 15px; flex-shrink: 0; margin-top: 2px; }
-.settings-feedback.is-error { background: #f8eee6; border-color: #eeded0; color: #a36e59; }
+.workspace-data-progress { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 11px; margin: 12px 0 0; color: var(--ink-text-muted); background: #edf2e9; border: 1px solid var(--ink-border); border-radius: 7px; font-size: 13px; line-height: 1.5; }
 .settings-save-row { display: flex; gap: 20px; align-items: center; justify-content: space-between; padding: 0 0 20px; }
 .settings-save-row label { display: block; font-size: 14px; color: #5b7150; }
 .settings-save-row select { flex-shrink: 0; width: 210px; font-size: 13px; padding: 10px 12px; }
@@ -152,7 +146,6 @@ html[lang=en-US] .settings-brand small { letter-spacing: 0; }
 .settings-footer>span{min-width:0;flex-wrap:wrap}
 .workspace-data-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
 .workspace-data-actions button{min-height:44px}
-.workspace-data-card .settings-feedback{display:flex;align-items:center;gap:10px;margin-bottom:0}
 .workspace-data-spinner{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:workspace-data-spin .8s linear infinite;flex-shrink:0}
 @keyframes workspace-data-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.workspace-data-spinner{animation:none;border-right-color:currentColor;opacity:.6}}

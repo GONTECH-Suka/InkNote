@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { act } from 'react';
 import { readFile, writeFile } from 'node:fs/promises';
 import { workbenchPage } from './support/workbench-page';
@@ -41,6 +41,8 @@ test('opt-in batch selection is independent of the open note and protects files 
     expect(p.host.querySelector<HTMLInputElement>('[aria-label="选择笔记：Second"]')?.checked).toBe(true);
     expect(p.host.querySelectorAll('[role=tab]')).toHaveLength(1);
     expect(await readFile(location.value.path, 'utf8')).toContain('外部变更');
+    await p.click('关闭提示');
+    await p.wait(() => !p.host.textContent!.includes('另有 1 篇未删除'));
     await p.click('取消选择');
     expect(p.button('删除所选')).toBeUndefined();
     expect(p.host.querySelector('.sidebar-note-list input[type=checkbox]')).toBeNull();
@@ -67,6 +69,27 @@ test('sidebar delete confirms an unopened note without opening it or switching t
     expect(p.editor().state.doc.toString()).toBe('# First'); expect(p.host.querySelectorAll('[role=tab]')).toHaveLength(1);
     expect(p.host.querySelector('button button')).toBeNull();
   } finally { await p.close(); }
+});
+
+test('batch deletion feedback offers a close icon and disappears automatically after five seconds', async () => {
+  const p = await workbenchPage();
+  try {
+    await p.click('批量选择');
+    await act(async () => p.host.querySelector<HTMLInputElement>('[aria-label="选择当前列表全部笔记"]')!.click());
+    await p.click('删除所选');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await p.click('确认删除');
+    await p.wait(() => p.host.textContent!.includes('已删除 2 篇笔记'));
+    const status = () => [...p.host.querySelectorAll('[role=status]')].find(node => node.textContent?.includes('已删除 2 篇笔记'));
+    expect(p.button('关闭提示')).toBeDefined();
+    expect(p.button('知道了')).toBeUndefined();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(status()?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(status()?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+    expect(status()).toBeUndefined();
+  } finally { vi.useRealTimers(); await p.close(); }
 });
 
 test('sidebar deletion preserves cancelled unsaved edits and removes only the confirmed file tab', async () => {
