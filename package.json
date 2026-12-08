@@ -1,6 +1,6 @@
 {
   "name": "inknote",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "InkNote local multimodal notes desktop app",
   "main": "./out/main/index.js",
   "scripts": {
