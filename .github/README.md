@@ -1,6 +1,6 @@
 <h1 align="center">InkNote</h1>
 
-<p align="center"><strong>Turn annotated screenshots into local Markdown notes.</strong></p>
+<p align="center"><strong>Take a screenshot, mark it up, and keep it in Markdown</strong></p>
 
 <p align="center">
   <strong>English</strong> ·
@@ -9,87 +9,93 @@
   <a href="README.ko-KR.md">한국어</a>
 </p>
 
-InkNote is a Windows app for turning the things you see on screen into notes you can use later. Capture a region, mark what matters, and keep the screenshot and your observations in a local Markdown file. Open the same file in your editor, add it to a collection, or send just the relevant excerpts and images to a model you configure.
+Found a diagram worth keeping or an error you want to look into later? Capture it with InkNote, circle the important part, and save the screenshot and your question in the same Markdown note. If you're taking several screenshots in a row, keep them in Materials and sort them out later.
 
-Use it to document a bug while it is still on screen, work through a lecture slide one question at a time, or turn several annotated captures into one technical note. You can complete the whole capture and editing workflow offline.
+InkNote runs on Windows, and capturing and writing notes work offline. If you want AI to explain a screenshot, select just that image and the question that goes with it. If you use Claude Code or another CLI agent, you can open a terminal right below your note.
 
 ## Quick start
 
-1. Download the [Windows installer](https://github.com/GONTECH-Suka/InkNote/releases) and run it.
-2. Open InkNote and choose a local folder as your workspace. If you already have a folder of Markdown notes, start with [importing existing notes](#import-notes).
-3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>I</kbd> or click the capture icon in the sidebar. Drag over the region you want.
-4. Draw over the capture or add a question, then choose **Write Note** to put it in the editor. Use **Save to Materials** instead if you want to collect more images before writing.
-5. Save the note with <kbd>Ctrl</kbd> + <kbd>S</kbd>. You can enable automatic saving under **Settings → General**.
+1. Download and run the [Windows installer](https://github.com/GONTECH-Suka/InkNote/releases), then open InkNote
+2. Choose a local folder for your workspace. Already have Markdown files? You can [bring your notes in](#import-notes)
+3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>I</kbd> or click the capture icon in the sidebar, then drag over the area you want
+4. Draw on the screenshot or add a question, then click **Write Note**. Use **Save to Materials** if you want to come back to it later
+5. Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save, or turn on autosave under **Settings → General**
 
 ## See InkNote in action
 
-### Capture and annotate in place
+### Take a screenshot and jot down a question
 
-While reading about HTTP caching, capture the diagram, circle the cache lookup, and write a question in the annotation panel.
+Say you're reading an HTTP caching diagram and aren't sure how the browser looks up a cached response. Circle that step and jot down your question next to the screenshot.
 
-![InkNote’s screenshot overlay with the HTTP cache circled and a question in the annotation panel.](./media/capture-annotation.png)
+![An HTTP cache lookup circled in the screenshot, with a question beside it](./media/capture-annotation.png)
 
-After saving, split view shows the Markdown on the left and the annotated image and question on the right.
+Save it as a note, then open split view to see how the image and your annotations look while you edit the Markdown.
 
-![Saved Markdown source alongside the rendered note with its annotated screenshot and question.](./media/markdown-note.png)
+![Markdown source on the left and the note with its screenshot and question on the right](./media/markdown-note.png)
 
-### Ask AI and put the answer where it belongs
+### Ask AI about one part and put the answer back in the note
 
-Select the question and the annotated image, then review the exact Markdown and image count before sending. The unchecked **Next steps** section stays out of the request.
+In the same note, select the question and the screenshot that goes with it. Check the Markdown and image count before sending. Leave **Next steps** unchecked and it stays out of the request.
 
-![The note has a question and annotated image selected on the left, with the outgoing request and Send and Generate button on the right.](./media/ai-selective-request.png)
+![The selected question and screenshot on the left, with the outgoing request preview on the right](./media/ai-selective-request.png)
 
-When the answer comes back, select the **Cache miss** block and preview it just before **Next steps**.
+When the answer comes back, pick the **Cache miss** section and preview it above **Next steps**. If it fits there, insert it.
 
-![The selected Cache miss result on the right and its insertion preview above Next steps on the left.](./media/ai-block-insert.png)
+![Preview of the selected Cache miss answer just above Next steps](./media/ai-block-insert.png)
 
-### Keep writing with your own tools
+### Run a CLI agent beside your note
 
-Open the same Markdown file in another editor, or start a CLI agent in InkNote's terminal. InkNote picks up saved external changes. If they conflict with edits still open in InkNote, you can review and merge the two versions.
+Press <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> to open the terminal below the note and start Claude Code from the note's folder. The command in the screenshot asks it to read the cache note and suggest a few test cases.
 
-![InkNote keeps local edits on the left and external changes on the right, with two highlighted differences and a Save Merged Note action.](./media/external-change.png)
+![Two terminal tabs below a Markdown note, one with a Claude Code command ready to run](./media/agent-terminal.png)
+
+### Review changes made outside InkNote
+
+You can keep writing in InkNote while an agent works on the file. If it saves the same note while you have unsaved edits, compare both versions side by side and decide what to merge.
+
+![InkNote edits on the left and changes saved to the file on the right](./media/external-change.png)
 
 ## Features at a glance
 
-| Area | What you can do |
+| Feature | What you can do |
 | --- | --- |
-| **Capture** | Select a screen region, annotate it in place, name the capture, and choose whether to save it to a note or keep it for later. |
-| **Markdown editor** | Open several notes, switch between edit, preview, and split views, and scroll both panes together in split view. |
-| **Notes and collections** | Search titles and text, narrow results by collection and last modified date, and organize or delete notes in batches. |
-| **Materials** | Paste clipboard images, rename them, group them into material collections, and reuse them in new or existing notes. |
-| **AI assistance** | Analyze screenshots, answer a question, draft text, or polish a selection. Review the request before sending and the response before adopting it. |
-| **External editing** | Reveal a note in File Explorer, track changes from other apps, or run a shell or CLI agent in a multi-session terminal. |
-| **Migration and backup** | Import a folder of Markdown notes and linked images, move a workspace, or restore a portable `.inknote` backup. |
+| **Capture and annotate** | Pick a region, draw on it, add a question, and name the screenshot before saving it to a note |
+| **Markdown editor** | Keep several notes open and switch between editing, preview, and split view |
+| **Note organization** | Search titles and text, filter by collection and last modified date, and group or delete notes in batches |
+| **Materials** | Collect, group, and filter images, then add them to a new or existing note |
+| **AI Assistant** | Get help with a screenshot, ask a question, draft a section, or polish a passage and keep the parts you want |
+| **Terminal and external editing** | Open several terminal tabs, find a note in File Explorer, or compare changes saved by another app |
+| **Import and backup** | Bring in Markdown folders with their linked images or back up a workspace as an `.inknote` file |
 
 ## Workspace guide
 
 ### Write, save, and find notes
 
-The editor supports Markdown syntax highlighting. In split view, editing and preview are side by side and their scroll positions stay in sync. Multiple notes can stay open while you switch between them.
+The editor highlights Markdown syntax, and in split view the editor and preview can scroll together. If you need to read across several notes, keep them open and switch tabs as you go.
 
-Use **Settings → General** to choose manual or automatic saving. You can still press <kbd>Ctrl</kbd> + <kbd>S</kbd> in either mode. In Search, combine keywords, a note collection, and a last-modified date range. Collections are groups within InkNote, so assigning a note to a collection leaves its file path intact.
+<kbd>Ctrl</kbd> + <kbd>S</kbd> works with either manual or automatic saving. To find something you wrote, combine a keyword, a collection, and a last-modified date range. For instance, search for cache notes you edited last week.
 
 <details>
 <summary><strong>Organize several notes at once</strong></summary>
 
-Enter batch selection from the note list, select the notes, then assign a collection or delete the selection. A note can belong to several collections. Deleting a collection removes the grouping and keeps its notes.
+Turn on batch selection in the note list, then select the notes you want to group or delete. A note can belong to several collections, and deleting a collection leaves its note files in place.
 
-Right-click a note and choose **Show in File Explorer** when you need the Markdown file itself.
+To find the Markdown file, right-click the note and choose **Show in File Explorer**.
 
 </details>
 
-### Reuse images from Materials
+### Add images from Materials to a note
 
-Choose **Paste Image** in Materials to bring in an image from the clipboard. Captures saved for later appear here too. Rename materials, edit their questions or annotations, and filter by material collection or whether a note already uses them.
+If you're still deciding where a screenshot belongs, keep it in Materials. You can paste in other images from the clipboard, rename them, add annotations, or find them by collection and whether they're already used in a note.
 
-Open an image to work with it directly, or select several images in batch mode. You can write a new note, add the materials to an existing note, or start AI organization from the selection. Once an image is in the note, you can move it between paragraphs from the editor's image menu.
+Open one image or select a batch, then write a new note, add the images to an existing note, or send the selection to the AI Assistant. If an image ends up in the wrong spot, move it between paragraphs from the editor's image menu.
 
-![Two screenshots selected in Materials, with the Cache miss screenshot and its question open alongside.](./media/materials-batch.png)
+![Two selected screenshots in Materials, with one image and its question open on the right](./media/materials-batch.png)
 
 <details>
-<summary><strong>Free up unused materials</strong></summary>
+<summary><strong>Clear out unused images</strong></summary>
 
-Use the usage filter to find unused images. A material referenced by a note is protected from deletion. Remove all its note references first if you want to delete it.
+Filter for unused images to delete them directly. To delete an image that's in use, first remove its references from the notes that include it.
 
 </details>
 
@@ -97,126 +103,122 @@ Use the usage filter to find unused images. A material referenced by a note is p
 
 ### Import existing notes and images
 
-**For a few files**, copy the Markdown into the workspace root or `notes/`. Put local images in `assets/` and preserve the relative paths used by your Markdown.
+**For a few Markdown files**, copy them into the workspace root or `notes/` and put the images in `assets/`. Start image links with `assets/` for a note in the workspace root, or `../assets/` for a note directly inside `notes/`.
 
-For example, `notes/network-check.md` can reference `assets/trace.png` like this.
+**For a whole folder**, choose **Workspace → Import Notes Folder** from the top bar. Review what will come in and decide whether to create a collection for the notes. InkNote keeps the folder structure, copies the local PNG or JPEG files referenced by the notes, and updates image links in the imported copies.
 
-```markdown
-![Network trace](../assets/trace.png)
-```
+![Folder import preview with three notes, two images, and a checkbox to create a collection](./media/folder-import.png)
 
-**For a directory of notes**, choose **Workspace → Import Notes Folder** and select the source folder. Review the preview, choose whether to put the imported notes in a collection, then confirm. InkNote preserves the folder structure of the Markdown files, brings in referenced local PNG or JPEG images, and updates the image links in the imported copies.
+### Use another editor alongside InkNote
 
-![Import preview for Network Lab Notes, showing three Markdown notes, two linked images, and the option to create a collection.](./media/folder-import.png)
+When another editor or agent saves a Markdown file, the open note updates as long as you have no unsaved changes in InkNote. If both versions changed, the comparison shows your edits on the left and the saved file on the right. Merge individual changes, use the external version, or save your edits as a separate note.
 
-### Work alongside another editor
-
-InkNote watches saved Markdown files in the workspace. A saved external edit can update an open note whose local copy is clean. If you have unsaved changes, open the comparison to review your InkNote version on the left and the external version on the right. You can edit and save the merge, adopt the external version, or save your work as a separate note.
-
-Use <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> to show or hide the integrated terminal. You can start multiple sessions. New sessions open in the current saved note's folder when available, or in the workspace folder.
+You can keep several terminal tabs open. A new terminal starts in the saved note's folder when that folder is available, or in the workspace otherwise.
 
 ### Back up, restore, or move a workspace
 
-| Goal | How to do it |
+| What you want to do | Where to start |
 | --- | --- |
-| Save a backup | Open **Settings → Workspace Data** and choose **Back Up Workspace**. Save open edits or resolve pending conflicts if prompted. |
-| Restore on another machine or create a separate copy | Choose **Import Workspace**, select the `.inknote` backup, and pick an empty destination folder. |
-| Move the same workspace on this machine | Close InkNote, move the complete folder with its `.inknote-workspace.json` file, then open the new folder from the Workspace menu. |
+| **Back up this workspace** | Save your edits and resolve any conflicts, then choose **Back Up Workspace** under **Settings → Workspace Data** |
+| **Move to another PC or make a separate copy** | Choose **Import Workspace**, then select the `.inknote` backup and an empty folder |
+| **Move the workspace on this PC** | Quit InkNote, move the whole workspace including `.inknote-workspace.json`, then open the new location from the **Workspace** menu |
 
-Backups carry the notes, images, collections, and annotations. Configure model credentials separately on the destination machine. Model API tokens are excluded from the backup.
+Backups include notes, images, collections, and annotations. The model API token stays on your PC, so enter it again after moving to another one.
 
 <details>
 <summary><strong>Keyboard shortcuts and system tray</strong></summary>
 
 | Shortcut | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>I</kbd> | Start a region capture after opening a workspace. |
-| <kbd>Esc</kbd> | Cancel the current capture. |
-| <kbd>Ctrl</kbd> + <kbd>S</kbd> | Save the current note. |
-| <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> | Show or hide the integrated terminal. |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>I</kbd> | Start a screenshot with a workspace open |
+| <kbd>Esc</kbd> | Cancel the screenshot |
+| <kbd>Ctrl</kbd> + <kbd>S</kbd> | Save the note |
+| <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> | Open or hide the terminal |
 
-When the system tray is available, closing the window hides InkNote there. Click its tray icon to reopen it, or right-click the icon and choose **Quit** to exit.
+When the system tray is available, closing the window sends InkNote to the tray. Click the tray icon to reopen the window, or right-click it and choose **Quit**.
 
 </details>
 
-## AI assistant
+## AI Assistant
 
-### Connect a model
+### Connect your model
 
-1. Open **Settings → Models**.
-2. Enter the provider's base URL and API token. Use the base address provided for its OpenAI Chat Completions-compatible API, such as `https://provider.example/v1`, with the `/chat/completions` path omitted.
-3. Use **Fetch Models** to look up available models, or enter the exact model ID yourself.
-4. Save the configuration. **Test Connection** and **Test Images** send built-in samples. Screenshot analysis requires an image-capable model.
+1. Open **Settings → Models**
+2. Enter the base URL and API token for an OpenAI Chat Completions-compatible service. Use a URL like `https://provider.example/v1` without `/chat/completions` at the end
+3. Click **Fetch Models** to pick from the list, or enter the full model ID yourself
+4. Save and try **Test Connection**. For screenshot analysis, pick a model that accepts images and try **Test Images**
 
-### Choose a task and review what you send
+### Choose a task and check what you're sending
 
 | Task | When to use it |
 | --- | --- |
-| **Screenshot Review** | Interpret a screenshot, the areas you marked, and the questions you attached. Select an image to use this task. |
-| **Answer a Question** | Explain a concept or work through a question about your notes. |
-| **Write Content** | Draft a section following the instructions you give. |
-| **Polish Text** | Improve the structure or wording of selected text while preserving its meaning. |
+| **Screenshot analysis** | Select at least one image and ask about a marked area or a question on the screenshot |
+| **Answer a question** | Ask about a concept or something in the note that hasn't clicked yet |
+| **Draft content** | Add a short section, write an example, or turn a few points into a paragraph |
+| **Polish text** | Make a passage easier to read while keeping its meaning |
 
-Start **AI Assistant** from the note. Select the source blocks you want it to consider, choose the images if needed, and enter your request. The request preview shows the selected source before you send it. If you need different source text, return to selection or edit the note and prepare a new preview.
+Open **AI Assistant** in the note, choose a task, select the relevant parts and images, and say what you want it to do. For a long note, a few paragraphs and the context they need are enough.
 
-When you choose **Send and Generate**, the selected material and task instructions go to the configured model service. For a long note, select the section that needs work and just enough context to explain it.
+Check the preview and go back if you selected too much. Clicking **Send and Generate** sends the selection and your instructions to the model service you set up.
 
-### Adopt the result
+### Put the result back in the note
 
-- **Insert at a chosen spot.** Select one or more response blocks and pick a position between existing paragraphs.
-- **Append selected blocks.** Add them to the end of the note in their original order.
-- **Replace the whole note.** Use this when the result offers a full replacement. Review it first, then confirm.
-- **Adopt a title.** If the result includes a title suggestion, you can use it separately.
+Preview the result, then choose how you want to use it.
 
-Results remain in preview until you decide what to adopt. Once adopted, changes follow the same manual or automatic saving rules as other edits.
+- **Insert between paragraphs** — select the blocks you want and pick a spot in the note
+- **Append to the end** — add the selected blocks in the order they were generated
+- **Replace the whole note** — if the result supports it, review the preview and confirm
+- **Use just the title** — if the result suggests a title, you can use it on its own
+
+Once applied, the changes follow your normal manual or automatic save setting.
 
 ## Q&A
 
 <details>
 <summary><strong>Do I need an account or a model to take notes?</strong></summary>
 
-You can capture, annotate, edit, preview, and organize notes locally without configuring a model service. AI requests use the credentials you provide for your model.
+You can capture images, write notes, and organize materials right away. You only need to connect a model service if you want to use AI.
 
 </details>
 
 <details>
-<summary><strong>Where are my files kept?</strong></summary>
+<summary><strong>Where are my notes and pictures saved?</strong></summary>
 
-InkNote-created notes are ordinary Markdown files in the workspace's `notes/` folder. Images live in `assets/`. Workspace management data lives in the app data directory. Use a backup when you want to copy collections and annotations along with the files.
-
-</details>
-
-<details>
-<summary><strong>Can I ask AI a question without attaching a screenshot?</strong></summary>
-
-Yes. Choose the question, writing, or polishing task as appropriate. Those tasks can use text. The screenshot task requires a selected image.
+New Markdown files go in the workspace's `notes/` folder, and images go in `assets/`. InkNote keeps workspace management data in the app data folder. Use a workspace backup to take your collections and annotations with you when you switch computers.
 
 </details>
 
 <details>
-<summary><strong>Does the model get my entire note?</strong></summary>
+<summary><strong>Can I use AI without a screenshot?</strong></summary>
 
-InkNote uses the selection you confirm for the request. Choose the blocks and images you want to share. The model also receives the task instructions. Direct image or text tests in model settings use built-in samples.
-
-</details>
-
-<details>
-<summary><strong>Does AI change my Markdown automatically?</strong></summary>
-
-Generation produces a candidate. Your note changes when you adopt a title or content, place a block, or confirm a replacement. The editor's undo controls can revert the adopted edit.
+Yes. You can ask a question, draft something, or polish text with no images attached. Screenshot analysis requires an image.
 
 </details>
 
 <details>
-<summary><strong>Do collections create folders on disk?</strong></summary>
+<summary><strong>Does the model get the whole note?</strong></summary>
 
-Collections group notes and materials inside InkNote. Existing Markdown paths and relative image links stay in place when you reorganize them.
+Only the paragraphs and images you select and confirm go with your request. The connection and image tests in Settings use built-in samples.
 
 </details>
 
 <details>
-<summary><strong>Which languages does the desktop app support?</strong></summary>
+<summary><strong>Will AI change my note on its own?</strong></summary>
 
-The app opens in English by default. Change it to Simplified Chinese in **Settings → General**. 
+You see a preview first, and the note changes when you apply the result. You can undo it in the editor if you change your mind.
+
+</details>
+
+<details>
+<summary><strong>Do note and material collections create folders?</strong></summary>
+
+Collections are managed inside InkNote. Rearranging them leaves your files and image links where they are.
+
+</details>
+
+<details>
+<summary><strong>Which languages does the app support?</strong></summary>
+
+The app opens in English by default. You can switch to Simplified Chinese under **Settings → General**.
 
 </details>
