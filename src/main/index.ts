@@ -1,12 +1,13 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { mkdir, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import { commandSchemas, type Command } from '../shared/commands';
 import type { NoteMenuAction, RuntimeState } from '../shared/bridge';
 import type { AssetView, Result } from '../shared/contracts';
+import { imageFileExtensions, imageMimeForPath, maxImageBytes } from '../shared/images';
 import { folderImportConfirm, folderImportId } from '../shared/folder-import';
 import { createCaptureWindow, type ServiceCommand } from './capture-window';
 import { captureConfirmSchema, captureFinishSchema, captureIdSchema, captureContextSchema } from '../shared/capture';
@@ -307,6 +308,10 @@ ipcMain.handle('inknote:runtime:showNoteMenu', async (event, epoch: unknown, inp
 });
 ipcMain.handle('inknote:desktop:getState', event => { authorize(event); return desktopShell!.getState(); });
 ipcMain.handle('inknote:desktop:showWindow', event => { authorize(event); desktopShell?.showWindow(); });
+ipcMain.handle('inknote:desktop:setModalWindowControls', (event, locked: unknown) => {
+  authorize(event);
+  if (typeof locked === 'boolean') desktopShell?.setModalWindowControls(locked);
+});
 ipcMain.handle('inknote:desktop:retryScreenshotShortcut', event => { authorize(event); return desktopShell!.retryScreenshotShortcut(); });
 ipcMain.handle('inknote:runtime:chooseLibrary', async event => {
   authorize(event);
@@ -413,13 +418,13 @@ ipcMain.handle('inknote:runtime:chooseWorkspaceImage', async event => {
   authorize(event); const selectedRoot = root, epoch = state.libraryEpoch;
   if (!selectedRoot || state.state !== 'ready') return error('SERVICE_UNAVAILABLE');
   const selected = await dialog.showOpenDialog(window!, { title: t('选择工作区图片'), defaultPath: join(selectedRoot, 'assets'),
-    properties: ['openFile'], filters: [{ name: t('图片'), extensions: ['png', 'jpg', 'jpeg'] }] });
+    properties: ['openFile'], filters: [{ name: t('图片'), extensions: imageFileExtensions }] });
   if (selected.canceled || !selected.filePaths.length) return error('CANCELLED');
   try {
     const path = await realpath(selected.filePaths[0]);
     const ref = relative(selectedRoot, path).split(sep).join('/');
     if (epoch !== state.libraryEpoch) return error('LIBRARY_EPOCH_CHANGED');
-    if (!/^assets\/.+\.(png|jpe?g)$/i.test(ref)) return error('IMAGE_OUTSIDE_WORKSPACE');
+    if (!/^assets\//i.test(ref) || !imageMimeForPath(ref)) return error('IMAGE_OUTSIDE_WORKSPACE');
     return { ok: true, value: { relativePath: ref } };
   } catch { return error('IMAGE_MISSING'); }
 });
@@ -448,6 +453,39 @@ ipcMain.handle('inknote:runtime:importLibrary', async event => {
   } finally { choosingLibrary = false; }
 });
 ipcMain.handle('inknote:runtime:copyText', (event, text) => { authorize(event); if (typeof text !== 'string' || text.length > 2_000_000) throw new Error('INVALID_TEXT'); return clipboard.writeText(text); });
+ipcMain.handle('inknote:runtime:importImageFile', async (event, input) => {
+  authorize(event);
+  const parsed = captureContextSchema.safeParse(input ?? {});
+  if (!parsed.success) return error('INVALID_COMMAND');
+  if (state.state !== 'ready' || !state.libraryEpoch) return error('SERVICE_UNAVAILABLE');
+  const epoch = state.libraryEpoch;
+  const selected = await dialog.showOpenDialog(window!, { title: t('导入图片'), properties: ['openFile'],
+    filters: [{ name: t('图片'), extensions: imageFileExtensions }] });
+  const source = selected.filePaths[0];
+  if (selected.canceled || !source) return error('CANCELLED');
+  const fileName = basename(source);
+  if (!imageMimeForPath(fileName)) return error('IMAGE_FORMAT_UNSUPPORTED');
+  let bytes: Buffer;
+  try {
+    const handle = await open(source, 'r');
+    try {
+      const before = await handle.stat();
+      if (!before.isFile()) return error('IMAGE_UNREADABLE');
+      if (before.size > maxImageBytes) return error('IMAGE_TOO_LARGE');
+      bytes = Buffer.alloc(before.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) return error('IMAGE_UNREADABLE');
+        offset += bytesRead;
+      }
+      const after = await handle.stat();
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) return error('IMAGE_UNREADABLE');
+    } finally { await handle.close(); }
+  } catch { return error('IMAGE_UNREADABLE'); }
+  if (state.libraryEpoch !== epoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
+  return sendCommand('importCaptured', { importId: randomUUID(), bytes, fileName, importKind: 'file', ...parsed.data });
+});
 ipcMain.handle('inknote:runtime:importClipboard', async (event, input) => {
   authorize(event);
   const parsed = captureContextSchema.safeParse(input ?? {}); if (!parsed.success) return error('INVALID_COMMAND');
@@ -457,7 +495,7 @@ ipcMain.handle('inknote:runtime:importClipboard', async (event, input) => {
   const item = items.find(entry => entry.types.includes('image/png') || entry.types.includes('image/jpeg'));
   if (!item) return error('CLIPBOARD_IMAGE_EMPTY');
   const blob = await item.getType(item.types.includes('image/png') ? 'image/png' : 'image/jpeg');
-  if (blob.size > 20 * 1024 * 1024) return error('IMAGE_TOO_LARGE');
+  if (blob.size > maxImageBytes) return error('IMAGE_TOO_LARGE');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (state.libraryEpoch !== startingEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
   return sendCommand('importCaptured', { importId: randomUUID(), bytes, importKind: 'clipboard', ...parsed.data });
@@ -480,14 +518,25 @@ ipcMain.handle('inknote:runtime:getGenerationImageUrl', async (event, input) => 
   const cap = randomUUID(); previewCapabilities.set(cap, { epoch: state.libraryEpoch!, windowId: event.sender.id, previewId: input.previewId, imageId: input.imageId, expires: Date.now() + 300000 });
   return { ok: true, value: { url: `app://inknote/previews/${input.previewId}/${input.imageId}?cap=${cap}` } };
 });
-ipcMain.handle('inknote:runtime:confirmClose', async event => { authorize(event); await finishFolderImport(true); return desktopShell?.confirmQuit() ?? false; });
+ipcMain.handle('inknote:runtime:reserveClose', async event => {
+  authorize(event);
+  await finishFolderImport(true);
+  return desktopShell?.reserveQuit() ?? false;
+});
+ipcMain.handle('inknote:runtime:releaseClose', event => { authorize(event); desktopShell?.releaseQuit(); });
+ipcMain.handle('inknote:runtime:confirmClose', async event => {
+  authorize(event);
+  if (!desktopShell?.isQuitPending()) await finishFolderImport(true);
+  return desktopShell?.confirmQuit() ?? false;
+});
 ipcMain.handle('inknote:command', async (event, message) => {
   authorize(event, true);
   if (!message || message.epoch !== state.libraryEpoch || state.state !== 'ready') return error('LIBRARY_EPOCH_CHANGED');
   const command = message.command as Command;
   if (!Object.hasOwn(commandSchemas, command)) return error('INVALID_COMMAND');
-  const bytes = Buffer.byteLength(JSON.stringify(message.payload) ?? '');
-  if (bytes > (command === 'drafts.save' ? 2_097_152 : 1_048_576)) return error('PAYLOAD_TOO_LARGE');
+  if (command === 'images.previewSvg' || command === 'images.saveSvg') {
+    if (typeof message.payload?.source !== 'string' || Buffer.byteLength(message.payload.source) > maxImageBytes) return error('IMAGE_TOO_LARGE');
+  } else if (Buffer.byteLength(JSON.stringify(message.payload) ?? '') > (command === 'drafts.save' ? 2_097_152 : 1_048_576)) return error('PAYLOAD_TOO_LARGE');
   const parsed = commandSchemas[command].safeParse(message.payload);
   if (!parsed.success) return error('INVALID_COMMAND');
   const fromCapture = captureWindows?.isOwner(event);
@@ -509,7 +558,7 @@ ipcMain.handle('inknote:images:completeOutput', async (event, message) => {
   if (captureWindows?.isOwner(event) && result.ok) captureWindows.trackAsset(result.value.assetId);
   return result;
 });
-ipcMain.handle('inknote:capture:begin', (event, input) => { authorize(event); const parsed = captureContextSchema.safeParse(input ?? {}); if (!parsed.success) return error('INVALID_COMMAND'); return choosingLibrary ? error('CAPTURE_BUSY') : captureWindows?.begin('workbench', parsed.data.materialCollectionId) ?? error('CAPTURE_NOT_READY'); });
+ipcMain.handle('inknote:capture:begin', (event, input) => { authorize(event); const parsed = captureContextSchema.safeParse(input ?? {}); if (!parsed.success) return error('INVALID_COMMAND'); return choosingLibrary || desktopShell?.isQuitPending() ? error('CAPTURE_BUSY') : captureWindows?.begin('workbench', parsed.data.materialCollectionId) ?? error('CAPTURE_NOT_READY'); });
 ipcMain.handle('inknote:capture:getSession', event => captureWindows?.getSession(event) ?? error('CAPTURE_NOT_READY'));
 ipcMain.handle('inknote:capture:confirm', (event, input) => {
   const parsed = captureConfirmSchema.safeParse(input);
@@ -558,13 +607,30 @@ window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) event.preventDefault(); });
 window.webContents.on('will-attach-webview', event => event.preventDefault());
 window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-  if (!inPlace && mainFrame) disposeTerminal();
+  if (!inPlace && mainFrame) {
+    desktopShell?.setModalWindowControls(false);
+    desktopShell?.releaseQuit();
+    disposeTerminal();
+  }
 });
 window.webContents.on('render-process-gone', () => {
+  desktopShell?.setModalWindowControls(false);
+  desktopShell?.releaseQuit();
   disposeTerminal();
   capabilities.clear();
   previewCapabilities.clear();
-  worker?.postMessage({ command: 'ownerDisconnected', owner: String(window!.webContents.id) });
+  const workbench = window;
+  if (!workbench || workbench.isDestroyed()) return;
+  worker?.postMessage({ command: 'ownerDisconnected', owner: String(workbench.webContents.id) });
+  if (desktopShell?.isQuitting()) return;
+  void dialog.showMessageBox(workbench, {
+    type: 'warning', title: 'InkNote', message: t('界面意外停止'),
+    detail: t('尚未写入工作区的编辑可能无法恢复。'), buttons: [t('重新打开界面')],
+  }).then(async () => {
+    if (!workbench.isDestroyed() && !desktopShell?.isQuitting()) await workbench.loadURL(uiUrl);
+  }).catch(() => {
+    if (!workbench.isDestroyed() && !desktopShell?.isQuitting()) dialog.showErrorBox('InkNote', t('应用启动失败，请检查本地运行环境后重试'));
+  });
 });
 window.on('closed', () => { permitClose = true; disposeTerminal(); capabilities.clear(); previewCapabilities.clear(); worker?.kill(); window = null; });
 desktopShell = createDesktopShell({ window, icon: nativeImage.createFromPath(trayIcon), enabled: !testMode,

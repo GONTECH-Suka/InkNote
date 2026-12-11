@@ -24,6 +24,7 @@ import { setLanguage } from '../src/shared/i18n';
 
 class Window extends EventEmitter {
   visible = true; minimized = false; focused = false;
+  minimizable = true; maximizable = true; closable = true;
   sent: string[] = [];
   webContents = { send: (channel: string) => this.sent.push(channel) };
   hide() { this.visible = false; }
@@ -32,9 +33,37 @@ class Window extends EventEmitter {
   isMinimized() { return this.minimized; }
   restore() { this.minimized = false; }
   isDestroyed() { return false; }
+  isMinimizable() { return this.minimizable; }
+  isMaximizable() { return this.maximizable; }
+  isClosable() { return this.closable; }
+  setMinimizable(value: boolean) { this.minimizable = value; }
+  setMaximizable(value: boolean) { this.maximizable = value; }
+  setClosable(value: boolean) { this.closable = value; }
 }
 type TestTray = EventEmitter & { menu: MenuItemConstructorOptions[]; destroyed: boolean; tooltip: string };
 beforeEach(() => { app.removeAllListeners(); os.trays = []; os.shortcutAvailable = true; os.shortcut = undefined; os.trayFails = false; vi.clearAllMocks(); });
+
+test('modal dialogs block native window actions and restore the previous controls before an explicit quit', () => {
+  const window = new Window();
+  window.maximizable = false;
+  const shell = createDesktopShell({ window: window as unknown as BrowserWindow, icon: {} as NativeImage, capture: async () => ({ ok: true, value: undefined }) });
+  try {
+    shell.setModalWindowControls(true);
+    shell.setModalWindowControls(true);
+    expect(window).toMatchObject({ minimizable: false, maximizable: false, closable: false });
+    const prevented = vi.fn();
+    window.emit('close', { preventDefault: prevented });
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(window.visible).toBe(true);
+    expect(window.sent).not.toContain('inknote:runtime:closeRequested');
+    shell.setModalWindowControls(false);
+    expect(window).toMatchObject({ minimizable: true, maximizable: false, closable: true });
+    shell.setModalWindowControls(true);
+    expect(shell.confirmQuit()).toBe(true);
+    expect(window).toMatchObject({ minimizable: true, maximizable: false, closable: true });
+    expect(os.quit).toHaveBeenCalledOnce();
+  } finally { shell.dispose(); }
+});
 
 test('changing language rebuilds the menu on the same tray', async () => {
   const window = new Window();
@@ -60,6 +89,28 @@ test('closing keeps the desktop session resident, and tray open restores the sam
     expect(tray.menu.map(item => item.label).filter(Boolean)).toEqual(['打开 InkNote', '截图', '退出']);
     window.minimized = true; tray.emit('click');
     expect(window.visible).toBe(true); expect(window.minimized).toBe(false); expect(window.focused).toBe(true);
+  } finally { shell.dispose(); }
+});
+
+test('a quit reservation blocks both screenshot shortcuts and tray capture until released or committed', async () => {
+  const window = new Window();
+  let captureActive = true;
+  const capture = vi.fn(async () => ({ ok: true as const, value: undefined }));
+  const shell = createDesktopShell({ window: window as unknown as BrowserWindow, icon: {} as NativeImage, captureActive: () => captureActive, capture });
+  try {
+    expect(shell.reserveQuit()).toBe(false);
+    captureActive = false;
+    expect(shell.reserveQuit()).toBe(true);
+    os.shortcut!();
+    const tray = os.trays[0] as TestTray;
+    tray.menu.find(item => item.label === '截图')!.click!({} as never, undefined, {} as never);
+    expect(capture).not.toHaveBeenCalled();
+    shell.releaseQuit();
+    os.shortcut!();
+    expect(capture).toHaveBeenCalledOnce();
+    expect(shell.reserveQuit()).toBe(true);
+    expect(shell.confirmQuit()).toBe(true);
+    expect(os.quit).toHaveBeenCalledOnce();
   } finally { shell.dispose(); }
 });
 

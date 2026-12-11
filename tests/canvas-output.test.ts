@@ -77,7 +77,7 @@ test('a real Konva annotated image can be published and saved as a portable offl
     value(await api.drafts.acquireEditor({ draftId: draft.id }));
     const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 0 }));
     expect(saved.state).toBe('saved');
-    expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain(`../assets/${asset.assetId}.png`);
+    expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown).toContain(`../assets/images/${asset.assetId}.png`);
     const output = value(await library.readAsset({ assetId: asset.assetId }));
     const pixel = await sharp(output.bytes).extract({ left: 8, top: 8, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
     expect([...pixel]).toEqual([255, 0, 0]);

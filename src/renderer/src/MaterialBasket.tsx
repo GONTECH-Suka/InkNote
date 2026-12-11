@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { MaterialSnapshot, Result } from '../../shared/contracts';
 import { MaterialEditor, type MaterialEditorHandle } from './MaterialEditor';
+import { SvgMaterialEditor, type SvgMaterialEditorHandle } from './SvgMaterialEditor';
 import { prepareMaterialImage } from './images/prepare';
-import type { OutputSpec } from '../../shared/images';
+import { svgMime, type OutputSpec } from '../../shared/images';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Icon, IconButton } from './Icon';
 import { SafeImage } from './SafeImage';
@@ -22,7 +23,9 @@ import './material-catalog.css';
 import { materialNameMaxLength, normalizeMaterialName } from '../../shared/materials';
 import { BatchSelectionButton } from './BatchSelectionButton';
 
-export interface BasketHandle { flush(): Promise<void> }
+export interface BasketHandle {
+  flush(discardSvg?: boolean): Promise<void>; hasUnsavedSvgChanges(): boolean; saveSvg(): Promise<void>; waitForSvgSave(): Promise<void>;
+}
 export interface PreparedMaterialNote { seedId: string; insertionMarkdown: string }
 const api = window.inknote;
 function read<T>(result: Result<T>): T { return resultValue(result, t('素材操作未能完成，请刷新后重试')); }
@@ -30,8 +33,10 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   view?: MaterialBrowserView; onViewChange?(view: MaterialBrowserView): void;
   onUse(seed: PreparedMaterialNote, target?: MaterialNoteTarget): Promise<void>; initialMaterialId?: string; retainedAssetIds?: string[]; currentNote?: CurrentMaterialNote; onBusyChange?(busy: boolean): void; sidebarTarget?: HTMLDivElement | null;
   selectionTarget?: HTMLDivElement | null;
+  offline?: boolean;
+  beforeRemove?(): Promise<void>;
   onOrganize?(seed: PreparedMaterialNote): Promise<void>;
-}>(function MaterialBasket({ onUse, onOrganize, initialMaterialId, retainedAssetIds = [], currentNote, onBusyChange, sidebarTarget, selectionTarget, view: controlledView, onViewChange }, ref) {
+}>(function MaterialBasket({ onUse, onOrganize, beforeRemove, initialMaterialId, retainedAssetIds = [], currentNote, onBusyChange, sidebarTarget, selectionTarget, offline = false, view: controlledView, onViewChange }, ref) {
   const [localView, setLocalView] = useState(emptyMaterialView), view = controlledView ?? localView;
   const [groups, setGroups] = useState<MaterialCollection[]>([]), [memberships, setMemberships] = useState<MaterialSnapshot[] | null>(null);
   const [queryDraft, setQueryDraft] = useState(view.query), [addedId, setAddedId] = useState<string>();
@@ -48,6 +53,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   }, [onBusyChange]);
   function commitView(next: MaterialBrowserView) { latestView.current = next; setLocalView(next); onViewChange?.(next); setQueryDraft(next.query); }
   const [rows, setRows] = useState<MaterialSnapshot[]>([]), [revision, setRevision] = useState(0);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [selected, setSelected] = useState<string[]>([]), [detail, setDetail] = useState<MaterialSnapshot | null>(null);
   const [selecting, setSelecting] = useState(false);
   const selectionButton = useRef<HTMLButtonElement>(null);
@@ -61,6 +67,8 @@ export const MaterialBasket = forwardRef<BasketHandle, {
   const [choosingNote, setChoosingNote] = useState<string[] | null>(null);
   const [cursor, setCursor] = useState<MaterialSearchFilter['cursor']>(), [nextCursor, setNextCursor] = useState<typeof cursor>();
   const editor = useRef<MaterialEditorHandle>(null), request = useRef(0);
+  const svgEditor = useRef<SvgMaterialEditorHandle>(null);
+  const disconnected = useRef(offline); disconnected.current = offline;
   const guide = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (guide.current?.open && !guide.current.contains(event.target as Node)) guide.current.open = false; };
@@ -68,26 +76,34 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, []);
-  async function flush() { await editor.current?.flush(); }
-  useImperativeHandle(ref, () => ({ flush }));
+  async function flush(discardSvg = false) { await editor.current?.flush(); if (!discardSvg) await svgEditor.current?.flush(); }
+  useImperativeHandle(ref, () => ({
+    flush,
+    hasUnsavedSvgChanges: () => svgEditor.current?.hasUnsavedChanges() ?? false,
+    async saveSvg() { await svgEditor.current?.save(); },
+    async waitForSvgSave() { await svgEditor.current?.waitForSave(); },
+  }));
   async function load(next = latestView.current, pageCursor: MaterialSearchFilter['cursor'] | null = cursor) {
+    if (disconnected.current) return;
     const current = ++request.current;
     setLoading(true);
     try {
       const available = read(await api.materialCollections.list({}));
       if (next.scope !== 'all' && next.scope !== 'uncollected' && !available.some(group => group.id === next.scope)) { next = { ...next, scope: 'all' }; pageCursor = undefined; }
       const page = read(await api.materials.search({ ...materialFilters(next), cursor: pageCursor ?? undefined, limit: 30 }));
-      if (!mounted.current || current !== request.current) return;
+      if (!mounted.current || disconnected.current || current !== request.current) return;
       setGroups(available); setRows(page.items); setRevision(page.basketRevision); setNextCursor(page.nextCursor); setCursor(pageCursor ?? undefined);
       const scopeChanged = next.scope !== latestView.current.scope;
       commitView(next);
       setSelected(old => scopeChanged ? [] : old.filter(id => page.items.some(item => item.id === id)));
-      setDetail(old => old && page.items.find(item => item.id === old.id) || null);
+      const keepDraft = svgEditor.current?.hasUnsavedChanges();
+      setDetail(old => old && (page.items.find(item => item.id === old.id) ?? (keepDraft ? old : null)));
+      setRefreshVersion(old => old + 1);
     } finally { if (mounted.current && current === request.current) setLoading(false); }
   }
-  useEffect(() => { void load(latestView.current, undefined).catch(cause => setError(errorMessage(cause))); }, []);
   const refreshExternal = useRef(() => {});
-  refreshExternal.current = () => { if (!locked.current) void load().catch(cause => setError(errorMessage(cause))); };
+  refreshExternal.current = () => { if (!locked.current) void load().catch(cause => { if (!disconnected.current) setError(errorMessage(cause)); }); };
+  useEffect(() => { if (!offline) refreshExternal.current(); else { request.current++; setLoading(false); } }, [offline]);
   useEffect(() => api.runtime.onNotesChanged?.(() => refreshExternal.current()), [api]);
   async function focusAdded(materialId: string) {
     const material = read(await api.materials.get({ materialId }));
@@ -101,9 +117,9 @@ export const MaterialBasket = forwardRef<BasketHandle, {
     if (initialMaterialId) void run(() => focusAdded(initialMaterialId));
   }, [initialMaterialId]);
   async function run(action: () => Promise<void>, reportError: (message: string) => void = setError): Promise<boolean> {
-    if (locked.current) return false; locked.current = true; lastAction.current = document.activeElement as HTMLElement | null;
+    if (locked.current || disconnected.current) return false; locked.current = true; lastAction.current = document.activeElement as HTMLElement | null;
     setBusy(true); onBusyChange?.(true); setError(''); setNotice(''); setNoticeTone('success'); setAddedId(undefined);
-    try { await flush(); await action(); return true; } catch (cause) { if (mounted.current) reportError(errorMessage(cause)); return false; }
+    try { await flush(); await action(); return true; } catch (cause) { if (mounted.current && !disconnected.current) reportError(errorMessage(cause)); return false; }
     finally { locked.current = false; if (mounted.current) { setBusy(false); onBusyChange?.(false); } }
   }
   function changeView(next: MaterialBrowserView, pageCursor?: MaterialSearchFilter['cursor'], reportError?: (message: string) => void) {
@@ -145,8 +161,13 @@ export const MaterialBasket = forwardRef<BasketHandle, {
       setRenaming(null); await load();
     });
   }
-  const unavailable = busy || loading;
+  function updateMaterial(updated: MaterialSnapshot) {
+    setDetail(updated);
+    setRows(old => old.map(item => item.id === updated.id ? updated : item));
+  }
+  const unavailable = busy || loading || offline;
   const dateLabel = noteDateLabel(view.dateRange);
+  const compactActions = sidebarTarget !== undefined;
   const selectionToggle = <BatchSelectionButton ref={selectionButton} active={selecting} disabled={unavailable || !rows.length && !selecting}
     onToggle={() => selecting ? exitSelection() : setSelecting(true)} />;
   const directory = <>
@@ -161,13 +182,18 @@ export const MaterialBasket = forwardRef<BasketHandle, {
       {(dateLabel || view.usage !== 'all' || view.query) && <button className="material-clear-filters" disabled={unavailable} onClick={() => void changeView({ ...view, query: '', dateRange: emptyNoteDates, usage: 'all' })}>{t('清空筛选')}</button>}
     </div>}
     <div className="basket-controls">
-      <IconButton icon="refresh" label={t('刷新')} disabled={unavailable} onClick={() => void run(load)} />
-      {selectionTarget === undefined && selectionToggle}
-      <button className="basket-paste" disabled={unavailable} onClick={() => void run(async () => {
+      {api.runtime.importImageFile && <button type="button" className="basket-paste" aria-label={t('导入图片')} title={t('导入图片')} disabled={unavailable} onClick={() => void run(async () => {
+        const result = await api.runtime.importImageFile!(materialCaptureContext(latestView.current));
+        if (!result.ok && result.error.code === 'CANCELLED') return;
+        await focusAdded(read(result).materialId);
+      })}><Icon name="folder" />{compactActions ? t('导入') : t('导入图片')}</button>}
+      <button type="button" className="basket-paste" aria-label={t('粘贴图片')} title={t('粘贴图片')} disabled={unavailable} onClick={() => void run(async () => {
         const result = await api.runtime.importClipboard(materialCaptureContext(latestView.current));
         if (!result.ok && result.error.code === 'CLIPBOARD_IMAGE_EMPTY') { setNoticeTone('info'); setNotice(userMessage(result.error.code)); return; }
         await focusAdded(read(result).materialId);
-      })}><Icon name="clipboard" />{t('粘贴图片')}</button>
+      })}><Icon name="clipboard" />{compactActions ? t('粘贴') : t('粘贴图片')}</button>
+      <IconButton type="button" icon="refresh" label={t('刷新')} disabled={unavailable} onClick={() => void run(load)} />
+      {selectionTarget === undefined && selectionToggle}
     </div>
     <div className="material-list" aria-label={t('素材列表')} onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && selecting && !unavailable) { event.preventDefault(); exitSelection(); }
@@ -177,7 +203,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
         disabled={unavailable} onChange={event => setSelected(event.target.checked ? rows.map(item => item.id) : [])} />{t('全选当前页（')}{rows.length}{t(' 项）')}</label>}
       {!rows.length && <p className="empty">{loading ? t('正在读取素材…') : t('没有符合条件的素材')}</p>}
       {rows.map((material, index) => <div className={`material-card ${detail?.id === material.id ? 'selected' : ''}${selected.includes(material.id) ? ' is-checked' : ''}`} key={material.id} data-material-id={material.id}>
-        <div className="material-thumbnail"><SafeImage source={`../assets/${material.originalAssetId}.png`} alt="" loading="lazy" /><button className="material-thumbnail-open" aria-label={t('预览素材 {{1}}', { 1: index + 1 })} aria-description={material.name} title={material.name} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))} /></div>
+        <div className="material-thumbnail"><SafeImage source={`../assets/${material.originalAssetId}.png`} link={material.mime === svgMime ? { assetId: material.originalAssetId, extension: 'svg', revision: `${refreshVersion}:${material.editSeq}` } : undefined} alt="" loading="lazy" /><button className="material-thumbnail-open" aria-label={t('预览素材 {{1}}', { 1: index + 1 })} aria-description={material.name} title={material.name} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))} /></div>
         <div className="material-card-title">{selecting && <input aria-label={t('选择素材 {{1}}', { 1: index + 1 })} type="checkbox" checked={selected.includes(material.id)} disabled={unavailable} onChange={event => setSelected(old => event.target.checked ? [...old, material.id] : old.filter(id => id !== material.id))} />}
           <button className="quiet" title={material.name} aria-pressed={detail?.id === material.id} disabled={unavailable} onClick={() => void run(async () => setDetail(read(await api.materials.get({ materialId: material.id }))))}>{material.name}</button>
           <span className={`material-usage ${material.used ? 'used' : 'unused'}`}>{material.used ? t('已使用') : t('未使用')}</span></div>
@@ -185,18 +211,23 @@ export const MaterialBasket = forwardRef<BasketHandle, {
         <div className="material-card-actions">{selected.includes(material.id) && <span className="selection-order">{t('写入顺序 ')}{selected.indexOf(material.id) + 1}</span>}
           <IconButton icon="folder" label={t('设置素材集：{{1}}', { 1: material.name })} disabled={unavailable} onClick={() => organize([material.id])} />
           <IconButton icon="edit" label={t('重命名素材')} title={t('重命名「{{1}}」', { 1: material.name })} disabled={unavailable} onClick={() => { setError(''); setNameInvalid(false); setName(material.name); setRenaming(material); }} />
-          <IconButton icon="trash" label={t('删除素材')} className="danger" disabled={busy || material.used} title={material.used ? t('有笔记引用，移除全部引用后才能删除') : t('删除该图片素材')} onClick={() => { setError(''); setDeleting([material.id]); }} /></div>
+          <IconButton icon="trash" label={t('删除素材')} className="danger" disabled={busy || offline || material.used} title={material.used ? t('有笔记引用，移除全部引用后才能删除') : t('删除该图片素材')} onClick={() => { setError(''); setDeleting([material.id]); }} /></div>
       </div>)}
       <div className="basket-pages">{cursor && <button disabled={unavailable} onClick={() => changeView(view)}>{t('回到首页')}</button>}{nextCursor && <button disabled={unavailable} onClick={() => changeView(view, nextCursor)}>{t('下一页')}</button>}</div>
     </div>
   </>;
   return <section className="basket-overlay" aria-label={t('素材篮')}>
     <header className="toolbar basket-heading"><div className="basket-heading-title"><Icon name="basket" /><h1 title={detail?.name}>{sidebarTarget !== undefined ? detail?.name ?? t('素材详情') : t('素材篮')}</h1><details className="basket-guide" ref={guide} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}><summary aria-label={t('素材使用说明')} title={t('素材使用说明')}><Icon name="help" /></summary><p>{t('已使用素材须移除所有笔记引用后才能删除')}</p></details></div></header>
+    {offline && <p className="notice" role="status">{detail?.mime === svgMime ? t('工作区已断开，可复制当前 SVG 源码') : t('工作区已断开')}</p>}
     {!deleting && !choosingNote && !renaming && !memberships && <ErrorPopup message={error} onDismiss={() => setError('')} returnFocus={() => lastAction.current} />}
     {notice && <InlineNotice action={addedId ? { label: t('查看'), onClick: () => void run(async () => { const id = addedId; await load(emptyMaterialView, null); setSelected([]); setDetail(read(await api.materials.get({ materialId: id }))); setAddedId(undefined); }) } : undefined} key={notice} message={notice} tone={noticeTone} onDismiss={() => setNotice('')} />}
     {sidebarTarget && createPortal(directory, sidebarTarget)}
     {selectionTarget && createPortal(selectionToggle, selectionTarget)}
-    <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`} >{sidebarTarget === undefined && directory}<div className="material-detail">{detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updated => { setDetail(updated); setRows(old => old.map(item => item.id === updated.id ? updated : item)); }} /> : <div className="material-detail-empty"><Icon name="image" /><h2>{t('选择一张图片')}</h2><p>{t('查看、标注，或选中多张写入笔记')}</p></div>}</div></div>
+    <div className={`basket-content${sidebarTarget !== undefined ? ' has-sidebar' : ''}`}>{sidebarTarget === undefined && directory}<div className="material-detail">
+      {detail?.mime === svgMime ? <SvgMaterialEditor key={detail.id} ref={svgEditor} material={detail} readOnly={unavailable} offline={offline} refreshVersion={refreshVersion} onSaved={updateMaterial} />
+        : detail ? <MaterialEditor key={detail.id} ref={editor} material={detail} readOnly={unavailable} initialRange={ranges[detail.id] ?? 'full'} onRangeChange={range => setRanges(old => ({ ...old, [detail.id]: range }))} onSaved={updateMaterial} />
+          : <div className="material-detail-empty"><Icon name="image" /><h2>{t('选择一张图片')}</h2><p>{t('查看、标注，或选中多张写入笔记')}</p></div>}
+    </div></div>
     <footer className="basket-footer"><span>{selected.length ? t('已选择 {{1}} 项{{2}}', { 1: selected.length, 2: selectedUsed ? t(' · 已使用素材不能删除') : '' }) : detail ? t('使用当前图片') : t('选择素材，整理成一篇笔记')}</span>{useIds.length > 0 && <div className="actions"><IconButton icon="folder" label={t('设置素材集')} disabled={unavailable} onClick={() => organize(useIds)} />
       {selected.length > 0 && <><IconButton icon="close" label={t('取消选择')} disabled={unavailable} onClick={exitSelection} />
       <IconButton icon="trash" label={t('删除所选')} className="danger" disabled={busy || selectedUsed} title={selectedUsed ? t('请取消选择已使用素材后再删除') : t('删除选中的未使用素材')} onClick={() => { setError(''); setDeleting(selected); }} /></>}
@@ -216,6 +247,7 @@ export const MaterialBasket = forwardRef<BasketHandle, {
       <label className="collection-name-field">{t('名称')}<input ref={nameInput} aria-label={t('素材名称')} aria-invalid={nameInvalid} value={name} maxLength={materialNameMaxLength} disabled={unavailable} onChange={event => { setName(event.target.value); setNameInvalid(false); setError(''); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveName(); } }} /></label>
     </ConfirmDialog>}
     {deleting && <ConfirmDialog title={t('删除 {{1}} 项图片素材？', { 1: deleting.length })} confirmLabel={t('确认删除')} busy={busy} error={error} onCancel={() => { setDeleting(null); setError(''); }} onConfirm={() => void run(async () => {
+      await beforeRemove?.();
       const result = read(await api.materials.remove({ materialIds: deleting, expectedBasketRevision: revision, retainedAssetIds }));
       if (detail && deleting.includes(detail.id)) setDetail(null); setSelected([]); setDeleting(null);
       setNoticeTone('deletion');

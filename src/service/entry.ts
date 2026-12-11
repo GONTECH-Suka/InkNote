@@ -1,8 +1,6 @@
 import type { LibrarySession } from './library';
 import { serviceStartupCode } from '../shared/service-startup';
 import { commandSchemas } from '../shared/commands';
-import type { RectPx } from '../shared/image-geometry';
-import type { MaterialSource } from '../shared/annotations';
 import { ModelError, type ModelRuntime, type PublicModelConfiguration, type RequestModelConfiguration } from '../shared/model';
 import { randomUUID } from 'node:crypto';
 import { folderImportConfirm, folderImportId, type FolderImportProgress } from '../shared/folder-import';
@@ -110,7 +108,7 @@ parent.on('message', event => {
     if (message.epoch === epoch && message.command === 'readPreviewImage') { parent.postMessage({ requestId: message.requestId, epoch, result: await library.readPreviewImage(message.owner, message.payload as { previewId: string; imageId: string }) }); return; }
     if (message.command === 'readPreviewImage') return;
     if (message.epoch === epoch && ['importCaptured', 'readAsset', 'inspectAsset', 'completeImageOutput'].includes(message.command)) {
-      const capture = message.payload as { importId: string; bytes: Uint8Array; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard'; pendingCapture?: boolean };
+      const capture = message.payload as Omit<Parameters<typeof library.importCaptured>[0], 'bytes'> & { bytes: Uint8Array };
       const response = message.command === 'importCaptured' ? await library.importCaptured({
         ...capture, bytes: Buffer.from(capture.bytes),
       }) : message.command === 'completeImageOutput' ? await library.connect(message.owner).images.completeOutput(

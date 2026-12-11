@@ -4,6 +4,7 @@ import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import Database from 'better-sqlite3';
 import sharp from 'sharp';
 import { openLibrary } from '../src/service/library';
 import { importWorkspaceBackup } from '../src/service/storage/backup';
@@ -14,14 +15,16 @@ function value<T>(result: Result<T>): T {
   return result.value;
 }
 
-test('a Markdown folder is previewed and copied with its hierarchy and one shared image', async () => {
+test.each(['png', 'svg'])('a Markdown folder keeps its hierarchy and one shared %s image through backup and restore', async extension => {
   const base = await mkdtemp(join(tmpdir(), 'inknote-folder-'));
   const root = join(base, 'workspace'), source = join(root, '课程');
   await mkdir(join(source, 'chapter'), { recursive: true });
-  const original = '\uFEFF# Intro\r\n\r\n[Chapter](chapter/Part.md)\r\n\r\n![Diagram](<chapter/概念 图.png>)';
+  const original = `\uFEFF# Intro\r\n\r\n[Chapter](chapter/Part.md)\r\n\r\n![Diagram](<chapter/概念 图.${extension}>)`;
   await writeFile(join(source, 'Intro.md'), original);
-  await writeFile(join(source, 'chapter', 'Part.md'), '# Part\n\n![Shared &amp;copy;][d]\n\n[d]: <%E6%A6%82%E5%BF%B5%20%E5%9B%BE.png> "Caption &amp;copy;"');
-  await sharp({ create: { width: 3, height: 2, channels: 3, background: '#335577' } }).png().toFile(join(source, 'chapter', '概念 图.png'));
+  await writeFile(join(source, 'chapter', 'Part.md'), `# Part\n\n![Shared &amp;copy;][d]\n\n[d]: <%E6%A6%82%E5%BF%B5%20%E5%9B%BE.${extension}> "Caption &amp;copy;"`);
+  const image = extension === 'svg' ? Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"><rect width="3" height="2" fill="#335577"/></svg>')
+    : await sharp({ create: { width: 3, height: 2, channels: 3, background: '#335577' } }).png().toBuffer();
+  await writeFile(join(source, 'chapter', `概念 图.${extension}`), image);
   const library = await openLibrary({ selectedRoot: root, dataRoot: join(base, 'data') });
   try {
     const api = library.connect('editor');
@@ -49,6 +52,7 @@ test('a Markdown folder is previewed and copied with its hierarchy and one share
       const imported = restored.connect('restored');
       expect(value(await imported.collections.list({}))).toMatchObject([{ name: '课程', noteCount: 2 }]);
       expect(value(await imported.notes.read({ noteId: notes[0].id })).images).toMatchObject([{ availability: 'ready' }]);
+      expect(await readFile(join(restoredRoot, 'assets', extension === 'svg' ? 'svg' : 'images', '课程', 'chapter', `概念 图.${extension}`))).toEqual(image);
     } finally { restored.close(); }
   } finally {
     library.close();
@@ -56,16 +60,60 @@ test('a Markdown folder is previewed and copied with its hierarchy and one share
   }
 });
 
+test('SVGs referenced in footnotes are imported, reusable by their escaped path and protected from deletion', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'inknote-folder-footnote-'));
+  const root = join(base, 'workspace'), source = join(base, 'source');
+  await mkdir(root); await mkdir(source);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><rect width="8" height="6"/></svg>');
+  await writeFile(join(source, 'diagram).svg'), svg);
+  await writeFile(join(source, 'note.md'), '# Original\n\nSee diagram[^d].\n\n[^d]: ![Diagram](<diagram).svg>)');
+  const library = await openLibrary({ selectedRoot: root });
+  try {
+    const api = library.connect('editor');
+    const preview = value(await library.folderImport.prepare('editor', source));
+    expect(preview).toMatchObject({ noteCount: 1, imageCount: 1, issues: [] });
+    const imported = value(await library.folderImport.confirm('editor', { id: preview.id, createCollection: false, copyAgain: false }));
+    if (imported.kind !== 'imported') throw Error('Expected a completed import');
+    const noteId = imported.notes[0].id, note = value(await api.notes.read({ noteId }));
+    const image = note.images[0];
+    expect(note.bodyMarkdown).toContain('[^d]: ![Diagram](../../assets/svg/source/diagram%29.svg)');
+    expect(image).toMatchObject({ mime: 'image/svg+xml', availability: 'ready' });
+    const [material] = value(await api.materials.search({ usage: 'used' })).items;
+    const seed = value(await api.materials.prepareDraft({ orderedMaterialIds: [material.id], expectedEditSeqs: [material.editSeq],
+      selectedAssetIds: [image.assetId], trackUsageOnly: true }));
+    expect(seed.insertionMarkdown).toContain('../assets/svg/source/diagram%29.svg');
+    const draft = value(await api.drafts.open({ intent: 'create' }));
+    const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
+    value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: seed.insertionMarkdown, attachmentAssetIds: [] } }));
+    const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 1 }));
+    const reused = value(await api.notes.read({ noteId: saved.noteId! }));
+    expect(reused.images).toMatchObject([{ assetId: image.assetId, availability: 'ready' }]);
+    value(await api.drafts.close({ draftId: draft.id, leaseId: editor.leaseId, action: 'retain' }));
+    value(await api.notes.remove({ noteId: reused.id, expectedUpdatedAt: reused.updatedAt }));
+
+    value(await library.reconcileNotes());
+    // Reproduce a note indexed by the former parser without changing its file.
+    const db = new Database(join(root, 'library.sqlite'));
+    try { db.prepare('DELETE FROM note_assets WHERE note_id=?').run(noteId); } finally { db.close(); }
+    const basket = value(await api.basket.list({ usage: 'all' }));
+    expect(basket.items[0]?.used).toBe(false);
+    expect(await api.materials.remove({ materialIds: [material.id], expectedBasketRevision: basket.basketRevision }))
+      .toMatchObject({ ok: false, error: { code: 'MATERIAL_IN_USE' } });
+    expect(await readFile(join(root, 'assets', 'svg', 'source', 'diagram).svg'))).toEqual(svg);
+  } finally { library.close(); await rm(base, { recursive: true, force: true }); }
+});
+
 test('moving a workspace during publication resumes rollback when the moved workspace is reopened', async () => {
   const base = await mkdtemp(join(tmpdir(), 'inknote-folder-moved-'));
   const root = join(base, 'workspace'), moved = join(base, 'moved'), source = join(base, 'source'), dataRoot = join(base, 'data');
   await mkdir(root); await mkdir(source);
-  await writeFile(join(source, 'one.md'), '# Import\n\n![Image](image.png)');
+  await writeFile(join(source, 'one.md'), '# Import\n\n![Image](image.png)\n\n![Vector](diagram.svg)');
   await sharp({ create: { width: 3, height: 2, channels: 3, background: '#fff' } }).png().toFile(join(source, 'image.png'));
+  await writeFile(join(source, 'diagram.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"><rect width="3" height="2" fill="#335577"/></svg>');
   let library = await openLibrary({ selectedRoot: root, dataRoot });
   try {
     const preview = value(await library.folderImport.prepare('editor', source));
-    expect(preview).toMatchObject({ noteCount: 1, imageCount: 1 });
+    expect(preview).toMatchObject({ noteCount: 1, imageCount: 2 });
     const result = await library.folderImport.confirm('editor', { id: preview.id, createCollection: true, copyAgain: false }, progress => {
       if (progress.phase === 'publish' && progress.done === 1) renameSync(root, moved);
     });
@@ -79,7 +127,11 @@ test('moving a workspace during publication resumes rollback when the moved work
     expect(value(await api.materials.search({})).items).toEqual([]);
     expect((await readdir(moved)).some(name => name.startsWith('.inknote-import-'))).toBe(false);
     const retry = value(await library.folderImport.prepare('editor', source));
-    expect(value(await library.folderImport.confirm('editor', { id: retry.id, createCollection: true, copyAgain: false }))).toMatchObject({ kind: 'imported', noteCount: 1, imageCount: 1 });
+    const imported = value(await library.folderImport.confirm('editor', { id: retry.id, createCollection: true, copyAgain: false }));
+    expect(imported).toMatchObject({ kind: 'imported', noteCount: 1, imageCount: 2 });
+    const body = await readFile(join(moved, 'notes', retry.name, 'one.md'), 'utf8');
+    expect(body).toContain(`![Image](../../assets/images/${retry.name}/image.png)`);
+    expect(body).toContain(`![Vector](../../assets/svg/${retry.name}/diagram.svg)`);
   } finally { library.close(); await rm(base, { recursive: true, force: true }); }
 });
 
@@ -100,7 +152,7 @@ test('a changed source requires confirmation again and a completed import is rec
     const imported = value(await library.folderImport.confirm('editor', input));
     expect(imported).toMatchObject({ kind: 'imported', noteCount: 1 });
     const copy = await readFile(join(target, 'notes', 'source', 'one.md'), 'utf8');
-    expect(copy).toContain('![Missing](../../assets/source/Pics/diagram.png)');
+    expect(copy).toContain('![Missing](../../assets/images/source/Pics/diagram.png)');
     expect(copy).not.toContain('![Out](../outside.png)');
     library.close(); library = await openLibrary({ selectedRoot: target, dataRoot });
     expect(value(await library.folderImport.prepare('editor', source)).previous).toEqual(imported);

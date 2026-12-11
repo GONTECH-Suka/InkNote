@@ -256,7 +256,7 @@ test('the shipped native image libraries can import, crop and read an image', as
     assert.equal(metadata.width, 2); assert.equal(metadata.height, 1);
     await service.call('discardCaptured', { materialId: imported.materialId });
     assert.deepEqual((await service.call('materials.search', {})).items, []);
-    assert.deepEqual(await readdir(join(folder, 'assets')), []);
+    assert.deepEqual(await readdir(join(folder, 'assets', 'screenshots')), []);
   } finally { await service?.stop(); await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 

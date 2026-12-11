@@ -170,7 +170,7 @@ const {assertThemedSelect}=require('./browser-ui-checks.cjs');
     assert.equal(await page.getByRole('alertdialog').count(),0);
     assert.equal((await command('materials.get',{materialId:sessionId})).ok,false);
     assert.deepEqual(unwrap(await command('materials.search',{})).items,[]);
-    assert.deepEqual(await readdir(join(folder,'assets')),[]);
+    assert.deepEqual((await readdir(join(folder,'assets'),{recursive:true,withFileTypes:true})).filter(entry=>entry.isFile()),[]);
     assert.deepEqual(errors,[]);console.log('CAPTURE_CANCEL_PASS: Escape while editing cancels despite annotation-save failures and deletes original/derived material files');
   } finally {await browser?.close();await new Promise(r=>server?server.close(r):r());if(child.exitCode===null){const stopped=new Promise(r=>child.once('exit',r));child.kill();await stopped}await rm(folder,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
 })().catch(e=>{console.error(e);process.exitCode=1});

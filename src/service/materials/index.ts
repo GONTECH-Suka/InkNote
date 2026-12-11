@@ -3,23 +3,24 @@ import type { MaterialSourceGroup } from '../../shared/material-organization';
 import type { FrozenDecision, MaterialDecision, MaterialSnapshot, MaterialStamp, MaterialStatus } from '../../shared/contracts';
 import { BusinessError } from '../errors';
 import { normalizeMaterialName, type MaterialSearchFilter } from '../../shared/materials';
+import { relativeAssetUrl } from '../../shared/markdown';
 import { annotationSchema, sourceSchema, textAnnotations, type AnnotationDocument, type MaterialSource } from '../../shared/annotations';
 
 interface MaterialRow {
   id: string; original_asset_id: string; status: MaterialStatus; edit_seq: number; state_seq: number;
   in_basket: number; basket_order: number; created_at: number;
   annotations_json: string; source_json: string; name: string;
-  width: number; height: number;
+  width: number; height: number; mime: string;
 }
 const fail = (code: string): never => { throw new BusinessError(code); };
 export function createMaterials(db: Database.Database) {
   const revision = () => (db.prepare("SELECT value FROM library_meta WHERE key='basket_revision'").get() as { value: number }).value;
   const get = ({ materialId }: { materialId: string }): MaterialSnapshot => {
-    const row = db.prepare('SELECT m.*,a.width,a.height FROM materials m JOIN assets a ON a.id=m.original_asset_id WHERE m.id=? AND m.deleted_at IS NULL').get(materialId) as MaterialRow | undefined;
+    const row = db.prepare('SELECT m.*,a.width,a.height,a.mime FROM materials m JOIN assets a ON a.id=m.original_asset_id WHERE m.id=? AND m.deleted_at IS NULL').get(materialId) as MaterialRow | undefined;
     if (!row) return fail('MATERIAL_NOT_FOUND');
     return { id: row.id, name: row.name || `图片素材 ${row.basket_order}`, collectionIds: (db.prepare('SELECT collection_id FROM material_collection_memberships WHERE material_id=? ORDER BY collection_id').all(row.id) as { collection_id: string }[]).map(item => item.collection_id), originalAssetId: row.original_asset_id, editSeq: row.edit_seq, stateSeq: row.state_seq,
       status: row.status, used: Boolean(db.prepare('SELECT 1 FROM note_assets n JOIN assets a ON a.id=n.asset_id WHERE a.material_id=? OR a.id=? LIMIT 1').get(row.id, row.original_asset_id)), inBasket: Boolean(row.in_basket), basketOrder: row.basket_order, createdAt: row.created_at,
-      annotations: annotationSchema.parse(JSON.parse(row.annotations_json)), source: sourceSchema.parse(JSON.parse(row.source_json)), width: row.width, height: row.height };
+      annotations: annotationSchema.parse(JSON.parse(row.annotations_json)), source: sourceSchema.parse(JSON.parse(row.source_json)), width: row.width, height: row.height, mime: row.mime };
   };
   return {
     get,
@@ -83,7 +84,7 @@ export function createMaterials(db: Database.Database) {
       const sections = snapshots.map((material, index) => section(material, index));
       const attachments = [...new Set(input.selectedAssetIds)];
       const groupAssets = (id: string) => attachments.filter(assetId => assetMaterials.get(assetId) === id);
-      const links = (assetIds: string[], label: string) => assetIds.map(id => `![${label}](../${assetPaths.get(id)})`);
+      const links = (assetIds: string[], label: string) => assetIds.map(id => `![${label}](${relativeAssetUrl('notes/new.md', assetPaths.get(id)!)})`);
       const insertionMarkdown = snapshots.map((material, index) => {
         const heading = `## 素材 ${index + 1}`;
         return [snapshots.length > 1 || sections[index] ? heading : '',

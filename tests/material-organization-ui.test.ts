@@ -4,7 +4,9 @@ import { expect, test } from 'vitest';
 import { workbenchPage } from './support/workbench-page';
 import { installBrowserCanvas } from './support/browser-canvas';
 import { value } from './support/generation-fixture';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import sharp from 'sharp';
 import type { ApprovedModelRequest } from '../src/service/model/transport';
 
 async function fixture(sections?: { label: string; markdown: string }[]) {
@@ -30,6 +32,92 @@ async function fixture(sections?: { label: string; markdown: string }[]) {
   } });
   return { p, requests };
 }
+
+test('AI organization sends the edited SVG as a PNG and saves a link to the original SVG', async () => {
+  const restore = installBrowserCanvas(), { p, requests } = await fixture();
+  try {
+    const directory = join(p.folder, 'assets', 'svg');
+    const path = join(directory, 'Flow diagram.svg');
+    await mkdir(directory, { recursive: true });
+    await writeFile(path, '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8"/></svg>');
+    value(await p.library.reconcileNotes());
+    const material = value(await p.api.materials.search({ query: 'Flow diagram' })).items[0];
+    const baseline = value(await p.api.images.getSvgSource({ materialId: material.id }));
+    const edited = baseline.source.replace('width="16"', 'width="24"');
+    value(await p.api.images.saveSvg({ materialId: material.id, source: edited, expectedRevision: baseline.revision }));
+
+    await p.click('打开素材篮'); await p.click('Flow diagram'); await p.click('AI整理');
+    await p.wait(() => Boolean(p.button('发送并生成')) && !p.button('发送并生成').disabled);
+    expect(requests).toHaveLength(0);
+    await p.click('发送并生成');
+    await p.wait(() => Boolean(p.button('写入新笔记')));
+    expect(requests[0].markdown).not.toContain('<svg');
+    expect(requests[0].images).toHaveLength(1);
+    const sent = requests[0].images[0];
+    expect(sent.dataURL).toMatch(/^data:image\/png;base64,/);
+    expect(await sharp(Buffer.from(sent.dataURL.split(',')[1], 'base64')).metadata()).toMatchObject({ format: 'png', width: 24, height: 8 });
+
+    await p.click('写入新笔记');
+    await p.wait(() => Boolean(p.host.querySelector('.cm-content')?.textContent?.includes('这是采用的内容。')));
+    await p.click('保存');
+    await p.wait(() => !p.host.querySelector('.unsaved-dot'));
+    const { items: [note] } = value(await p.api.notes.search({ query: '整理结果' }));
+    const saved = value(await p.api.notes.read({ noteId: note.id }));
+    expect(saved.bodyMarkdown).toContain('../assets/svg/Flow%20diagram.svg');
+    expect(saved.images[0]).toMatchObject({ assetId: material.originalAssetId, mime: 'image/svg+xml' });
+    expect(await readFile(path, 'utf8')).toBe(edited);
+  } finally { await p.close(); restore(); }
+});
+
+test('resuming material organization waits for unsaved SVG edits', async () => {
+  const restore = installBrowserCanvas(), { p } = await fixture();
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"></svg>';
+  const edited = source.replace('width="24"', 'width="40"');
+  try {
+    await p.library.importCaptured({ importId: crypto.randomUUID(), bytes: Buffer.from(source), importKind: 'file', fileName: 'diagram.svg' });
+    await p.click('打开素材篮');
+    await p.click('图片素材 1'); await p.click('AI整理');
+    await p.click('返回选择'); await p.click('稍后继续');
+    await p.click('diagram');
+    const svg = () => p.host.querySelector<HTMLTextAreaElement>('.svg-source textarea')!;
+    await p.wait(() => svg()?.value === source);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(svg(), edited);
+      svg().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await p.click('继续素材整理');
+    expect(p.host.querySelector('[role="alertdialog"]')?.textContent).toContain('请先保存或放弃 SVG 修改');
+    expect(svg().value).toBe(edited);
+    await p.click('知道了'); await p.click('保存 SVG');
+    await p.wait(() => p.button('保存 SVG').disabled);
+    await p.click('继续素材整理');
+    await p.click('预览发送内容'); await p.click('发送并生成'); await p.click('写入新笔记');
+    await p.wait(() => Boolean(p.host.querySelector('.cm-content')?.textContent?.includes('这是采用的内容。')));
+  } finally { await p.close(); restore(); }
+});
+
+test('deleting a named material preserves the file in use by an unsaved note', async () => {
+  const p = await workbenchPage();
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"></svg>';
+  const path = join(p.folder, 'assets', 'svg', 'diagram.svg');
+  try {
+    await mkdir(join(p.folder, 'assets', 'svg'), { recursive: true });
+    await writeFile(path, source);
+    value(await p.library.reconcileNotes());
+    await p.open('First');
+    const editor = p.editor();
+    const link = '![New](../assets/svg/diagram.svg)';
+    await act(async () => editor.dispatch({ changes: { from: editor.state.doc.length, insert: `\n\n${link}` } }));
+    await p.click('打开素材篮');
+    await p.wait(() => Boolean(p.button('diagram')));
+    await p.click('删除素材'); await p.click('确认删除');
+    await p.wait(() => !p.button('diagram'));
+    expect(await readFile(path, 'utf8')).toBe(source);
+    const notes = value(await p.api.notes.search({ query: 'First' }));
+    expect(value(await p.api.notes.read({ noteId: notes.items[0].id })).bodyMarkdown).toBe('# First');
+    expect(p.editor().state.doc.toString()).toContain(link);
+  } finally { await p.close(); }
+});
 
 test('selected materials open the send confirmation without a note and the result can be added to an existing note', async () => {
   const restore = installBrowserCanvas(), { p, requests } = await fixture();

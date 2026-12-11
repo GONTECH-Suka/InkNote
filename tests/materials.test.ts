@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -24,6 +24,83 @@ async function setup(fileSystem?: FileSystem) {
     bytes: await sharp({ create: { width: 4, height: 3, channels: 3, background: '#ffffff' } }).png().toBuffer() }));
   return { library, api, root, importImage };
 }
+test('editing an SVG validates the preview and saves its vector source at the original path', async () => {
+  const { api, library, root } = await setup();
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8"/></svg>';
+  const { materialId, asset } = value(await library.importCaptured({ importId: randomUUID(), bytes: Buffer.from(source), fileName: 'diagram.svg', importKind: 'file' }));
+  const file = join(root, 'assets', 'svg', `${asset.assetId}.svg`);
+  const baseline = value(await api.images.getSvgSource({ materialId }));
+  expect(baseline.source).toBe(source);
+  const edited = source.replace('width="16"', 'width="24"');
+  const preview = value(await api.images.previewSvg({ source: edited }));
+  expect(await sharp(preview).metadata()).toMatchObject({ format: 'png', width: 24, height: 8 });
+  expect((await api.images.previewSvg({ source: '<svg' })).ok).toBe(false);
+  expect((await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: '<svg' })).ok).toBe(false);
+  expect(await readFile(file, 'utf8')).toBe(source);
+
+  const saved = value(await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: edited }));
+  expect(saved.material).toMatchObject({ originalAssetId: asset.assetId, mime: 'image/svg+xml', width: 24, height: 8, editSeq: 1 });
+  expect(await readFile(file, 'utf8')).toBe(edited);
+  expect(value(await api.images.getSvgSource({ materialId }))).toEqual({ revision: saved.revision, source: edited });
+  const prepared = value(await api.materials.prepareDraft({ orderedMaterialIds: [materialId], expectedEditSeqs: [1], selectedAssetIds: [asset.assetId], trackUsageOnly: true }));
+  expect(prepared.insertionMarkdown).toContain(`../assets/svg/${asset.assetId}.svg`);
+  const external = edited.replace('height="8"', 'height="12"');
+  await writeFile(file, external);
+  expect(await api.images.saveSvg({ materialId, expectedRevision: saved.revision, source })).toMatchObject({ ok: false, error: { code: 'SVG_SOURCE_CHANGED' } });
+  expect(await readFile(file, 'utf8')).toBe(external);
+});
+
+test('a registered SVG damaged on disk can be repaired in the source editor', async () => {
+  const { api, library, root } = await setup();
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><rect width="16" height="8"/></svg>';
+  const { materialId, asset } = value(await library.importCaptured({ importId: randomUUID(), bytes: Buffer.from(source), fileName: 'diagram.svg', importKind: 'file' }));
+  const file = join(root, 'assets', 'svg', `${asset.assetId}.svg`);
+  const damaged = source.slice(0, -6);
+  await writeFile(file, damaged);
+  const baseline = value(await api.images.getSvgSource({ materialId }));
+  expect(baseline.source).toBe(damaged);
+  expect((await api.images.previewSvg({ source: damaged })).ok).toBe(false);
+  expect((await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: damaged })).ok).toBe(false);
+  expect((await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source })).ok).toBe(true);
+  expect(await readFile(file, 'utf8')).toBe(source);
+});
+
+test('saving an SVG preserves external edits made while the replacement is staged', async () => {
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"></svg>';
+  const external = source.replace('height="8"', 'height="12"');
+  let writeCompetingEdit: (() => Promise<void>) | undefined = undefined;
+  const { api, library, root } = await setup({
+    ...disk,
+    async writeAtomic(path, bytes, beforeReplace) {
+      await writeCompetingEdit?.();
+      await disk.writeAtomic(path, bytes, beforeReplace);
+    },
+  });
+  const { materialId, asset } = value(await library.importCaptured({ importId: randomUUID(), bytes: Buffer.from(source), fileName: 'diagram.svg', importKind: 'file' }));
+  const baseline = value(await api.images.getSvgSource({ materialId }));
+  const file = join(root, 'assets', 'svg', `${asset.assetId}.svg`);
+  writeCompetingEdit = () => writeFile(file, external);
+  const result = await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: source.replace('width="16"', 'width="24"') });
+  expect(result).toMatchObject({ ok: false, error: { code: 'SVG_SOURCE_CHANGED' } });
+  expect(await readFile(file, 'utf8')).toBe(external);
+});
+
+test('SVG inspection, save retries and reconciliation use the dimensions of the current file', async () => {
+  const { api, library, root } = await setup();
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"></svg>';
+  const { materialId, asset } = value(await library.importCaptured({ importId: randomUUID(), bytes: Buffer.from(source), fileName: 'diagram.svg', importKind: 'file' }));
+  const file = join(root, 'assets', 'svg', `${asset.assetId}.svg`);
+  const baseline = value(await api.images.getSvgSource({ materialId }));
+  const edited = source.replace('width="16"', 'width="24"');
+  await writeFile(file, edited);
+  expect(value(await api.images.inspect({ assetId: asset.assetId }))).toMatchObject({ width: 24, height: 8 });
+  const saved = value(await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: edited }));
+  expect(saved.material).toMatchObject({ width: 24, height: 8, editSeq: 1 });
+  expect(value(await api.images.saveSvg({ materialId, expectedRevision: baseline.revision, source: edited }))).toEqual(saved);
+  await writeFile(file, edited.replace('height="8"', 'height="12"'));
+  value(await library.reconcileNotes());
+  expect(value(await api.materials.get({ materialId }))).toMatchObject({ width: 24, height: 12 });
+});
 test('multiple questions share one Markdown heading and use numbered entries that identify their image regions', async () => {
   const { api, importImage } = await setup(); const image = await importImage();
   value(await api.materials.updateAnnotations({ materialId: image.materialId, expectedEditSeq: 0, source: {}, annotations: {
@@ -51,7 +128,7 @@ test('existing-note insertion groups each image with its own annotations and kee
   } }));
   const prepared = value(await api.materials.prepareDraft({ orderedMaterialIds: [first.materialId, second.materialId], expectedEditSeqs: [1, 0],
     selectedAssetIds: [second.asset.assetId, first.asset.assetId], trackUsageOnly: true }));
-  expect(prepared.insertionMarkdown).toBe(`## 素材 1\n\n![素材 1](../assets/${first.asset.assetId}.png)\n\n### 用户批注\n\n1. **C1 · 整张图片**\n\n   仅属于第一张图片\n\n## 素材 2\n\n![素材 2](../assets/${second.asset.assetId}.png)`);
+  expect(prepared.insertionMarkdown).toBe(`## 素材 1\n\n![素材 1](../assets/screenshots/${first.asset.assetId}.png)\n\n### 用户批注\n\n1. **C1 · 整张图片**\n\n   仅属于第一张图片\n\n## 素材 2\n\n![素材 2](../assets/screenshots/${second.asset.assetId}.png)`);
 });
 
 test('an unfinished material organization groups its inputs and can be resumed without creating a note', async () => {

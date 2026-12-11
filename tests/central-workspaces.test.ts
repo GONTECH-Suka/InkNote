@@ -389,7 +389,7 @@ test('missing image files fail a full backup without replacing an earlier valid 
   const material = value(await library.importCaptured({ importId: randomUUID(), bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer() }));
   const destination = join(folder, 'backup.inknote'); value(await library.backup({ destination }));
   const before = await readFile(destination);
-  await rm(join(a, 'assets', `${material.asset.assetId}.png`));
+  await rm(join(a, 'assets', 'screenshots', `${material.asset.assetId}.png`));
   expect(await library.backup({ destination })).toMatchObject({ ok: false, error: { code: 'BACKUP_SOURCE_CHANGED' } });
   expect(await readFile(destination)).toEqual(before);
 });
@@ -695,6 +695,6 @@ test('a deleted material image still referenced by an open draft must not be sil
   value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 1, content: { bodyMarkdown: '# 保留中的内容', attachmentAssetIds: [image.asset.assetId] } }));
   value(await api.materials.remove({ materialIds: [image.materialId], expectedBasketRevision: value(await api.basket.list({})).basketRevision }));
   const destination = join(folder, 'backup.inknote'); value(await library.backup({ destination }));
-  await rm(join(a, 'assets', `${image.asset.assetId}.png`));
+  await rm(join(a, 'assets', 'screenshots', `${image.asset.assetId}.png`));
   expect(await library.backup({ destination })).toMatchObject({ ok: false, error: { code: 'BACKUP_SOURCE_CHANGED' } });
 });

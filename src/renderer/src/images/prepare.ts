@@ -1,10 +1,11 @@
 import { t } from '../../../shared/i18n';
 import type { MaterialSnapshot, AssetView } from '../../../shared/contracts';
-import type { OutputSpec } from '../../../shared/images';
+import { svgMime, type OutputSpec } from '../../../shared/images';
 import { encodeOutput, loadLocalImage } from './scene';
 import { resultValue } from '../user-feedback';
 
 export async function prepareMaterialImage(material: MaterialSnapshot, range: OutputSpec['range'] = 'full'): Promise<AssetView> {
+  if (material.mime === svgMime) return resultValue(await window.inknote.images.inspect({ assetId: material.originalAssetId }));
   const response = resultValue(await window.inknote.images.prepareOutput({ spec: { materialId: material.id, editSeq: material.editSeq, range, includeAnnotations: true } }), t('图片处理未完成，请核对素材后重试'));
   if (response.kind === 'ready') return response.asset;
   const ticket = response.ticket;

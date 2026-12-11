@@ -17,6 +17,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorPopup } from './ErrorPopup';
 import { MarkdownContent } from './MarkdownContent';
 import { useWorkspaceImages } from './workspace-images';
+import { assetExtension } from '../../shared/images';
 
 export interface GenerationDialogHandle { beforeLeave(proceed: () => void): void; hasSelection(): boolean }
 
@@ -51,7 +52,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
   const [purpose, setPurpose] = useState<GenerationPurpose>(materialActions ? 'screenshot' : 'writing'), purposeRef = useRef<GenerationPurpose | null>(materialActions ? 'screenshot' : null);
   const taskHintId = useId();
   const [available, setAvailable] = useState<GenerationPreview['images']>([]), [blockIds, setBlockIds] = useState<string[]>([]), [imageChoices, setImageChoices] = useState<Record<string, boolean>>({});
-  const resolveImage = useWorkspaceImages(api, draftId, source.markdown, !materialActions);
+  const { resolve: resolveImage } = useWorkspaceImages(api, draftId, source.markdown, !materialActions);
   const document = useMemo(() => sourceDocument(source.markdown, resolveImage), [source.markdown, resolveImage]);
   const selection = useMemo(() => document.selection(blockIds), [document, blockIds]);
   const selected = available.filter(image => imageChoices[image.asset.assetId] ?? selection.assetIds.includes(image.asset.assetId)).map(image => image.asset.assetId);
@@ -185,7 +186,7 @@ export function GenerationDialog({ ref, sourceTarget, onInputLockChange, draftId
         {materialActions ? <header className="material-review-heading"><h3>{t('确认发送内容')}</h3><span role="status">{preview.images.length}{t(' 张图片')}</span></header> : <h3>{t('确认发送内容')}</h3>}{materialActions ? <>
         <MaterialSourceReview preview={preview} />
         <details className="material-source-raw"><summary>{t('查看发送原文')}</summary><label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label></details>
-      </> : <label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label>}</section> : <section className="generation-source-images" aria-label={t('选择发送图片')}><h3>{t('图片素材')}</h3><div className="generation-images">{available.map(image => <label className="generation-image-choice" key={image.imageId}><input aria-label={t('发送图片 {{1}}', { 1: image.imageId })} type="checkbox" checked={selected.includes(image.asset.assetId)} disabled={busy} onChange={event => { setImageChoices(old => ({ ...old, [image.asset.assetId]: event.target.checked })); invalidatePreview(); }} /><span>{image.imageId}</span><SafeImage source={`../assets/${image.asset.assetId}.${image.asset.mime === 'image/png' ? 'png' : 'jpg'}`} alt={t('可选图片 {{1}}', { 1: image.imageId })} /></label>)}</div>
+      </> : <label>{t('原文（只读）')}<textarea aria-label={t('待发送 Markdown')} className="generation-markdown" value={preview.markdown} readOnly /></label>}</section> : <section className="generation-source-images" aria-label={t('选择发送图片')}><h3>{t('图片素材')}</h3><div className="generation-images">{available.map(image => <label className="generation-image-choice" key={image.imageId}><input aria-label={t('发送图片 {{1}}', { 1: image.imageId })} type="checkbox" checked={selected.includes(image.asset.assetId)} disabled={busy} onChange={event => { setImageChoices(old => ({ ...old, [image.asset.assetId]: event.target.checked })); invalidatePreview(); }} /><span>{image.imageId}</span><SafeImage source={`../assets/${image.asset.assetId}.${assetExtension(image.asset.mime)}`} alt={t('可选图片 {{1}}', { 1: image.imageId })} /></label>)}</div>
         </section>}
       {actionsTarget ? createPortal(sendActions, actionsTarget) : sendActions}
     </>}

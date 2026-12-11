@@ -2,12 +2,13 @@ import { openLibraryDatabase } from './storage/database';
 import { openWorkspaceStorage } from './storage/workspaces';
 import { backupWorkspace } from './storage/backup';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { basename, extname, join, relative } from 'node:path';
 import type { DraftContent, DraftSnapshot, DraftSummary, FrozenDecision, Intent, MaterialStamp, NoteView, PageCursor, RecoveryView, Result, SaveView } from '../shared/contracts';
 import { hash, isWorkspaceNoteRef, LibraryFiles, type FileSystem } from './storage/files';
-import { localAssetPath, markdownImages, markdownTitle, relativeAssetUrl, rewriteMarkdownImages, workspaceAssetPath } from '../shared/markdown';
+import { markdownImages, markdownImageUrls, markdownTitle, noteImageReferences, relativeAssetUrl, rewriteMarkdownImages, workspaceAssetPath, workspaceNoteImagePath } from '../shared/markdown';
+import type { CommandPayload } from '../shared/commands';
 import { insertMarkdown, sourceDocument } from '../shared/composition';
 import { legacyMaterialGroups, type MaterialAdoption, type MaterialSelection, type MaterialSourceGroup } from '../shared/material-organization';
 import { createImages } from './images';
@@ -27,8 +28,18 @@ import { createGeneration } from './model/generation';
 import { ModelError, type ModelRuntime } from '../shared/model';
 import type { createModelTransport } from './model/transport';
 import { workspaceIdentityFile, workspaceStamp } from './storage/workspace-location';
+import { assetDirectories, imageMimeForPath, maxImageBytes } from '../shared/images';
+import { normalizeMaterialName } from '../shared/materials';
 
 const fail = (code: string): never => { throw new DomainError(code); };
+function assertNoteHash(path: string, expected: string | null) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info && !info.isFile()) return fail('EXTERNAL_CHANGE');
+  let current = null;
+  try { if (info) current = hash(readFileSync(path)); }
+  catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; }
+  if (current !== expected) return fail('EXTERNAL_CHANGE');
+}
 async function withResult<T>(run: () => T | Promise<T>): Promise<Result<T>> {
   try { return { ok: true, value: await run() }; }
   catch (error) {
@@ -155,6 +166,131 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     if (!db.prepare('SELECT id FROM notes WHERE id=?').get(id)) return fail('NOTE_NOT_FOUND');
     return { row, bytes };
   }
+  async function noteImageIsReferenced(path: string, sourcePath: string, currentDraft: DraftSnapshot) {
+    const key = path.toLowerCase(), checked = new Set<string>();
+    async function references(body: string, noteRef: string) {
+      for (const candidate of noteImageReferences(body, noteRef, path)) {
+        if (key === candidate.toLowerCase()) return true;
+        if (checked.has(candidate)) continue;
+        checked.add(candidate);
+        try {
+          const entry = await inspectNoteImage(candidate);
+          if (entry && !entry.movable && !relative(sourcePath, entry.realPath)) return true;
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'PATH_NOT_ALLOWED') throw error;
+        }
+      }
+      return false;
+    }
+    if (await references(currentDraft.bodyMarkdown, currentDraft.noteRef ?? 'notes/new.md')) return true;
+    for (const ref of await external.discoverPaths()) {
+      const bytes = await files.read(ref, 'notes');
+      if (bytes && await references(new TextDecoder('utf-8', { fatal: true }).decode(bytes), ref)) return true;
+    }
+    const drafts = db.prepare(`SELECT d.body_markdown, COALESCE(n.relative_path,'notes/new.md') AS ref FROM drafts d
+      LEFT JOIN notes n ON n.id=d.target_note_id WHERE d.id<>? AND d.lifecycle IN ('active','retained')`).all(currentDraft.id) as
+      { body_markdown: string; ref: string }[];
+    for (const draft of drafts) if (await references(draft.body_markdown, draft.ref)) return true;
+    for (const { ref, bodies } of external.retainedEdits()) {
+      for (const body of bodies) if (await references(body, ref)) return true;
+    }
+    return false;
+  }
+  async function inspectNoteImage(ref: string) {
+    try {
+      const path = await files.path(ref, 'notes');
+      const info = await stat(path);
+      if (info.isFile()) {
+        const realPath = await realpath(path);
+        return { info, realPath, movable: !relative(path, realPath) };
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+  }
+  async function moveNoteImage(input: CommandPayload<'images.moveFromNotes'>, assertOwner: () => void) {
+    assertOwner();
+    assertWorkspaceCurrent();
+    const draft = getDraft(input.draftId);
+    if (draft.lifecycle !== 'active' || draft.materialOrganization) return fail('INVALID_TARGET');
+    if (draft.editSeq !== input.expectedEditSeq) return fail('STALE_DRAFT');
+    const noteId = draft.targetNoteId;
+    if (draft.activeOperationId || noteId && db.prepare("SELECT 1 FROM save_operations WHERE note_id=? AND phase IN ('preparing','prepared')").get(noteId)) return fail('DRAFT_LOCKED');
+    const ref = noteRef(noteId);
+    const pathKey = input.relativePath.toLowerCase();
+    const matches = (url: string) => workspaceNoteImagePath(ref, url)?.toLowerCase() === pathKey;
+    const url = markdownImageUrls(draft.bodyMarkdown).find(matches);
+    const source = url && workspaceNoteImagePath(ref, url);
+    if (!source) return fail('IMAGE_MISSING');
+    const inspected = await inspectNoteImage(source);
+    if (!inspected) return fail('IMAGE_MISSING');
+    if (!inspected.movable) return fail('NOTE_IMAGE_LINKED');
+    if (inspected.info.size > maxImageBytes) return fail('IMAGE_TOO_LARGE');
+    const bytes = await files.read(source, 'notes');
+    if (!bytes) return fail('IMAGE_MISSING');
+
+    const saved = noteId ? await readNoteFile(noteId) : null;
+    if (noteId) await external.assertBaseline(draft.id, ref);
+    const savedBody = saved?.bytes?.toString('utf8');
+    const assertOwnerAndWorkspace = () => {
+      assertOwner();
+      assertWorkspaceCurrent();
+    };
+    const { ref: assetRef, prepared: { destination, nextDraft, nextSaved } } = await images.publishMovedImage(
+      basename(inspected.realPath), bytes, inspected.info.mtimeMs, assertOwnerAndWorkspace, candidate => {
+        const destination = relativeAssetUrl(ref, candidate);
+        const rewrite = (body: string) => rewriteMarkdownImages(body, link => matches(link) ? destination : link);
+        const nextDraft = rewrite(draft.bodyMarkdown);
+        const nextSaved = savedBody === undefined ? undefined : savedBody === draft.bodyMarkdown ? nextDraft : rewrite(savedBody);
+        if (nextDraft.length > 2_000_000 || (nextSaved?.length ?? 0) > 2_000_000) return fail('REQUEST_TOO_LARGE');
+        return { destination, nextDraft, nextSaved };
+    });
+    if (!(await files.read(assetRef, 'assets'))?.equals(bytes) || !(await files.read(source, 'notes'))?.equals(bytes)) return fail('NOTE_IMAGE_CHANGED');
+    const noteChanged = noteId && nextSaved !== undefined && nextSaved !== savedBody;
+    let mtime = 0;
+    if (noteChanged && saved?.bytes) {
+      const notePath = await files.path(ref, 'notes');
+      const expected = Buffer.from(nextSaved!);
+      const baseline = hash(saved.bytes);
+      try {
+        await files.write(ref, expected, 'notes', assertOwnerAndWorkspace, target => {
+          assertOwnerAndWorkspace();
+          assertNoteHash(target, baseline);
+        });
+      } catch (error) {
+        // The filesystem may acknowledge the write late even after the replacement landed.
+        if (error instanceof DomainError || !(await files.read(ref, 'notes'))?.equals(expected)) throw error;
+      }
+      const info = await stat(notePath).catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      });
+      if (!info || !(await files.read(ref, 'notes'))?.equals(expected)) return fail('EXTERNAL_CHANGE');
+      mtime = info.mtimeMs;
+    }
+    assertWorkspaceCurrent();
+    db.transaction(() => {
+      if (noteChanged) {
+        projectNote(db, { id: noteId, ref, body: nextSaved!, updatedAt: Math.max(Date.now(), saved!.row.updated_at + 1) }, link => images.resolveLink(ref, link));
+        external.loaded(draft.id, nextSaved!);
+        external.record(noteId, hash(Buffer.from(nextSaved!)), mtime);
+      }
+      db.prepare(`UPDATE drafts SET body_markdown=?,edit_seq=edit_seq+1,saved_seq=CASE WHEN saved_seq=edit_seq THEN edit_seq+1 ELSE saved_seq END,
+        context_epoch=context_epoch+1,updated_at=? WHERE id=?`).run(nextDraft, Date.now(), draft.id);
+    })();
+    const updatedDraft = getDraft(draft.id);
+    let moved = false;
+    // The original is removed only after the revised note and draft can read the managed copy.
+    try {
+      if (!input.keepOriginal && !await noteImageIsReferenced(source, inspected.realPath, updatedDraft) &&
+          (await files.read(assetRef, 'assets'))?.equals(bytes) && (await files.read(source, 'notes'))?.equals(bytes)) {
+        assertWorkspaceCurrent();
+        await files.removeNote(source);
+        moved = true;
+      }
+    } catch { /* Both copies remain usable if a reference or file cannot be checked. */ }
+    external.notify(noteChanged ? [noteId] : []);
+    return { draft: updatedDraft, destination, moved };
+  }
   const getNote = async (id: string): Promise<NoteView> => {
     const { row, bytes } = await readNoteFile(id);
     if (!bytes) return fail('NOTE_FILE_MISSING');
@@ -265,14 +401,14 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         const image = await images.inspect(assetId);
         if (image.availability !== 'ready') return fail('IMAGE_NOT_READY');
         if (!already.has(assetId)) {
-          extra.push(`![截图](../assets/${assetId}.${image.mime === 'image/png' ? 'png' : 'jpg'})`);
+          extra.push(`![截图](${relativeAssetUrl(op.target_ref, images.assetRef(assetId)!)})`);
           already.add(assetId);
         }
       }
       if (extra.length) body += `${body ? '\n\n' : ''}## 相关图片\n\n${extra.join('\n\n')}`;
       body = rewriteMarkdownImages(body, url => {
-        const managed = localAssetPath(url), ref = managed && images.assetRef(managed.assetId);
-        return ref && workspaceAssetPath(op.target_ref, url) !== ref ? relativeAssetUrl(op.target_ref, ref) : url;
+        const image = resolveImage(url), assetRef = image && images.assetRef(image.assetId);
+        return assetRef && workspaceAssetPath(op.target_ref, url) !== assetRef ? relativeAssetUrl(op.target_ref, assetRef) : url;
       });
       const bytes = Buffer.from(body);
       const stageRef = await files.stage(op.operation_id, op.attempt_no, bytes);
@@ -284,10 +420,14 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       const check = await files.read(op.target_ref, 'notes');
       assertWorkspaceCurrent();
       if ((check ? hash(check) : null) !== op.base_hash) return await releaseConflictingSave(op);
-      await files.write(op.target_ref, bytes, 'notes', assertWorkspaceCurrent);
+      await files.write(op.target_ref, bytes, 'notes', assertWorkspaceCurrent, target => {
+        assertWorkspaceCurrent();
+        assertNoteHash(target, op.base_hash);
+      });
       return await commitSavedTarget(op);
     } catch (error) {
       const current = getOperation(op.operation_id);
+      if (current.phase === 'prepared' && error instanceof DomainError && error.message === 'EXTERNAL_CHANGE') return releaseConflictingSave(current);
       if (current.phase === 'preparing') db.transaction(() => {
         db.prepare("UPDATE save_operations SET phase='aborted',error_code=? WHERE operation_id=? AND attempt_no=?")
           .run(error instanceof DomainError ? error.message : 'SAVE_PREPARATION_FAILED', op.operation_id, op.attempt_no);
@@ -325,9 +465,13 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
       assertWorkspaceCurrent();
       if (latest && hash(latest) === op.expected_hash) return await commitSavedTarget(op);
       if ((latest ? hash(latest) : null) !== op.base_hash) return await releaseConflictingSave(op);
-      await files.write(op.target_ref, stage, 'notes', assertWorkspaceCurrent);
+      await files.write(op.target_ref, stage, 'notes', assertWorkspaceCurrent, target => {
+        assertWorkspaceCurrent();
+        assertNoteHash(target, op.base_hash);
+      });
       return await commitSavedTarget(op);
     } catch (cause) {
+      if (cause instanceof DomainError && cause.message === 'EXTERNAL_CHANGE') return releaseConflictingSave(op);
       return { ...operationView(getOperation(op.operation_id)),
         errorCode: cause instanceof DomainError && cause.message === 'WORKSPACE_DISCONNECTED' ? cause.message : 'SAVE_RETRY_FAILED' };
     }
@@ -393,7 +537,9 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
   }
   async function discardUnindexedCapture(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id) || db.prepare('SELECT id FROM assets WHERE id=?').get(id)) return fail('INVALID_CAPTURE');
-    for (const extension of ['png', 'jpg']) await files.removeAsset(`assets/${id}.${extension}`);
+    for (const directory of ['assets', assetDirectories.screenshots]) {
+      for (const extension of ['png', 'jpg']) await files.removeAsset(`${directory}/${id}.${extension}`);
+    }
     db.prepare('DELETE FROM pending_captures WHERE material_id=?').run(id);
   }
   async function cleanupMaterials(retained: string[] = []) {
@@ -494,23 +640,28 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
     close() { if (!closed) { external.close(); generation.close(); db.close(); closed = true; } },
     readPreviewImage: (owner: string, input: { previewId: string; imageId: string }) => result(() => generation.readPreviewImage(owner, input)),
     disconnect(owner: string) { for (const [id, lease] of leases) if (lease.owner === owner) leases.delete(id); outputs.releaseOwner(owner); folderImport.disconnect(owner); },
-    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard'; pendingCapture?: boolean }) => result(async () => {
+    importCaptured: (input: { importId: string; bytes: Buffer; selection?: RectPx; source?: MaterialSource; materialCollectionId?: string; importKind?: 'screenshot' | 'clipboard' | 'file'; fileName?: string; pendingCapture?: boolean }) => result(async () => {
       const old = db.prepare('SELECT original_asset_id,deleted_at FROM materials WHERE id=?').get(input.importId) as { original_asset_id: string; deleted_at: number | null } | undefined;
       if (old?.deleted_at) return fail('MATERIAL_NOT_FOUND');
       if (old) return { materialId: input.importId, asset: await images.inspect(old.original_asset_id) };
       const source = sourceSchema.parse(input.source ?? {});
       const bytes = input.selection ? await images.cropCaptured(input.bytes, input.selection) : input.bytes;
+      const expectedMime = input.fileName && imageMimeForPath(input.fileName);
+      if (input.importKind === 'file' && !expectedMime) return fail('IMAGE_FORMAT_UNSUPPORTED');
       // Write the intent before publishing the image so startup also recovers a
       // crash between the atomic file write and the material transaction.
       if (input.pendingCapture) db.prepare('INSERT OR IGNORE INTO pending_captures VALUES (?)').run(input.importId);
-      const published = await images.publishOriginal(input.importId, bytes);
+      const published = await images.publishOriginal(input.importId, bytes, {
+        expectedMime: expectedMime || undefined, screenshot: !input.importKind || input.importKind === 'screenshot',
+      });
       db.transaction(() => {
         if (db.prepare('SELECT id FROM materials WHERE id=?').get(input.importId)) return;
         db.prepare('INSERT INTO assets(id,relative_path,width,height,mime) VALUES (?,?,?,?,?)')
           .run(published.id, published.ref, published.width, published.height, published.mime);
         const createdAt = Date.now(), date = new Date(createdAt), pad = (part: number) => String(part).padStart(2, '0');
-        const label = input.importKind === 'clipboard' ? 'Clipboard Image' : 'Screenshot';
-        const name = `${label} ${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+        const label = input.importKind === 'file' ? 'Imported Image' : input.importKind === 'clipboard' ? 'Clipboard Image' : 'Screenshot';
+        const fileName = input.fileName && normalizeMaterialName(basename(input.fileName, extname(input.fileName)));
+        const name = fileName || `${label} ${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
         db.prepare('INSERT INTO materials(id,original_asset_id,in_basket,basket_order,created_at) VALUES (?,?,0,(SELECT COALESCE(MAX(basket_order),0)+1 FROM materials),?)')
           .run(input.importId, published.id, createdAt);
         db.prepare('UPDATE assets SET material_id=? WHERE id=?').run(input.importId, published.id);
@@ -540,11 +691,32 @@ export async function openLibrary(options: { selectedRoot: string; dataRoot?: st
         },
         images: {
           inspect: ({ assetId }: { assetId: string }) => result(() => images.inspect(assetId)),
+          getSvgSource: ({ materialId }: CommandPayload<'images.getSvgSource'>) => result(() => images.getSvgSource(materials.get({ materialId }).originalAssetId)),
+          previewSvg: ({ source }: CommandPayload<'images.previewSvg'>) => result(() => images.previewSvg(source)),
+          saveSvg: (input: CommandPayload<'images.saveSvg'>) => withResult(() => maintain(async () => {
+            assertWorkspaceCurrent();
+            const { materialId, source, expectedRevision } = input;
+            const { originalAssetId } = materials.get({ materialId });
+            const saved = await images.saveSvg(materialId, originalAssetId, source, expectedRevision, assertWorkspaceCurrent);
+            external.notify([]);
+            return { ...saved, material: materials.get({ materialId }) };
+          }, true)),
           resolveLinks: ({ draftId, urls }: { draftId: string; urls: string[] }) => result(() => {
             own(draftId);
             const ref = noteRef(getDraft(draftId).targetNoteId);
-            return urls.map(url => ({ url, asset: images.resolveLink(ref, url) }));
+            return Promise.all(urls.map(async url => {
+              const path = workspaceNoteImagePath(ref, url);
+              if (path) {
+                try {
+                  const inspected = await inspectNoteImage(path);
+                  if (inspected) return { url, asset: null, misplacedPath: path, movable: inspected.movable };
+                } catch { /* Only report a confirmed file within the notes directory. */ }
+              }
+              return { url, asset: images.resolveLink(ref, url) };
+            }));
           }),
+          moveFromNotes: (input: CommandPayload<'images.moveFromNotes'>) => withResult(() =>
+            maintain(() => moveNoteImage(input, () => own(input.draftId, input.leaseId)), true)),
           prepareOutput: (input: Parameters<typeof outputs.prepare>[1]) => result(() => outputs.prepare(owner, input)),
           completeOutput: (input: Parameters<typeof outputs.complete>[1]) => result(() => outputs.complete(owner, input)),
         },

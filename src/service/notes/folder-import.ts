@@ -1,15 +1,16 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, stat, statfs, unlink } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import { folderImportId, type FolderImportConfirm, type FolderImportIssue, type FolderImportOutcome,
   type FolderImportPreview, type FolderImportProgress, type ImportedFolder } from '../../shared/folder-import';
 import { markdownMetadata } from '../../shared/markdown';
+import { assetDirectories } from '../../shared/images';
 import { BusinessError } from '../errors';
 import type { createImages } from '../images';
 import type { createNoteCatalog } from '../note-catalog';
 import { hash, type LibraryFiles } from '../storage/files';
-import { cancelled, containsPath, maxImageBytes, maxNoteBytes, missingPath, pathKey, portableName, readFolderSource,
+import { cancelled, containsPath, importedImageScope, maxImageBytes, maxNoteBytes, missingPath, pathKey, portableName, readFolderSource,
   rewriteImportedNote, samePath, scanFolder, type FolderScan, type ScannedImage } from './folder-scan';
 import { noteFileTitle, projectNoteImageUrls } from './projection';
 
@@ -20,14 +21,15 @@ interface Job {
   phase: 'scan' | 'ready' | 'copy' | 'publish'; expires: number;
   preview?: FolderImportPreview; fingerprint?: string;
 }
-interface StagedFile { ref: string; stage: string; rev: string; modified: number; image?: ScannedImage; note?: { id: string; imageUrls: string[] } }
+interface StagedFile { ref: string; publication: string; stage: string; rev: string; modified: number; image?: ScannedImage; note?: { id: string; imageUrls: string[] } }
 interface ImportedPath { ref: string; id: string }
 interface OwnedFile { ref: string; stage: string | null; device: string; inode: string; stamp: string | null }
 const fail = (code: string): never => { throw new BusinessError(code); };
 const rows = (message: string) => JSON.parse(message) as FolderImportIssue[];
 const stageRoot = (id: string) => `.staging/folder-import/${folderImportId.parse(id)}`;
 const publishRoot = (id: string) => `.inknote-import-${folderImportId.parse(id)}`;
-const scopes = ['assets', 'notes'] as const;
+const scopes = [assetDirectories.images, assetDirectories.svg, 'notes'] as const;
+const assetCategoryRoots = new Set<string>(Object.values(assetDirectories));
 
 export function createFolderImport({ db, files, images, catalog, record, publish, changed, assertWorkspaceCurrent, dataRoot }: {
   db: Database.Database; files: LibraryFiles; images: ReturnType<typeof createImages>; catalog: ReturnType<typeof createNoteCatalog>;
@@ -68,17 +70,19 @@ export function createFolderImport({ db, files, images, catalog, record, publish
     const holdingPath = join(files.root, holding);
     const holdingInfo = await existing(holdingPath);
     const ownsHolding = privateRoot && holdingInfo?.isDirectory() && sameFile(privateRoot, holdingInfo) && samePath(await realpath(holdingPath), holdingPath);
-    const notPublished = new Set<string>();
+    const notPublished: string[] = [];
     if (ownsHolding) {
-      for (const file of claimed) {
-        const folders = file.ref.split('/');
-        if (folders.length === 2 && await existing(join(holdingPath, ...folders))) notPublished.add(folders[0]);
+      // The shallowest claimed directories are the batches moved by rename.
+      // This also recognizes journals from the older flat asset layout.
+      const directories = new Set(claimed.filter(file => file.stage === null && file !== privateRoot).map(file => file.ref));
+      for (const ref of directories) {
+        if (!directories.has(posix.dirname(ref)) && await existing(join(holdingPath, ref))) notPublished.push(ref);
       }
     }
     if (!committed) {
       for (const file of claimed) {
         const scope = file.ref.startsWith('notes/') ? 'notes' : 'assets';
-        if (file === privateRoot || notPublished.has(scope)) continue;
+        if (file === privateRoot || notPublished.some(ref => file.ref === ref || file.ref.startsWith(`${ref}/`))) continue;
         try {
           const path = await files.path(file.ref, scope);
           const current = await existing(path);
@@ -146,17 +150,24 @@ export function createFolderImport({ db, files, images, catalog, record, publish
   }
 
   async function targetName(base: string) {
-    const directories = await Promise.all(['notes', 'assets'].map(async scope => {
-      const path = await files.path(scope);
-      if (!samePath(await realpath(path), path)) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
-      return readdir(path);
+    const directories = await Promise.all(['assets', ...scopes].map(async scope => {
+      try {
+        const path = await files.path(scope);
+        if (!samePath(await realpath(path), path)) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
+        const names = await readdir(path);
+        return scope === 'assets' ? names.filter(name => !assetCategoryRoots.has(`assets/${pathKey(name)}`)) : names;
+      } catch (cause) {
+        if (scope.startsWith('assets/') && missingPath(cause)) return [];
+        throw cause;
+      }
     }));
     const paths = db.prepare(`SELECT relative_path FROM notes UNION ALL SELECT relative_path FROM assets
       UNION ALL SELECT target_ref AS relative_path FROM save_operations WHERE phase IN ('preparing','prepared')`).all() as { relative_path: string }[];
     const used = new Set(directories.flat().map(pathKey));
     for (const { relative_path } of paths) {
       const parts = relative_path.split('/');
-      if (parts.length > 2) used.add(pathKey(parts[1]));
+      const index = assetCategoryRoots.has(`${parts[0]}/${parts[1]}`) ? 2 : 1;
+      if (parts.length > index + 1) used.add(pathKey(parts[index]));
     }
     let name = base;
     for (let copy = 2; used.has(pathKey(name)); copy++) name = `${base} (${copy})`;
@@ -193,7 +204,7 @@ export function createFolderImport({ db, files, images, catalog, record, publish
     job.phase = 'ready'; job.expires = Date.now() + 30 * 60_000; job.preview = preview; job.fingerprint = fingerprint;
     return preview;
   }
-  async function createTargetDirectory(job: Job, holding: string, ref: string, created: Set<string>) {
+  async function createTargetDirectory(job: Job, holding: string, ref: string, publication: string, created: Set<string>) {
     if (created.has(ref)) return;
     const path = await files.path(`${holding}/${ref}`);
     if (!samePath(await realpath(dirname(path)), dirname(path))) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
@@ -203,12 +214,14 @@ export function createFolderImport({ db, files, images, catalog, record, publish
     }
     const stat = await lstat(path, { bigint: true });
     if (!stat.isDirectory() || !samePath(await realpath(path), path)) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
-    if (ref.includes('/')) remember(job, ref, null, stat);
+    if (ref === publication || ref.startsWith(`${publication}/`)) remember(job, ref, null, stat);
     created.add(ref);
   }
   async function stageTarget(job: Job, holding: string, file: StagedFile, dirs: Set<string>) {
     const parts = file.ref.split('/');
-    for (let length = 1; length < parts.length; length++) await createTargetDirectory(job, holding, parts.slice(0, length).join('/'), dirs);
+    for (let length = 1; length < parts.length; length++) {
+      await createTargetDirectory(job, holding, parts.slice(0, length).join('/'), file.publication, dirs);
+    }
     const bytes = await files.read(file.stage);
     if (!bytes || hash(bytes) !== file.rev) return fail('FOLDER_IMPORT_FAILED');
     const path = await files.path(`${holding}/${file.ref}`);
@@ -263,7 +276,8 @@ export function createFolderImport({ db, files, images, catalog, record, publish
           throw cause;
         });
         if (hash(bytes) !== item.rev || modified !== item.modified) fail('FOLDER_IMPORT_SOURCE_CHANGED');
-        const ref = `${image ? 'assets' : 'notes'}/${preview.name}/${item.ref}`;
+        const publication = `${image ? importedImageScope(image.ref) : 'notes'}/${preview.name}`;
+        const ref = `${publication}/${item.ref}`;
         const body = 'images' in item ? rewriteImportedNote(bytes.toString('utf8'), item.images, ref, preview.name) : undefined;
         let note: StagedFile['note'];
         if (body !== undefined) {
@@ -273,7 +287,7 @@ export function createFolderImport({ db, files, images, catalog, record, publish
         }
         const rewritten = body === undefined ? bytes : Buffer.from(body);
         await files.write(stage, rewritten);
-        staged.push({ ref, stage, image, note, modified, rev: hash(rewritten) });
+        staged.push({ ref, publication, stage, image, note, modified, rev: hash(rewritten) });
       }
       check(job);
       const holdingPath = join(files.root, holding);
@@ -300,11 +314,12 @@ export function createFolderImport({ db, files, images, catalog, record, publish
         let published = 0;
         progress({ phase: 'publish', done: published, total });
         for (const scope of scopes) {
-          const count = scope === 'assets' ? scan.images.length : scan.notes.length;
+          const count = scope === 'notes' ? scan.notes.length : scan.images.filter(image => importedImageScope(image.ref) === scope).length;
           if (!count) continue;
           assertWorkspaceCurrent();
           const folder = `${scope}/${preview.name}`;
           const source = await files.path(`${holding}/${folder}`);
+          if (scope !== 'notes') await files.ensureDirectory(scope, 'assets');
           const target = await files.path(folder);
           if (!samePath(await realpath(dirname(target)), dirname(target)) || await existing(target)) fail('FOLDER_IMPORT_DESTINATION_CHANGED');
           // Both directories are on the workspace volume. Publishing the completed

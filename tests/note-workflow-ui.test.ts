@@ -34,9 +34,9 @@ test('switching open files does not save them, exit saves all only after confirm
     const first = Array.from(host.querySelectorAll<HTMLButtonElement>('[role=tab]')).find(node => node.textContent?.startsWith('第一篇'))!;
     await act(async () => first.click()); expect(host.querySelector('.cm-content')?.textContent).toContain('未保存甲');
     await act(async () => requestQuit()); await settle(() => Boolean(host.querySelector('[role=alertdialog]')));
-    expect(closed).toBe(0); await click('取消'); expect(host.querySelectorAll('[role=tab]')).toHaveLength(2);
+    expect(closed).toBe(0); await click('继续编辑'); expect(host.querySelectorAll('[role=tab]')).toHaveLength(2);
     await act(async () => requestQuit()); await settle(() => Boolean(host.querySelector('[role=alertdialog]')));
-    await click('确认'); await settle(() => closed === 1);
+    await click('保存并退出'); await settle(() => closed === 1);
     expect(value(await api.notes.search({ query: '' })).items.map(note => note.title).sort()).toEqual(['第一篇', '第二篇'].sort());
     expect(host.querySelectorAll('[role=tab]')).toHaveLength(2);
     expect(host.querySelector('.cm-content')?.textContent).toContain('未保存甲');

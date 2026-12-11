@@ -61,6 +61,7 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
   useImperativeHandle(ref, () => ({ flush, prepareImage }));
   function chooseRange(next: OutputSpec['range']) { setRange(next); setPreview(null); onRangeChange?.(next); }
   function replace(next: AnnotationDocument) {
+    if (typeof range !== 'string' && !next.crops.some(crop => crop.cropId === range.cropId)) chooseRange('full');
     document.current = next; revision.current++; setAnnotations(next); setStatus('标注待保存');
     setPreview(null);
     if (timer.current) clearTimeout(timer.current);
@@ -81,12 +82,13 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
     change({ ...document.current, items: [...document.current.items, { id: crypto.randomUUID(), kind, text: '' }] });
   }
   const locked = readOnly || outputBusy;
-  const output = <>
-    <div className="annotation-output"><label>{t('笔记中的图片')}<select aria-label={t('笔记中的图片')} title={t('只决定写入笔记时使用的图片范围，不会改变原图')} disabled={locked} value={typeof range === 'string' ? range : range.cropId}
+  const rangeControl = (label: string) => <label className="annotation-range-control">{label}<select aria-label={label} title={t('只决定写入笔记时使用的图片范围，不会改变原图')} disabled={locked} value={typeof range === 'string' ? range : range.cropId}
       onChange={event => chooseRange(event.target.value === 'full' ? 'full' : { cropId: event.target.value })}>
       <SelectValue/><option value="full">{t('整张图片（含标注）')}</option>{annotations.crops.map((crop, index) => <option key={crop.cropId} value={crop.cropId}>{t('裁剪区域 ')}{index + 1} · {Math.ceil(crop.rect.width)}×{Math.ceil(crop.rect.height)}</option>)}
       {typeof range !== 'string' && !annotations.crops.some(crop => crop.cropId === range.cropId) && <option value={range.cropId}>{t('该裁剪框已删除，请重新选择')}</option>}
-    </select></label><button disabled={locked} aria-expanded={Boolean(preview)} onClick={() => { if (preview) { setPreview(null); return; } setOutputBusy(true); setError(''); void prepareImage().then(setPreview).catch(cause => setError(errorMessage(cause, t('图片暂时无法处理，请稍后重试')))).finally(() => setOutputBusy(false)); }}>{preview ? t('收起预览') : t('预览效果')}</button></div>
+    </select></label>;
+  const output = <>
+    <div className="annotation-output">{rangeControl(t('笔记中的图片'))}<button disabled={locked} aria-expanded={Boolean(preview)} onClick={() => { if (preview) { setPreview(null); return; } setOutputBusy(true); setError(''); void prepareImage().then(setPreview).catch(cause => setError(errorMessage(cause, t('图片暂时无法处理，请稍后重试')))).finally(() => setOutputBusy(false)); }}>{preview ? t('收起预览') : t('预览效果')}</button></div>
     {preview && <SafeImage source={`../assets/${preview.assetId}.png`} alt={t('已生成的笔记图片')} />}
   </>;
   const textEntries = textAnnotations(annotations);
@@ -110,9 +112,9 @@ export const MaterialEditor = forwardRef<MaterialEditorHandle, {
     onClick: () => void flush().catch(cause => setError(errorMessage(cause, t('图片暂时无法处理，请稍后重试')))) }} />;
   const compactStatus = status === '标注已保存' ? t('已保存') : status === '正在保存标注…' ? t('保存中') : status === '标注待保存' ? t('待保存') : status === '标注未保存' ? t('未保存') : t('待填写');
   const saveStatus = <span className={`annotation-save-status${status === '标注未保存' ? ' is-error' : status !== '标注已保存' ? ' is-pending' : ''}`} role="status" aria-label={t('标注保存状态')} aria-atomic="true" title={t(status)}><span aria-hidden="true" />{compactStatus}</span>;
-  const canvas = <AnnotationCanvas material={material} annotations={annotations} readOnly={locked} onChange={change} undo={undo} redo={redo} canUndo={history.canUndo()} canRedo={history.canRedo()} captureLayout={captureLayout} onAddText={addText} saveStatus={captureLayout ? undefined : saveStatus} onToolChange={captureLayout ? () => setDetailsOpen(false) : undefined} />;
+  const canvas = <AnnotationCanvas material={material} annotations={annotations} readOnly={locked} onChange={change} undo={undo} redo={redo} canUndo={history.canUndo()} canRedo={history.canRedo()} captureLayout={captureLayout} onAddText={addText} saveStatus={captureLayout ? undefined : saveStatus} outputRange={!captureLayout && annotations.crops.length ? rangeControl(t('写入范围')) : undefined} onToolChange={captureLayout ? () => setDetailsOpen(false) : undefined} />;
   return <section className={`material-editor${captureLayout ? ' capture-material-editor' : ''}`}>
-    {captureLayout ? canvas : <div className="material-editor-content"><div className="material-visual">{canvas}{output}</div>{textItems.length>0&&details}</div>}
+    {captureLayout ? canvas : <div className="material-editor-content"><div className="material-visual">{canvas}</div>{textItems.length>0&&details}</div>}
     {captureLayout ? captureLayout.toolbar && createPortal(<>
       <div className="capture-detail-toggle"><span role="status">{t(status)}</span><button aria-expanded={detailsOpen} disabled={locked} onClick={() => setDetailsOpen(!detailsOpen)}>{t('文字说明')}{annotations.items.some(item => 'text' in item) ? `（${annotations.items.filter(item => 'text' in item).length}）` : ''}</button></div>
       {(annotations.crops.length > 0 || range !== 'full') && output}

@@ -86,7 +86,7 @@ To find the Markdown file, right-click the note and choose **Show in File Explor
 
 ### Add images from Materials to a note
 
-If you're still deciding where a screenshot belongs, keep it in Materials. You can paste in other images from the clipboard, rename them, add annotations, or find them by collection and whether they're already used in a note.
+If you're still deciding where a screenshot belongs, keep it in Materials. Paste an image from the clipboard or select **Import Image** to add a local PNG, JPEG, or static SVG. You can rename and annotate images or find them by collection and whether they're already used in a note.
 
 Open one image or select a batch, then write a new note, add the images to an existing note, or send the selection to the AI Assistant. If an image ends up in the wrong spot, move it between paragraphs from the editor's image menu.
 
@@ -105,7 +105,7 @@ Filter for unused images to delete them directly. To delete an image that's in u
 
 **For a few Markdown files**, copy them into the workspace root or `notes/` and put the images in `assets/`. Start image links with `assets/` for a note in the workspace root, or `../assets/` for a note directly inside `notes/`.
 
-**For a whole folder**, choose **Workspace → Import Notes Folder** from the top bar. Review what will come in and decide whether to create a collection for the notes. InkNote keeps the folder structure, copies the local PNG or JPEG files referenced by the notes, and updates image links in the imported copies.
+**For a whole folder**, choose **Workspace → Import Notes Folder** from the top bar. Review what will come in and decide whether to create a collection for the notes. InkNote keeps the folder structure, copies the local PNG, JPEG, or static SVG files referenced by the notes, and updates image links in the imported copies.
 
 ![Folder import preview with three notes, two images, and a checkbox to create a collection](./media/folder-import.png)
 
@@ -184,7 +184,7 @@ You can capture images, write notes, and organize materials right away. You only
 <details>
 <summary><strong>Where are my notes and pictures saved?</strong></summary>
 
-New Markdown files go in the workspace's `notes/` folder, and images go in `assets/`. InkNote keeps workspace management data in the app data folder. Use a workspace backup to take your collections and annotations with you when you switch computers.
+New Markdown files go in the workspace's `notes/` folder. New screenshots go in `assets/screenshots/`, original SVGs in `assets/svg/`, and other images in `assets/images/`. InkNote keeps workspace management data in the app data folder. Use a workspace backup to take your collections and annotations with you when you switch computers.
 
 </details>
 

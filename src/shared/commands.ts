@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { materialAdoptionSchema, materialSelectionSchema } from './material-organization';
 import { annotationSchema, sourceSchema } from './annotations';
-import { outputSpecSchema } from './images';
+import { maxImageBytes, outputSpecSchema } from './images';
 import { generationPrepareSchema } from './generation';
 
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const cursor = z.object({ updatedAt: seq, id }).strict().optional();
 const draftId = z.object({ draftId: id }).strict();
+const svgSource = z.string().max(maxImageBytes);
 export const commandSchemas = {
   'generation.prepare': generationPrepareSchema,
   'generation.test': z.object({ kind: z.enum(['text','vision']), configRevision: id }).strict(),
@@ -22,7 +23,12 @@ export const commandSchemas = {
   'generation.resolveCandidate': z.object({ jobId: id, action: z.enum(['accept','discard']) }).strict(),
   'images.prepareOutput': z.object({ spec: outputSpecSchema }).strict(),
   'images.inspect': z.object({ assetId: id }).strict(),
+  'images.getSvgSource': z.object({ materialId: id }).strict(),
+  'images.previewSvg': z.object({ source: svgSource }).strict(),
+  'images.saveSvg': z.object({ materialId: id, source: svgSource, expectedRevision: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   'images.resolveLinks': z.object({ draftId: id, urls: z.array(z.string().max(4096)).max(10000) }).strict(),
+  'images.moveFromNotes': z.object({ draftId: id, leaseId: id, expectedEditSeq: seq, relativePath: z.string().max(4096),
+    keepOriginal: z.boolean().optional() }).strict(),
   'drafts.open': z.object({ intent: z.enum(['create', 'edit', 'append']), noteId: id.optional(), seedId: id.optional(),collectionId:id.optional(), organizeMaterials: z.literal(true).optional() }).strict(),
   'drafts.adoptMaterialOrganization': materialAdoptionSchema,
   'drafts.getMaterialOrganization': z.object({ draftId: id.optional() }).strict(),

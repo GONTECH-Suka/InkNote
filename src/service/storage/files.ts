@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { constants, lstatSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { copyFile, link, mkdir, readFile, realpath, rm, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
@@ -7,7 +7,7 @@ import writeFileAtomic from 'write-file-atomic';
 // This is the system boundary used for file faults in integration tests.
 export interface FileSystem {
   read(path: string): Promise<Buffer>;
-  writeAtomic(path: string, bytes: Buffer): Promise<void>;
+  writeAtomic(path: string, bytes: Buffer, beforeReplace?: () => void): Promise<void>;
   publishExclusive?(source: string, target: string): Promise<void>;
   remove?(path: string): Promise<void>;
 }
@@ -21,7 +21,22 @@ async function publishExclusive(source: string, target: string) {
 }
 export const disk: FileSystem = {
   read: readFile,
-  async writeAtomic(path, bytes) { await writeFileAtomic(path, bytes, { fsync: true }); },
+  async writeAtomic(path, bytes, beforeReplace) {
+    if (!beforeReplace) { await writeFileAtomic(path, bytes, { fsync: true }); return; }
+    const directory = dirname(path);
+    if (relative(directory, realpathSync(directory))) throw new Error('PATH_NOT_ALLOWED');
+    const staged = resolve(directory, `.inknote-write-${randomUUID()}.tmp`);
+    try {
+      await writeFileAtomic(staged, bytes, { fsync: true });
+      if (relative(directory, realpathSync(directory))) throw new Error('PATH_NOT_ALLOWED');
+      beforeReplace();
+      renameSync(staged, path);
+    } finally {
+      try {
+        if (!relative(directory, realpathSync(directory))) await rm(staged, { force: true });
+      } catch { /* The workspace may have disconnected during replacement. */ }
+    }
+  },
   publishExclusive,
   remove: unlink,
 };
@@ -50,6 +65,9 @@ export class LibraryFiles {
     try { real = await realpath(target); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (scope && !rootNote && !isAbsentOnDisk(permitted) && !inside(await realpath(permitted), permitted)) {
+        throw new Error('PATH_NOT_ALLOWED', { cause: error });
+      }
       real = await realpath(dirname(target));
       if (scope && target === permitted && real === baseRoot && isAbsentOnDisk(target)) return target;
     }
@@ -65,7 +83,7 @@ export class LibraryFiles {
     }
   }
 
-  async write(ref: string, bytes: Buffer, scope?: 'assets' | 'notes', beforeWrite?: () => void): Promise<void> {
+  async write(ref: string, bytes: Buffer, scope?: 'assets' | 'notes', beforeWrite?: () => void, beforeReplace?: (target: string) => void): Promise<void> {
     let target: string;
     try { target = await this.path(ref, scope); }
     catch (cause) {
@@ -78,11 +96,13 @@ export class LibraryFiles {
       target = await this.path(ref, scope);
     }
     beforeWrite?.();
-    await this.fs.writeAtomic(target, bytes);
+    await this.fs.writeAtomic(target, bytes, beforeReplace && (() => beforeReplace(target)));
   }
 
-  async publishNew(stagedRef: string, ref: string): Promise<void> {
-    await (this.fs.publishExclusive ?? publishExclusive)(await this.path(stagedRef), await this.path(ref));
+  async publishNew(stagedRef: string, ref: string, scope?: 'assets' | 'notes', beforePublish?: () => void): Promise<void> {
+    const staged = await this.path(stagedRef, scope), target = await this.path(ref, scope);
+    beforePublish?.();
+    await (this.fs.publishExclusive ?? publishExclusive)(staged, target);
   }
 
   async removeNote(ref: string): Promise<void> {
@@ -91,18 +111,17 @@ export class LibraryFiles {
     catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; }
   }
   async removeAsset(ref: string): Promise<void> {
-    const path = await this.path(ref, 'assets');
-    try { await (this.fs.remove ?? unlink)(path); }
+    try { await (this.fs.remove ?? unlink)(await this.path(ref, 'assets')); }
     catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause; }
   }
 
-  async ensureDirectory(ref: string): Promise<void> {
+  async ensureDirectory(ref: string, scope?: 'assets' | 'notes'): Promise<void> {
     let current = '';
     for (const part of ref.split('/')) {
       if (!part || part === '.' || part === '..') throw new Error('PATH_NOT_ALLOWED');
       current = current ? `${current}/${part}` : part;
-      await mkdir(await this.path(current), { recursive: true });
-      await this.path(current);
+      await mkdir(await this.path(current, scope), { recursive: true });
+      await this.path(current, scope);
     }
   }
 

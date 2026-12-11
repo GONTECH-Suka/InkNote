@@ -213,7 +213,7 @@ test.each(['retry', 'saveAsNew'] as const)('recovery preserves an unknown extern
 
 test('clipboard material can become an offline note with a portable image attachment that is not silently reinserted', async () => {
   const { library, api } = await setup();
-  const input = { importId: randomUUID(), bytes: await sharp({ create: { width: 3, height: 2,
+  const input = { importId: randomUUID(), importKind: 'clipboard' as const, bytes: await sharp({ create: { width: 3, height: 2,
     channels: 3, background: '#ff0000' } }).png().toBuffer() };
   const imported = value(await library.importCaptured(input));
   expect(value(await library.importCaptured(input))).toEqual(imported);
@@ -223,7 +223,7 @@ test('clipboard material can become an offline note with a portable image attach
   const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
   const saved = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 0 }));
   expect(value(await api.notes.read({ noteId: saved.noteId! })).bodyMarkdown)
-    .toContain(`![截图](../assets/${imported.asset.assetId}.png)`);
+    .toContain(`![截图](../assets/images/${imported.asset.assetId}.png)`);
   expect(value(await api.drafts.get({ draftId: draft.id })).attachmentAssetIds).toEqual([]);
   value(await api.drafts.save({ draftId: draft.id, leaseId: editor.leaseId, editSeq: 2,
     content: { bodyMarkdown: '# 已删除图片引用', attachmentAssetIds: [] } }));
@@ -249,7 +249,7 @@ test('missing new images block formal saving, while missing existing note images
   const draft = value(await api.drafts.open({ intent: 'create', seedId: seed.seedId }));
   const editor = value(await api.drafts.acquireEditor({ draftId: draft.id }));
   const first = value(await api.notes.save({ draftId: draft.id, expectedEditSeq: 0 }));
-  await rm(join(root, 'assets', `${imported.asset.assetId}.png`));
+  await rm(join(root, 'assets', 'screenshots', `${imported.asset.assetId}.png`));
   expect(value(await library.inspectAsset({ assetId: imported.asset.assetId })).availability).toBe('missing');
   const old = value(await api.notes.read({ noteId: first.noteId! }));
   expect(old.images).toMatchObject([{ assetId: imported.asset.assetId, availability: 'missing' }]);

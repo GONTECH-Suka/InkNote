@@ -12,11 +12,12 @@ import { createModelTransport, modelPayload, type ApprovedModelRequest } from '.
 import { MATERIAL_PROMPT, purposePrompt } from './prompts';
 import { defaultGenerationPurpose, generationInputError, generationPurposeSchema } from '../../shared/assistant';
 import { candidateBlocks, flattenBlocks, insertMarkdown, nestMarkdownHeadings, replaceTitle, sourceDocument } from '../../shared/composition';
-import { markdownImages, markdownTitle } from '../../shared/markdown';
+import { localAssetPath, markdownImages, markdownTitle, relativeAssetUrl } from '../../shared/markdown';
 import { approveMaterialGroups, materialRequestMarkdown } from '../../shared/material-organization';
+import { assetExtension, maxImageBytes } from '../../shared/images';
 
 interface JobRow { id: string; preview_id: string; owner: string; draft_id: string | null; context_epoch: number; source_draft_seq: number; state: GenerationState; candidate_id: string; candidate_ref: string | null; error_code: string | null; test_kind: 'text' | 'vision' | null; test_result: 'success' | 'needsReview' | 'failed' | null }
-interface Preview { externalRevision?: string; view: GenerationPreview; owner: string; contextEpoch: number; sourceDraftSeq: number; sourceContentHash: string; assetIds: string[]; requestMarkdown: string; refs: { imageId: string; ref: string; hash: string }[] }
+interface Preview { externalRevision?: string; view: GenerationPreview; owner: string; contextEpoch: number; sourceDraftSeq: number; sourceContentHash: string; assetIds: string[]; requestMarkdown: string; refs: { imageId: string; ref: string; hash: string; mime: string }[] }
 interface StoredCandidate extends GenerationCandidate { sourceContentHash?: string }
 const contentHash = (draft: DraftSnapshot) => hash(Buffer.from(JSON.stringify([draft.bodyMarkdown, draft.attachmentAssetIds])));
 type ModelResponse = Awaited<ReturnType<ReturnType<typeof createModelTransport>['generate']>>;
@@ -25,10 +26,10 @@ const outputSchema = z.object({ title: z.string().min(1).max(300), sourceMarkdow
 const materialOutputSchema = outputSchema.extend({ sourceMarkdown: z.string().max(100000).default(''),
   materialSections: z.array(z.object({ label: z.string().max(100), markdown: z.string().max(100000) })).max(20).default([]) });
 type ModelOutput = z.infer<typeof materialOutputSchema>;
-const stripImages = (body: string) => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '[模型图片引用已省略]').replace(/\.\.\/assets\/[a-f0-9-]+\.(?:png|jpg)/gi, '[模型图片路径已省略]');
-const picture = ({ imageId, asset }: GenerationPreview['images'][number], label = imageId) => `![${label}](../assets/${asset.assetId}.${asset.mime === 'image/png' ? 'png' : 'jpg'})`;
+const stripImages = (body: string) => body.replace(/!\[[^\]]*\]\([^)]*\)/g, '[模型图片引用已省略]').replace(/(?:\.\.\/)*assets\/(?:(?:screenshots|images|svg)\/)?[a-f0-9-]+\.(?:png|jpg|svg)/gi, '[模型图片路径已省略]');
+type Picture = (image: GenerationPreview['images'][number], label?: string) => string;
 
-function materialCandidate(available: GenerationPreview['images'], groups: NonNullable<GenerationPreview['materialGroups']>, output: ModelOutput | undefined, raw: string) {
+function materialCandidate(available: GenerationPreview['images'], groups: NonNullable<GenerationPreview['materialGroups']>, output: ModelOutput | undefined, raw: string, picture: Picture) {
   const sections = output?.materialSections ?? [];
   const legacyAnswer = !sections.length && groups.length === 1 ? output?.sourceMarkdown.trim() : undefined;
   const images = new Map(available.map(image => [image.imageId, image]));
@@ -82,10 +83,10 @@ export function createGeneration(options: { db: Database.Database; files: Librar
   function owned(owner: string, jobId: string) { const job = row(jobId); if (job.draft_id) options.assertOwner(owner, job.draft_id); else if (job.owner !== owner) throw new ModelError('UNAUTHORIZED_JOB'); return job; }
   async function request(preview: Preview): Promise<ApprovedModelRequest> {
     const sent = [];
-    for (const [index, ref] of preview.refs.entries()) { const bytes = await files.read(ref.ref); if (!bytes || hash(bytes) !== ref.hash) throw new ModelError('PREVIEW_CORRUPTED'); const asset = preview.view.images[index].asset; sent.push({ imageId: ref.imageId, width: asset.width, height: asset.height, dataURL: `data:${asset.mime};base64,${bytes.toString('base64')}` }); }
+    for (const [index, ref] of preview.refs.entries()) { const bytes = await files.read(ref.ref); if (!bytes || hash(bytes) !== ref.hash) throw new ModelError('PREVIEW_CORRUPTED'); const asset = preview.view.images[index].asset; sent.push({ imageId: ref.imageId, width: asset.width, height: asset.height, dataURL: `data:${ref.mime};base64,${bytes.toString('base64')}` }); }
     if (preview.view.materialGroups) return { markdown: preview.view.markdown, template: preview.view.template, rules: preview.view.rules, taskText: preview.view.taskText, images: sent };
     let markdown = preview.requestMarkdown;
-    for (const [index, id] of preview.assetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg)`, 'gi'), preview.view.images.some(image => image.asset.assetId === id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
+    for (const [index, id] of preview.assetIds.entries()) markdown = markdown.replace(new RegExp(`\\.\\./assets/${id}\\.(?:png|jpg|svg)`, 'gi'), preview.view.images.some(image => image.asset.assetId === id) ? `image_${index + 1}` : `[未发送图片 image_${index + 1}]`);
     return { markdown, template: preview.view.template, rules: preview.view.rules, taskText: preview.view.taskText, images: sent };
   }
   function candidate(job: JobRow, preview: Preview, raw: ModelResponse, available: GenerationPreview['images']): StoredCandidate {
@@ -106,9 +107,16 @@ export function createGeneration(options: { db: Database.Database; files: Librar
       if (quality === 'valid') quality = 'partial';
       warnings.push('GENERATION_ORIGINAL_IMAGE_MISSING');
     }
+    const noteRef = options.getDraft(job.draft_id!).noteRef ?? 'notes/new.md';
+    const picture: Picture = ({ imageId, asset }, label = imageId) => {
+      const ref = images.assetRef(asset.assetId);
+      const url = ref && relativeAssetUrl(noteRef, ref);
+      const link = url && localAssetPath(url) ? url : `../assets/${asset.assetId}.${assetExtension(asset.mime)}`;
+      return `![${label}](${link})`;
+    };
     let body: string;
     if (groups) {
-      const grouped = materialCandidate(available, groups, data, raw.text);
+      const grouped = materialCandidate(available, groups, data, raw.text, picture);
       body = grouped.body;
       if (data && !grouped.complete) { quality = 'partial'; warnings.push('MATERIAL_ANSWERS_INCOMPLETE'); }
     } else {
@@ -212,7 +220,7 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         });
       }
     },
-    async readPreviewImage(owner: string, input: { previewId: string; imageId: string }) { const preview = previews.get(input.previewId); if (!preview || preview.owner !== owner || preview.view.expiresAt < Date.now()) throw new ModelError('PREVIEW_EXPIRED'); const index = preview.refs.findIndex(image => image.imageId === input.imageId); if (index < 0) throw new ModelError('INVALID_ASSET'); const bytes = await files.read(preview.refs[index].ref); if (!bytes || hash(bytes) !== preview.refs[index].hash) throw new ModelError('PREVIEW_CORRUPTED'); return { bytes: new Uint8Array(bytes), mime: preview.view.images[index].asset.mime }; },
+    async readPreviewImage(owner: string, input: { previewId: string; imageId: string }) { const preview = previews.get(input.previewId); if (!preview || preview.owner !== owner || preview.view.expiresAt < Date.now()) throw new ModelError('PREVIEW_EXPIRED'); const ref = preview.refs.find(image => image.imageId === input.imageId); if (!ref) throw new ModelError('INVALID_ASSET'); const bytes = await files.read(ref.ref); if (!bytes || hash(bytes) !== ref.hash) throw new ModelError('PREVIEW_CORRUPTED'); return { bytes: new Uint8Array(bytes), mime: ref.mime }; },
     connect(owner: string) { return {
       test: async ({ kind, configRevision }: { kind: 'text' | 'vision'; configRevision: string }) => {
         if (!runtime) throw new ModelError('MODEL_NOT_CONFIGURED'); const config = await runtime.getConfiguration(); if (config.revision !== configRevision) throw new ModelError('MODEL_CONFIG_CHANGED'); if (!config.tokenConfigured) throw new ModelError('MODEL_NOT_CONFIGURED'); if (slot) throw new ModelError('MODEL_BUSY');
@@ -245,7 +253,17 @@ export function createGeneration(options: { db: Database.Database; files: Librar
         try {
           if (ids.length) await files.ensureDirectory(directory);
           const rows: GenerationPreview['images'] = [], refs: Preview['refs'] = [];
-          for (const id of ids) { const asset = await images.inspect(id); if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY'); const image = await images.read(id); if (image.bytes.byteLength > 20 * 1024 * 1024) throw new ModelError('IMAGE_TOO_LARGE'); const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`; db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref); await files.write(ref, Buffer.from(image.bytes)); rows.push({ imageId, asset }); refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)) }); }
+          for (const id of ids) {
+            const asset = await images.inspect(id);
+            if (asset.availability !== 'ready') throw new ModelError('IMAGE_NOT_READY');
+            const image = await images.read(id);
+            if (image.bytes.byteLength > maxImageBytes) throw new ModelError('IMAGE_TOO_LARGE');
+            const imageId = `image_${draft.selectedAssetIds.indexOf(id) + 1}`, ref = `${directory}/${imageId}`;
+            db.prepare('INSERT INTO generation_preview_files VALUES (?,?)').run(previewId, ref);
+            await files.write(ref, Buffer.from(image.bytes));
+            rows.push({ imageId, asset });
+            refs.push({ imageId, ref, hash: hash(Buffer.from(image.bytes)), mime: image.mime });
+          }
           const materialGroups = draft.materialSourceGroups ? approveMaterialGroups(draft.bodyMarkdown, draft.materialSourceGroups, selection.ranges, new Map(rows.map(image => [image.asset.assetId, image.imageId]))) : undefined;
           const view: GenerationPreview = { previewId, draftId: draft.id, configRevision: config.revision, baseURL: config.baseURL, model: config.model, expiresAt: Date.now() + 1800000, scope, purpose, markdown: materialGroups ? materialRequestMarkdown(materialGroups) : markdown, template: prompt.template, rules: prompt.rules, taskText: input.taskText, promptVersion: prompt.version, requestBytes: 0, images: rows,
             ...(materialGroups ? { materialGroups } : {}) };

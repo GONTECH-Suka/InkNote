@@ -17,7 +17,8 @@ import type { ModelRuntime } from '../../src/shared/model';
 import type { createModelTransport } from '../../src/service/model/transport';
 const value = <T,>(result: Result<T>): T => { if (!result.ok) throw Error(result.error.code); return result.value; };
 
-export async function workbenchPage(options: { desktop?: DesktopBridge; confirmClose?(): Promise<boolean | void>; images?: boolean;capture?:CaptureBridge;
+export async function workbenchPage(options: { desktop?: DesktopBridge; reserveClose?(): Promise<boolean>; releaseClose?(): Promise<void>;
+  confirmClose?(): Promise<boolean | void>; images?: boolean;capture?:CaptureBridge;
   model?: { runtime: ModelRuntime; transport: ReturnType<typeof createModelTransport> } } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'inknote-workbench-'));
   const library = await openLibrary({ selectedRoot: folder, modelRuntime: options.model?.runtime, modelTransport: options.model?.transport }), api = library.connect('window');
@@ -37,6 +38,7 @@ export async function workbenchPage(options: { desktop?: DesktopBridge; confirmC
       configure: async () => { throw Error('unused'); }, test: api.generation.test, getTest: api.generation.get, cancelTest: api.generation.cancel } } : {}), runtime: {
     getState: async () => ({ state: 'ready', libraryEpoch: 'one' }), onStateChanged: callback => { listener = callback; return () => {}; },
     onNotesChanged: callback => library.onNotesChanged(callback),
+    reserveClose: options.reserveClose, releaseClose: options.releaseClose,
     onCloseRequested: callback => { quitRequest = callback; return () => {}; }, confirmClose: options.confirmClose ?? (async () => {}), copyText: async text => { copied.push(text); },
     chooseLibrary: async () => { throw Error('unused'); }, importClipboard: async () => { throw Error('unused'); },
     getAssetUrl: async assetId => ({ ok: true, value: { url: `data:image/png;base64,${Buffer.from(value(await library.readAsset({ assetId })).bytes).toString('base64')}` } }),

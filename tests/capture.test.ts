@@ -45,7 +45,7 @@ test('reopening discards unfinished screenshots and preserves one explicitly wri
     expect(value(await reopened.materials.search({})).items.map(item => item.id)).toEqual([saved.materialId]);
     expect(value(await reopened.drafts.get({ draftId: draft.id })).attachmentAssetIds).toEqual([saved.asset.assetId]);
     expect((await library.readAsset({ assetId: untouched.asset.assetId })).ok).toBe(false);
-    expect(await readdir(join(folder, 'assets'))).toEqual([`${saved.asset.assetId}.png`]);
+    expect(await readdir(join(folder, 'assets', 'screenshots'))).toEqual([`${saved.asset.assetId}.png`]);
   } finally { library.close(); await rm(folder, { recursive: true, force: true }); }
 });
 
@@ -62,8 +62,8 @@ test('startup removes a capture file written before its material metadata was co
     const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#fff' } }).png().toBuffer();
     const id = randomUUID();
     expect((await library.importCaptured({ importId: id, bytes, pendingCapture: true })).ok).toBe(false);
-    expect(await readdir(join(folder, 'assets'))).toEqual([`${id}.png`]);
+    expect(await readdir(join(folder, 'assets', 'screenshots'))).toEqual([`${id}.png`]);
     library.close(); library = await openLibrary({ selectedRoot: folder });
-    expect(await readdir(join(folder, 'assets'))).toEqual([]);
+    expect(await readdir(join(folder, 'assets', 'screenshots'))).toEqual([]);
   } finally { library.close(); await rm(folder, { recursive: true, force: true }); }
 });

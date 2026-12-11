@@ -17,5 +17,6 @@ test.each([
 
 test('HTML code examples remain ordinary fenced code',()=>{
   const html=renderToStaticMarkup(createElement(MarkdownContent,{markdown:'```html\n<iframe src="example"></iframe>\n```'}));
-  expect(html).toContain('<pre>');expect(html).not.toContain('已禁用');
+  expect(html).toMatch(/<pre\b[^>]*><code>&lt;iframe/);
+  expect(html).not.toMatch(/<iframe\b|已禁用/);
 });

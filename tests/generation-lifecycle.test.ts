@@ -14,7 +14,7 @@ test('a valid AI answer remains available after the already-sent original image 
     const preview = value(await fixture.prepare());
     const { jobId } = value(await fixture.api.generation.start({ previewId: preview.previewId }));
     const response = await request;
-    await rm(join(fixture.folder, 'assets', `${fixture.image.asset.assetId}.png`));
+    await rm(join(fixture.folder, 'assets', 'screenshots', `${fixture.image.asset.assetId}.png`));
     respond(response);
     expect(await fixture.wait(jobId)).toMatchObject({ state: 'completed', resultAvailable: true });
     await fixture.reopen();

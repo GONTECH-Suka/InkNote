@@ -289,10 +289,10 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       };
       await requirements.fill('写一段项目介绍');await page.getByRole('button',{name:'预览发送内容',exact:true}).click();await generate();
       assert.equal(requests.length,3);assert.match(requests[2].messages[0].content,/Purpose: Write content/);assert.ok(requests[2].messages[1].content.every(part=>part.type==='text'));
-      await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();assert.doesNotMatch(await page.getByLabel('AI 候选完整预览',{exact:true}).innerText(),/相关图片/);
+      await page.locator('.cm-content .cm-placeholder').waitFor({state:'attached'});assert.doesNotMatch(await page.getByLabel('AI 候选完整预览',{exact:true}).innerText(),/相关图片/);
       await candidateAction('替换整篇笔记');await page.getByRole('button',{name:'确认替换',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.cm-content').textContent.includes('根据批准的笔记'));
-      await page.getByRole('button',{name:'撤销编排',exact:true}).click();await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();
-      await page.getByRole('button',{name:'重做编排',exact:true}).click();await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'撤销编排',exact:true}).click();await page.locator('.cm-content .cm-placeholder').waitFor({state:'attached'});
+      await page.getByRole('button',{name:'重做编排',exact:true}).click();await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
       const note=unwrap(await call('notes.search',{query:'文本生成结果'})).items[0];assert.equal(unwrap(await call('notes.read',{noteId:note.id})).images.length,0);
       await page.getByRole('button',{name:'关闭',exact:true}).click();await page.getByRole('button',{name:'AI 助手',exact:true}).click();await page.getByLabel('候选内容大纲',{exact:true}).waitFor();assert.equal(requests.length,3);
       const before=await page.locator('.cm-content').innerText();
@@ -327,9 +327,9 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
       await page.keyboard.press('Escape');
     }
     await page.getByRole('button',{name:'分屏显示',exact:true}).click();
-    await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content .cm-placeholder').waitFor({state:'attached'});
     await page.locator('.cm-content').click();await page.keyboard.insertText(`# 图片切换回归\n\n![回归图片](../assets/${image.asset.assetId}.png)`);
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     for(let index=0;index<20;index++){
       const title=index%2?'图片切换回归':'截图记录';
       if(index<10)await page.locator('.list-item').filter({hasText:title}).click();else await page.getByRole('tab',{name:title,exact:true}).click();
@@ -521,7 +521,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.getByRole('button',{name:'确认插入',exact:true}).click();await page.getByText('已插入',{exact:true}).first().waitFor();
     await page.waitForFunction(()=>document.querySelectorAll('.candidate-outline input:checked').length===0);
     let composed=await page.locator('.cm-content').innerText();assert.ok(composed.indexOf('从截图提取的结构要点')<composed.indexOf('保留我的原始问题'));
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     await page.getByRole('button',{name:'撤销编排',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.cm-content').textContent.includes('从截图提取的结构要点'));
     await page.getByRole('button',{name:'重做编排',exact:true}).click();assert.equal(((await page.locator('.cm-content').innerText()).match(/从截图提取的结构要点/g)||[]).length,1);
     await page.getByRole('button',{name:'撤销编排',exact:true}).click();await page.getByRole('checkbox',{name:'选择内容：从截图提取的结构要点。',exact:true}).uncheck();
@@ -550,13 +550,14 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     assert.equal(((await page.locator('.cm-content').innerText()).match(/!\[/g)||[]).length,1);
     await page.getByRole('button',{name:'撤销编排',exact:true}).click();assert.equal(await page.locator('.cm-content').innerText(),composed);
     await page.setViewportSize({width:940,height:640});await page.waitForTimeout(100);
-    assert.ok(await page.locator('.composition-layout').evaluate(node=>node.scrollWidth<=node.clientWidth));
-    const footerBefore=await page.locator('.document-footer').boundingBox();
+    const layout=page.locator('.composition-layout');
+    assert.ok(await layout.evaluate(node=>node.scrollWidth<=node.clientWidth));
+    const layoutBefore=await layout.boundingBox();
     await page.getByRole('button',{name:'移动图片 1',exact:true}).scrollIntoViewIfNeeded();
-    const moveBox=await page.getByRole('button',{name:'移动图片 1',exact:true}).boundingBox(),footerAfter=await page.locator('.document-footer').boundingBox();
-    assert.ok(moveBox.y+moveBox.height<=footerAfter.y&&footerAfter.y===footerBefore.y,'image controls must scroll inside the preview without moving the footer');
+    const moveBox=await page.getByRole('button',{name:'移动图片 1',exact:true}).boundingBox(),layoutAfter=await layout.boundingBox();
+    assert.ok(moveBox.y+moveBox.height<=layoutAfter.y+layoutAfter.height&&layoutAfter.y===layoutBefore.y&&layoutAfter.height===layoutBefore.height,'image controls must scroll inside the preview while the editor layout stays fixed');
     await page.getByRole('button',{name:'保存',exact:true}).click();
-    await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     const beforeLongNote=unwrap(await call('notes.read',{noteId:saved.noteId})).bodyMarkdown;
     await page.getByRole('button',{name:'编辑源码',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
@@ -571,7 +572,8 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     const imagePicker=page.locator('.composition-image-list');
     assert.ok(await imagePicker.isVisible());
     const pickerBox=await imagePicker.boundingBox();
-    assert.ok(pickerBox.y+pickerBox.height<=footerAfter.y,'image picker must fit above the document footer');
+    const editorBounds=await layout.boundingBox();
+    assert.ok(pickerBox.y+pickerBox.height<=editorBounds.y+editorBounds.height,'image picker must fit within the height of the editor');
     assert.ok(await imagePicker.evaluate(node=>node.scrollWidth<=node.clientWidth),'image picker must fit horizontally');
     await page.screenshot({path:'.cache/image-picker-open.png'});
     await page.getByRole('button',{name:'从列表移动图片 1',exact:true}).click();
@@ -587,7 +589,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.getByRole('button',{name:'笔记预览',exact:true}).click();
     await page.screenshot({path:'.cache/composition-narrow.png'});await page.setViewportSize({width:1280,height:860});
     await page.getByRole('button',{name:'关闭',exact:true}).click();
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     const note=unwrap(await call('notes.read',{noteId:saved.noteId}));
     assert.equal(note.bodyMarkdown,beforeLongNote,'undo restores the complete Markdown, including lines outside the editor viewport');
     assert.match(note.bodyMarkdown,/保留我的原始问题/);assert.match(note.bodyMarkdown,/从截图提取的结构要点/);assert.equal(note.images[0].availability,'ready');assert.match(note.bodyMarkdown,/^# 整体主题与截图结构/);assert.equal((note.bodyMarkdown.match(/!\[/g)||[]).length,1);
@@ -598,7 +600,7 @@ const { assertTextContrast,assertThemedSelect } = require('./browser-ui-checks.c
     await page.waitForFunction(()=>document.querySelector('.cm-content').textContent.startsWith('# 整篇替换后的笔记'));
     assert.doesNotMatch(await page.locator('.cm-content').innerText(),/保留我的原始问题/);assert.equal(((await page.locator('.cm-content').innerText()).match(/!\[/g)||[]).length,1);
     await page.getByRole('button',{name:'撤销编排',exact:true}).click();assert.equal(await page.locator('.cm-content').innerText(),beforeReplacement);await page.getByRole('button',{name:'重做编排',exact:true}).click();
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();assert.deepEqual(await readdir(join(root,'notes')),originalFiles);
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });assert.deepEqual(await readdir(join(root,'notes')),originalFiles);
     const replaced=unwrap(await call('notes.read',{noteId:saved.noteId}));assert.match(replaced.bodyMarkdown,/^# 整篇替换后的笔记/);assert.doesNotMatch(replaced.bodyMarkdown,/保留我的原始问题/);assert.equal(replaced.images.length,1);assert.equal(requests.length,3);
     assert.doesNotMatch(JSON.stringify(await page.evaluate(()=>window.inknote.model.getConfiguration())),new RegExp(token));assert.equal(await page.evaluate(()=>localStorage.length),0);assert.deepEqual(errors,[]);
     console.log('GENERATION_BROWSER_PASS: configure, frozen preview, structured insertion, save/undo/redo, image movement, title adoption, duplicate guard, narrow scroll, candidate restore and real file save');

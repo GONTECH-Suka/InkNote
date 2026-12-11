@@ -60,6 +60,6 @@ test.each(['success', 'lost-reply', 'file-only'])('cancel waits for image public
     expect(await first).toMatchObject({ ok: true }); expect(await repeated).toMatchObject({ ok: true });
     expect(restored).toBe(1); expect(capture.get(session).ok).toBe(false);
     expect(value(await library.connect('verify').materials.search({})).items).toEqual([]);
-    expect(await readdir(join(folder, 'assets'))).toEqual([]);
+    expect((await readdir(join(folder, 'assets'), { recursive: true, withFileTypes: true })).filter(entry => entry.isFile())).toEqual([]);
   } finally { release(); library.close(); await rm(folder, { recursive: true, force: true }); }
 });

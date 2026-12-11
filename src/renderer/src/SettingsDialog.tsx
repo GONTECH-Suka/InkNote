@@ -10,12 +10,14 @@ import { ErrorPopup } from './ErrorPopup';
 import { InlineNotice } from './InlineNotice';
 import { t, setLanguage, type Language } from '../../shared/i18n';
 import { useLanguage } from './useLanguage';
+import { useModalWindowControls } from './useModalWindowControls';
 export function SettingsDialog({ mode, busy, error, onChange, onClose, initialSection = 'general', desktop, onBackup, onImport }: {
   mode: SaveMode; busy: boolean; error: string; onChange(mode: SaveMode): void; onClose(): void;
   initialSection?: 'general' | 'model';
   desktop?: DesktopStatusController;
   onBackup?(): Promise<string | void>; onImport?(): Promise<string | void>;
 }) {
+  useModalWindowControls();
   const dialog = useRef<HTMLDialogElement>(null);
   const [modelSaving, setModelSaving] = useState(false);
   const [section, setSection] = useState<'general' | 'workspace' | 'model'>(initialSection);

@@ -20,13 +20,14 @@ const toolHints: Record<Tool, string> = {
   comment: '拖动框选要说明的区域，再填写批注',
 };
 export interface CaptureCanvasLayout { scale: number; toolbar: HTMLElement | null }
-export function AnnotationCanvas({ material, annotations, readOnly, onChange, undo, redo, canUndo, canRedo, captureLayout, onToolChange,onAddText,saveStatus }: {
+export function AnnotationCanvas({ material, annotations, readOnly, onChange, undo, redo, canUndo, canRedo, captureLayout, onToolChange,onAddText,saveStatus,outputRange }: {
   material: MaterialSnapshot; annotations: AnnotationDocument; readOnly: boolean;
   onChange: (document: AnnotationDocument) => void; undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean;
   captureLayout?: CaptureCanvasLayout;
   onToolChange?(): void;
   onAddText?(kind:'question'|'comment'):void;
   saveStatus?:ReactNode;
+  outputRange?: ReactNode;
 }) {
   const [image, setImage] = useState<HTMLImageElement | null>(null); const [error, setError] = useState('');
   const [retry, setRetry] = useState(0); const [tool, setTool] = useState<Tool>(captureLayout ? 'pen' : 'select');
@@ -151,7 +152,7 @@ export function AnnotationCanvas({ material, annotations, readOnly, onChange, un
       {selected && tool === 'select' && <button disabled={readOnly} onClick={remove}>{t('删除标注')}</button>}
       </div><p className="annotation-instructions">{t(toolHints[tool])}</p></>;
   return <section className="annotation-editor">
-    {captureLayout ? captureLayout.toolbar && createPortal(captureTools, captureLayout.toolbar) : <MaterialAnnotationToolbar tool={tool} disabled={readOnly} onTool={value=>{setTool(value);onToolChange?.();}} color={color} onColor={setColor} width={width} onWidth={setWidth} zoom={zoom} onZoom={setZoom} zoomOptions={[Math.min(1,420/material.width),.25,.5,1,1.5].filter((value,index,array)=>array.indexOf(value)===index)} undo={undo} redo={redo} canUndo={canUndo} canRedo={canRedo} canDelete={Boolean(selected)&&tool==='select'} onDelete={remove} onAddText={onAddText} saveStatus={saveStatus}/>}
+    {captureLayout ? captureLayout.toolbar && createPortal(captureTools, captureLayout.toolbar) : <MaterialAnnotationToolbar tool={tool} disabled={readOnly} onTool={value=>{setTool(value);onToolChange?.();}} color={color} onColor={setColor} width={width} onWidth={setWidth} zoom={zoom} onZoom={setZoom} zoomOptions={[Math.min(1,420/material.width),.25,.5,1,1.5].filter((value,index,array)=>array.indexOf(value)===index)} undo={undo} redo={redo} canUndo={canUndo} canRedo={canRedo} canDelete={Boolean(selected)&&tool==='select'} onDelete={remove} onAddText={onAddText} saveStatus={saveStatus} outputRange={outputRange}/>}
     {error ? <div className="disabled-resource">{error}<button onClick={() => setRetry(retry + 1)}>{t('重新读取原图')}</button></div> : !image ? <p className="empty">{t('正在读取原图…')}</p> :
       <div className="annotation-viewport" ref={focus} tabIndex={0} onKeyDown={event => {
         if (event.target !== event.currentTarget || readOnly) return;

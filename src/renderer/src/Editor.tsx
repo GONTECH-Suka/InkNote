@@ -6,6 +6,8 @@ import { defaultKeymap, history, historyKeymap, isolateHistory, invertedEffects,
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
+import { GFM } from '@lezer/markdown';
+import { codeHighlighting, markdownCodeLanguage } from './markdown-code';
 import { useLanguage } from './useLanguage';
 
 // Preserve the unchanged ranges so non-history updates (e.g. save appending an
@@ -54,7 +56,8 @@ export const Editor = forwardRef<EditorHandle, { session: EditorSession; value: 
       if ((update.docChanged || attachmentsChanged) && !syncing.current) changed.current(update.state.doc.toString(), attachmentsChanged ? [...update.state.field(attachments)] : undefined);
     });
     const editor = new EditorView({ parent: host.current!, state: session.state ?? EditorState.create({ doc: value, extensions: [
-      markdown(), markdownHighlighting, history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, drawSelection(),
+      markdown({ codeLanguages: markdownCodeLanguage, extensions: GFM }), markdownHighlighting, syntaxHighlighting(codeHighlighting),
+      history(), keymap.of([...defaultKeymap, ...historyKeymap]), EditorView.lineWrapping, drawSelection(),
       attachments.init(() => [...attachmentIds]),
       invertedEffects.of(transaction => transaction.effects.some(effect => effect.is(setAttachments)) ? [setAttachments.of(transaction.startState.field(attachments))] : []),
       session.editable.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),

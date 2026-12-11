@@ -25,9 +25,10 @@ test('concurrent identical preparations share one output and leave only referenc
   const prepared=(await Promise.all(Array.from({length:8},()=>api.images.prepareOutput(input)))).map(value);
   const ids=prepared.map(output=>{if(output.kind!=='ready')throw Error('Expected ready output');return output.asset.assetId;});
   expect(new Set(ids).size).toBe(1);
-  expect((await readdir(join(folder,'assets'))).sort()).toEqual([`${imported.asset.assetId}.png`,`${ids[0]}.png`].sort());
+  expect(await readdir(join(folder,'assets','screenshots'))).toEqual([`${imported.asset.assetId}.png`]);
+  expect(await readdir(join(folder,'assets','images'))).toEqual([`${ids[0]}.png`]);
   value(await api.materials.remove({materialIds:[imported.materialId],expectedBasketRevision:value(await api.materials.search({})).basketRevision}));
-  expect(await readdir(join(folder,'assets'))).toEqual([]);
+  expect((await readdir(join(folder,'assets'),{recursive:true,withFileTypes:true})).filter(entry=>entry.isFile())).toEqual([]);
 });
 
 test('an existing library regenerates legacy question labels while preserving old note images and reusing current outputs', async () => {

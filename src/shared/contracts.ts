@@ -42,6 +42,7 @@ export interface AssetView {
 }
 export type MaterialStatus = 'pending' | 'adopted' | 'ignored';
 export interface MaterialSnapshot { id: string; name: string; collectionIds: string[]; originalAssetId: string; editSeq: number; stateSeq: number; used: boolean;
+  mime: string;
   status: MaterialStatus; inBasket: boolean; basketOrder: number; createdAt: number;
   annotations: AnnotationDocument; source: MaterialSource; width: number; height: number }
 export interface PageCursor { updatedAt: number; id: string }

@@ -59,13 +59,14 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       return call(name,payload);
     });
     const checkTerminal=process.env.INKNOTE_TERMINAL==='1';
-    await page.addInitScript(({checkTerminal})=>{
+    await page.addInitScript(({checkTerminal,showImageImport})=>{
       const rpc=(name,payload)=>window.previewCall(name,payload), noop=()=>()=>{};
       const modules={materialCollections:['list','create','rename','remove','updateMemberships'],collections:['list','create','rename','remove','updateMemberships'],drafts:['open','get','list','resume','close','acquireEditor','save'],notes:['read','search','save','recover','getOperation','remove','getDeletionInfo'],materials:['search','get','rename','updateAnnotations','prepareDraft','setStatus','remove'],basket:['list','update'],images:['prepareOutput','inspect']};
       window.quitReveals=0;window.quitConfirmations=0;
       window.inknote={preferences:{get:async()=>({ok:true,value:{saveMode:'manual'}}),setSaveMode:async p=>({ok:true,value:p})},runtime:{getState:async()=>({state:'ready',libraryEpoch:'preview'}),getAssetUrl:id=>rpc('qa.assetUrl',id),importClipboard:async()=>{if(window.clipboardFailureMode==='native')throw Error('SQLITE_ERROR at private/notes.db');const code=window.clipboardFailureMode==='unknown'?'FUTURE_CLIPBOARD_FAILURE':'CLIPBOARD_IMAGE_EMPTY';return {ok:false,error:{code,messageKey:code,actions:[]}}},onStateChanged:noop,onCloseRequested:callback=>{window.requestQuit=callback;return()=>{window.requestQuit=undefined}},copyText:async()=>{},confirmClose:async()=>{window.quitConfirmations++;return true}}};
       window.inknote.preferences.getLanguage=()=>rpc('qa.language');
       window.inknote.preferences.setLanguage=language=>rpc('qa.language',language);
+      if(showImageImport)window.inknote.runtime.importImageFile=async()=>({ok:false,error:{code:'CANCELLED',messageKey:'',actions:[]}});
       if(checkTerminal){
         const fixture=window.terminalFixture={starts:[],writes:[],resizes:[],stops:[]};
         const listeners=new Set();
@@ -87,7 +88,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       window.inknoteCapture={onCompleted:noop,begin:async()=>({ok:true,value:{}})};
       for(const [module,methods]of Object.entries(modules))window.inknote[module]=Object.fromEntries(methods.map(name=>[name,payload=>rpc(`${module}.${name}`,payload)]));
       window.inknote.images.completeOutput=p=>rpc('completeImageOutput',{...p,bytes:Array.from(p.bytes)});
-    },{checkTerminal});
+    },{checkTerminal,showImageImport:process.env.INKNOTE_MATERIAL_COLLECTIONS==='1'});
     async function checkManyCollections(kind){
       const module=kind==='笔记集'?'collections':'materialCollections';
       for(let n=1;n<=28;n++)unwrap(await call(module+'.create',{name:'资料分组 '+String(n).padStart(2,'0')}));
@@ -118,11 +119,18 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       const toggle=page.getByRole('button',{name:'终端',exact:true});
       const editor=page.locator('.cm-content');
       await page.locator('.list-item').first().click();await editor.focus();
+      const editorMeetsTerminal = () => page.evaluate(() => {
+        const layout = document.querySelector('.reading-layout, .composition-layout');
+        const terminal = document.querySelector('.terminal-dock');
+        return Math.abs(layout.getBoundingClientRect().bottom - terminal.getBoundingClientRect().top) <= 1;
+      });
+      assert.ok(await editorMeetsTerminal(), 'editor meets the collapsed terminal without a status row');
       assert.equal(await toggle.getAttribute('aria-expanded'),'false');
       await page.keyboard.press('Control+Shift+Backquote');
       assert.equal(await toggle.getAttribute('aria-expanded'),'false');
       await page.keyboard.press('Control+Backquote');
       const pane=page.locator('.terminal-panes'); await pane.waitFor();
+      assert.ok(await editorMeetsTerminal(), 'editor meets the expanded terminal without a status row');
       await page.waitForFunction(()=>window.terminalFixture.starts.length===1);
       const opened=await page.evaluate(()=>window.terminalFixture.starts[0]);
       assert.ok(opened.noteId&&opened.cols>2&&opened.rows>1,JSON.stringify(opened));
@@ -210,7 +218,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.ok(await page.evaluate(()=>window.localeFixtureEditor===document.querySelector('.cm-content')));
       assert.match(await page.locator('.cm-content').innerText(),/Unsaved through language changes/);
       await page.getByRole('button',{name:'Save',exact:true}).click();
-      await page.locator('.document-meta').getByText('Saved',{exact:true}).waitFor();
+      await page.locator('.document-meta').filter({ hasText: /^Saved$/ }).waitFor({ state: 'attached' });
       await page.reload();
       await page.getByRole('button',{name:'Open Materials',exact:true}).click();
       await page.getByRole('button',{name:'Paste Image',exact:true}).click();
@@ -441,9 +449,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await editQuestion('标注成品写入笔记');await page.getByRole('button',{name:'画笔',exact:true}).click();
       await page.locator('.konvajs-content').waitFor();const canvas=await page.locator('.konvajs-content').boundingBox();
       await page.mouse.move(canvas.x+30,canvas.y+40);await page.mouse.down();await page.mouse.move(canvas.x+100,canvas.y+80,{steps:5});await page.mouse.up();
-      await page.getByRole('button',{name:'预览效果',exact:true}).click();await page.getByAltText('已生成的笔记图片',{exact:true}).waitFor();
-      assert.equal(await page.getByRole('button',{name:'收起预览',exact:true}).count(),1);
-      await page.getByRole('button',{name:'收起预览',exact:true}).click();assert.equal(await page.getByAltText('已生成的笔记图片',{exact:true}).count(),0);
+      assert.equal(await page.locator('.material-detail .annotation-output').count(),0);
       assert.equal(await page.getByRole('checkbox',{name:'选择素材 1',exact:true}).count(),0,'the previewed material can be used without entering batch selection');
       await page.getByRole('button',{name:'写入笔记',exact:true}).click();
       const writeMenu=page.getByRole('menu',{name:'写入笔记',exact:true});await writeMenu.waitFor();
@@ -459,7 +465,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.getByRole('menuitem',{name:'写入新笔记',exact:true}).click();
       await page.getByRole('region',{name:'素材篮',exact:true}).waitFor({state:'hidden'});
       await page.waitForFunction(()=>{const image=document.querySelector('.attachments img');return image?.complete&&image.naturalWidth>0});
-      await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+      await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
       const latest=unwrap(await call('notes.search',{query:'截图笔记'})).items[0];
       const note=unwrap(await call('notes.read',{noteId:latest.id}));assert.equal(note.images[0].kind,'rendered');assert.match(note.bodyMarkdown,/标注成品写入笔记/);
       assert.equal(unwrap(await call('inspectAsset',{assetId:material.originalAssetId})).kind,'original');
@@ -505,7 +511,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       assert.ok(!(await page.locator('.cm-content').textContent()).includes(unusedMaterial.originalAssetId));
       assert.ok((await page.locator('.cm-content').textContent()).includes('已有笔记的未保存修改'));
       await page.getByRole('button',{name:'重做编排',exact:true}).click();await page.getByRole('button',{name:'保存',exact:true}).click();
-      await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+      await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
       const appended=unwrap(await call('notes.read',{noteId:saved.noteId}));assert.ok(appended.bodyMarkdown.includes(unusedMaterial.originalAssetId));assert.equal(appended.title,'学习笔记');
       assert.equal(unwrap(await call('materials.get',{materialId:unusedMaterial.id})).used,true,'saving the old note updates material usage');
       await page.screenshot({path:'.cache/workspace-regression.png'});assert.deepEqual(errors,[]);
@@ -516,10 +522,11 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       for(const width of [940,1280,1920]){
         await page.setViewportSize({width,height:width===940?640:860});
         const search=await page.getByRole('textbox',{name:'搜索素材',exact:true}).boundingBox(),filter=await page.getByRole('button',{name:'筛选素材',exact:true}).boundingBox(),more=await page.getByRole('button',{name:'素材集操作',exact:true}).boundingBox();
-        const paste=await page.getByRole('button',{name:'粘贴图片',exact:true}).boundingBox(),refresh=await page.getByRole('button',{name:'刷新',exact:true}).boundingBox();
+        const importImage=await page.getByRole('button',{name:'导入图片',exact:true}).boundingBox(),paste=await page.getByRole('button',{name:'粘贴图片',exact:true}).boundingBox(),refresh=await page.getByRole('button',{name:'刷新',exact:true}).boundingBox();
         assert.ok(Math.abs(search.y+search.height/2-filter.y-filter.height/2)<2&&Math.abs(filter.y+filter.height/2-more.y-more.height/2)<2,'search, unified filter and collection actions share one row');
         assert.equal(await page.getByLabel('素材查看范围',{exact:true}).count(),0,'filter fields are disclosed on demand');
-        assert.ok(Math.abs(paste.y+paste.height/2-refresh.y-refresh.height/2)<2,'paste and refresh share one row');
+        assert.ok([importImage,paste].every(button=>Math.abs(button.y+button.height/2-refresh.y-refresh.height/2)<2),'import, paste and refresh share one row');
+        assert.ok(importImage.x+importImage.width<paste.x&&paste.x+paste.width<refresh.x,'refresh stays at the right edge of the actions');
         assert.ok(await page.locator('.sidebar-basket-content').evaluate(n=>n.scrollWidth<=n.clientWidth),'compact material filters fit the sidebar');
         assert.ok((await page.locator('.material-list').boundingBox()).y<240,'the directory starts higher without permanent filter rows');
         await page.screenshot({path:'.cache/material-compact-filters-'+width+'.png'});
@@ -678,7 +685,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.keyboard.press('Escape');assert.equal(await page.getByRole('group',{name:'更多标注工具',exact:true}).count(),0);
       await openMaterialFilter();await assertThemedSelect(page,'素材查看范围','.cache/select-material-filter.png');await page.keyboard.press('Escape');
       await assertThemedSelect(page,'画布缩放','.cache/select-canvas-zoom.png');
-      await assertThemedSelect(page,'笔记中的图片','.cache/select-image-output.png');
+      assert.equal(await page.getByRole('combobox',{name:'笔记中的图片',exact:true}).count(),0);
       for(const width of [940,1280,1920]){
         await page.setViewportSize({width,height:860});
         const frame=await page.locator('.material-detail .annotation-viewport').evaluate(node=>{
@@ -836,7 +843,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+End');
       for(const character of '连续输入文字时图片应保持显示。')await page.keyboard.insertText(character);
       await page.keyboard.press('ControlOrMeta+Home');await page.keyboard.insertText('在图片前新增说明段落。\n\n');
-      await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+      await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
       assert.equal(await page.evaluate(()=>window.originalPreviewImage===document.querySelector('.preview img')),true);
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       const frames=await page.evaluate(()=>{window.monitorImage=false;return {sampled:window.imageFrames,blank:window.imageBlankFrames}});
@@ -854,10 +861,10 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.keyboard.press('Escape');await viewer.waitFor({state:'hidden'});await page.setViewportSize({width:1280,height:860});
       console.log('IMAGE_VIEWER_PASS: keyboard opening, zoom, narrow layout and Escape');
       const images = [];
-      for (const [alt,width,height] of [['横向预览',1600,900],['纵向预览',500,1500]]) {
-        const bytes = await require('sharp')({create:{width,height,channels:3,background:'#789d82'}}).png().toBuffer();
+      for (const [alt,width,height,extension] of [['横向预览',1600,900,'png'],['纵向预览',500,1500,'jpg']]) {
+        const bytes = await require('sharp')({create:{width,height,channels:3,background:'#789d82'}}).toFormat(extension === 'jpg' ? 'jpeg' : 'png').toBuffer();
         const image = unwrap(await call('importCaptured',{importId:randomUUID(),bytes,source:{}}));
-        images.push(`![${alt}](../assets/${image.asset.assetId}.png)`);
+        images.push(`![${alt}](../assets/${image.asset.assetId}.${extension})`);
       }
       await page.locator('.cm-content').press('ControlOrMeta+End');
       await page.keyboard.insertText('\n\n'+images.join('\n\n'));
@@ -872,9 +879,16 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       for (const [width,height] of [[1920,1080],[940,640]]) {
         await page.setViewportSize({width,height});
         for (const alt of ['校验图片','横向预览','纵向预览']) {
-          const size = await imageSize(alt);
-          assert.ok(size.width <= 640 && size.height <= Math.min(height*.46,420), `${alt} stays compact at ${width} × ${height}`);
-          assert.ok(Math.abs(size.width / size.height - size.ratio) < .02, `${alt} preserves its aspect ratio`);
+          const fit = await previewImage(alt).evaluate(async image => {
+            await image.decode();
+            const blockWidth = image.closest('.composition-block').clientWidth;
+            return {
+              width: image.clientWidth, height: image.clientHeight, ratio: image.naturalWidth / image.naturalHeight,
+              expectedWidth: Math.min(image.naturalWidth, blockWidth - (image.offsetWidth - image.clientWidth)),
+            };
+          });
+          assert.ok(Math.abs(fit.width - fit.expectedWidth) <= 1, `${alt} fits the note width at ${width} × ${height}: ${JSON.stringify(fit)}`);
+          assert.ok(Math.abs(fit.height - fit.width / fit.ratio) <= 1, `${alt} preserves its aspect ratio`);
           assert.ok(await previewImage(alt).evaluate(node => {
             const image = node.getBoundingClientRect(), block = node.closest('.composition-block').getBoundingClientRect();
             return Math.abs(image.x + image.width / 2 - block.x - block.width / 2) < 1;
@@ -885,7 +899,7 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
       await page.setViewportSize({width:1280,height:860});
       await page.getByRole('button',{name:'分屏显示',exact:true}).click();
       assert.deepEqual(await Promise.all(['横向预览','纵向预览'].map(imageSize)),splitSizes);
-      console.log('NOTE_IMAGE_LAYOUT_PASS: wide and tall images stay compact in standalone preview, and split-view sizes are stable');
+      console.log('NOTE_IMAGE_LAYOUT_PASS: wide PNG and tall JPEG fit the note width without upscaling, and split-view sizes are stable');
     }
     const scrollImageBytes=await require('sharp')({create:{width:400,height:1200,channels:3,background:'#789d82'}}).png().toBuffer();
     const scrollImage=unwrap(await call('importCaptured',{importId:randomUUID(),bytes:scrollImageBytes,source:{}}));
@@ -969,23 +983,25 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     await page.getByRole('button',{name:'笔记预览',exact:true}).click();
     await assertStandaloneEnd('.composition-preview','article>.composition-block:last-child>:last-child');
     await page.getByRole('button',{name:'分屏显示',exact:true}).click();await waitForScrollAgreement();
+    const longPreview = page.locator('.preview>article');
+    const originalPreview = await longPreview.innerText();
     await page.getByRole('button',{name:'新建笔记',exact:true}).click();
-    await page.locator('.document-meta').getByText('0 字符',{exact:true}).waitFor();
+    await page.locator('.cm-content .cm-placeholder').waitFor({state:'attached'});
     assert.equal((await scrollPositions())[1].top,0,'a short note starts without a stale preview position');
     await page.getByRole('button',{name:'关闭未命名笔记',exact:true}).click();
-    await page.locator('.document-meta').getByText(`${scrollingNote.length} 字符`,{exact:true}).waitFor();await waitForScrollAgreement();
-    assert.ok((await page.locator('.document-meta').innerText()).includes(`${scrollingNote.length} 字符`),'scroll synchronization never changes the note length');
+    await longPreview.getByRole('heading',{name:'第 32 节',exact:true}).waitFor();await waitForScrollAgreement();
+    assert.equal(await longPreview.innerText(),originalPreview,'scroll synchronization never changes the note content');
     await page.setViewportSize({width:1280,height:860});
     console.log('NOTE_SCROLL_SYNC_PASS: native scrollbar dragging in both panes, bidirectional wheel scrolling, top/bottom, resize and stable positions');
     await page.locator('.cm-content').click();
     await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText('# 学习笔记\n\n这是尚未保存的新内容。');
-    await page.locator('.document-meta').getByText('未保存',{exact:true}).waitFor();await page.screenshot({path:'.cache/note-editing.png'});
+    await page.locator('.document-meta').filter({ hasText: /^未保存$/ }).waitFor({ state: 'attached' });await page.screenshot({path:'.cache/note-editing.png'});
     assert.match(unwrap(await call('notes.read',{noteId:saved.noteId})).bodyMarkdown,process.env.INKNOTE_IMAGE_PREVIEW==='1'?/连续输入文字时图片应保持显示/:/这段内容已经保存/);
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     assert.equal(await page.locator('.cm-content').count(),1);
     await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('保存方式',{exact:true}).selectOption('auto');await page.getByRole('button',{name:'完成',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText('# 学习笔记\n\n自动保存的新内容。');
-    await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();assert.match(unwrap(await call('notes.read',{noteId:saved.noteId})).bodyMarkdown,/自动保存的新内容/);
+    await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });assert.match(unwrap(await call('notes.read',{noteId:saved.noteId})).bodyMarkdown,/自动保存的新内容/);
     await page.getByRole('button',{name:'设置',exact:true}).click();await page.screenshot({path:'.cache/note-settings.png'});await page.getByRole('button',{name:'完成',exact:true}).click();
     await page.getByRole('button',{name:'更多',exact:true}).click();await page.getByRole('menuitem',{name:'删除笔记',exact:true}).click();
     await page.getByRole('alertdialog').waitFor();assert.equal(await page.evaluate(()=>document.activeElement.textContent),'取消');
@@ -1002,12 +1018,12 @@ const {assertTextContrast,assertThemedSelect,assertMembershipLayout,assertBounde
     await page.getByRole('button',{name:'新建笔记',exact:true}).click();await page.locator('.cm-content').waitFor();
     await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByLabel('保存方式',{exact:true}).selectOption('manual');await page.getByRole('button',{name:'完成',exact:true}).click();
     await page.locator('.cm-content').click();await page.keyboard.insertText('# 托盘退出验证\n\n保留退出前的页面。');
-    const savePrompt=page.getByRole('alertdialog',{name:'是否保存更改？',exact:true});
+    const savePrompt=page.getByRole('alertdialog',{name:'退出前保存更改？',exact:true});
     await page.evaluate(()=>window.requestQuit());await savePrompt.waitFor();
-    assert.equal(await savePrompt.textContent(),'是否保存更改？取消确认');
+    assert.equal(await savePrompt.textContent(),'退出前保存更改？继续编辑不保存并退出保存并退出');
     await page.waitForFunction(()=>window.quitReveals===1);assert.equal(await page.evaluate(()=>window.quitConfirmations),0);
-    await page.getByRole('button',{name:'取消',exact:true}).click();assert.match(await page.locator('.cm-content').innerText(),/保留退出前的页面/);
-    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').getByText('已保存',{exact:true}).waitFor();
+    await savePrompt.getByRole('button',{name:'继续编辑',exact:true}).click();assert.match(await page.locator('.cm-content').innerText(),/保留退出前的页面/);
+    await page.keyboard.press('ControlOrMeta+S');await page.locator('.document-meta').filter({ hasText: /^已保存$/ }).waitFor({ state: 'attached' });
     const beforeQuit=await page.locator('.cm-content').innerText();await page.evaluate(()=>{window.quitReveals=0;window.requestQuit()});
     await page.waitForFunction(()=>window.quitConfirmations===1);
     assert.equal(await page.evaluate(()=>window.quitReveals),0);assert.equal(await page.locator('.cm-content').innerText(),beforeQuit);

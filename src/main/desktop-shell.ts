@@ -15,10 +15,27 @@ export function createDesktopShell(options: Options) {
   const window = options.window;
   let tray: Tray | null = null;
   let quitting = false;
+  let quitReserved = false;
   let shortcutRegistered = false;
+  let windowControls: { minimizable: boolean; maximizable: boolean; closable: boolean } | undefined;
+  function setModalWindowControls(locked: boolean) {
+    if (window.isDestroyed()) return;
+    if (locked) {
+      if (windowControls || quitting) return;
+      windowControls = { minimizable: window.isMinimizable(), maximizable: window.isMaximizable(), closable: window.isClosable() };
+      window.setMinimizable(false);
+      window.setMaximizable(false);
+      window.setClosable(false);
+    } else if (windowControls) {
+      window.setMinimizable(windowControls.minimizable);
+      window.setMaximizable(windowControls.maximizable);
+      window.setClosable(windowControls.closable);
+      windowControls = undefined;
+    }
+  }
   const getState = (): DesktopState => ({ trayAvailable: Boolean(tray), screenshotShortcutRegistered: shortcutRegistered });
   async function capture(trigger: 'tray' | 'shortcut') {
-    if (quitting) return;
+    if (quitting || quitReserved) return;
     try {
       const result = await options.capture(trigger);
       if (result.ok || result.error.code === 'CAPTURE_BUSY') return;
@@ -47,14 +64,16 @@ export function createDesktopShell(options: Options) {
     void dialog.showMessageBox(window, { type: 'info', title: t('截图尚未结束'), message: t('请先完成或取消截图，再退出 InkNote') });
     return false;
   }
-  function requestQuit() { if (!quitting && canQuit()) window.webContents.send('inknote:runtime:closeRequested'); }
+  function requestQuit() { if (!quitting && !quitReserved && canQuit()) window.webContents.send('inknote:runtime:closeRequested'); }
   function close(event: { preventDefault(): void }) {
     if (quitting) return;
     event.preventDefault();
+    if (quitReserved || windowControls) return;
     if (tray) window.hide(); else requestQuit();
   }
   function beforeQuit(event: { preventDefault(): void }) { if (!quitting) { event.preventDefault(); requestQuit(); } }
   function dispose() {
+    setModalWindowControls(false);
     window.removeListener('close', close);
     app.removeListener('before-quit', beforeQuit); app.removeListener('will-quit', dispose);
     if (shortcutRegistered) globalShortcut.unregister('Control+Alt+I'); shortcutRegistered = false;
@@ -77,9 +96,24 @@ export function createDesktopShell(options: Options) {
   window.on('close', close);
   app.on('before-quit', beforeQuit); app.on('will-quit', dispose);
   retryScreenshotShortcut();
-  return { showWindow, getState, retryScreenshotShortcut, refreshMenu,
+  return { showWindow, getState, retryScreenshotShortcut, refreshMenu, setModalWindowControls,
     isQuitting: () => quitting,
-    confirmQuit() { if (quitting) return true; if (!canQuit()) return false; quitting = true; app.quit(); return true; },
+    isQuitPending: () => quitting || quitReserved,
+    reserveQuit() {
+      if (quitting || quitReserved || options.captureActive?.()) return false;
+      quitReserved = true;
+      return true;
+    },
+    releaseQuit() { quitReserved = false; },
+    confirmQuit() {
+      if (quitting) return true;
+      if (!quitReserved && !canQuit()) return false;
+      quitting = true;
+      quitReserved = false;
+      setModalWindowControls(false);
+      app.quit();
+      return true;
+    },
     dispose,
   };
 }

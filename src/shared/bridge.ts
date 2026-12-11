@@ -36,8 +36,11 @@ export type InkNoteBridge = LibrarySession & { desktop?: DesktopBridge; terminal
   cancelFolderImport?(id?: string, wait?: boolean): Promise<Result<void>>;
   onFolderImportProgress?(callback: (progress: FolderImportProgress) => void): () => void;
   copyText(text: string): Promise<void>;
+  reserveClose?(): Promise<boolean>;
+  releaseClose?(): Promise<void>;
   confirmClose(): Promise<boolean | void>;
   importClipboard(input?: { materialCollectionId?: string }): Promise<Result<{ materialId: string; asset: AssetView }>>;
+  importImageFile?(input?: { materialCollectionId?: string }): Promise<Result<{ materialId: string; asset: AssetView }>>;
   getAssetUrl(assetId: string): Promise<Result<{ url: string }>>;
   getGenerationImageUrl?(input: { previewId: string; imageId: string }): Promise<Result<{ url: string }>>;
   onCloseRequested(callback: () => void): () => void;

@@ -19,7 +19,7 @@ button,input,select{font-size:var(--ink-font-ui)}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ink-accent);outline-offset:2px}
 .candidate-document{font-size:var(--ink-font-body)}
 .candidate-outline table,.generation-panel textarea{font-size:var(--ink-font-ui)}
-.document-footer .document-meta,.document-footer>.quiet,.pane>.pane-label,
+.pane>.pane-label,
 .document-grid.composing>.pane>.pane-label,.candidate-selection-count,
 .candidate-ready,.generation-panel .generation-consent,.generation-panel label,
 .generation-send-details>summary>span,.generation-purpose-description,
@@ -31,18 +31,16 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .sidebar-section-title>h2,.empty-workspace p,
 .material-card>p,.material-detail-empty p,.annotation-instructions,
 .annotation-editor>.muted,.annotation-text-header>span,
-.annotation-text-header>label,.material-text-heading>label>span,
-.material-detail .annotation-output label,.material-detail .annotation-output>button{
+.annotation-text-header>label,.material-text-heading>label>span{
   color:var(--ink-text-muted);
 }
 .sidebar-section-title>.sidebar-note-count,.sidebar-note-copy small,
 .sidebar-section-title>h2,
-.document-footer .document-meta,.pane>.pane-label,.candidate-selection-count,
+.pane>.pane-label,.candidate-selection-count,
 .candidate-ready,.generation-consent,.generation-purposes>legend,.generation-required,
 .candidate-group-label,.adopted-mark,.basket-footer>span,.select-page,.material-card>p,
 .annotation-text-header>span,.material-text-heading>label>span,
-.material-detail .annotation-output label,.material-detail .annotation-output select,
-.material-detail .annotation-output>button,.annotation-editor>.muted,.annotation-instructions{
+.annotation-editor>.muted,.annotation-instructions{
   font-size:var(--ink-font-caption);
 }
 .material-detail .annotation-text-composer>.actions button{font-size:var(--ink-font-ui)}

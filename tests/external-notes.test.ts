@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLibrary } from '../src/service/library';
@@ -74,6 +74,31 @@ test('retrying a prepared save preserves an external change made while the stage
     diskRevision: conflict.diskRevision, resolutionId: crypto.randomUUID(), action: 'merge', bodyMarkdown: '# Reviewed merge' });
   expect(resolution.ok).toBe(true);
   expect(await readFile(target, 'utf8')).toBe('# Reviewed merge');
+});
+
+test.each(['save', 'move'] as const)('%s detects an external edit during the atomic write', async action => {
+  let target = '', competingEdit = false;
+  const external = '# External editor saved\n\n![Diagram](diagram.svg)';
+  const f = await fixture({ ...disk, async writeAtomic(path, bytes, ...options) {
+    if (competingEdit && path === target) {
+      competingEdit = false;
+      await writeFile(target, external);
+    }
+    await disk.writeAtomic(path, bytes, ...options);
+  } });
+  target = f.path;
+  await writeFile(join(f.root, 'notes', 'diagram.svg'), movableSvg);
+  const note = await f.edit('# Local note\n\n![Diagram](diagram.svg)');
+  value(await f.api.notes.save({ draftId: note.id, expectedEditSeq: note.editSeq }));
+  const draft = action === 'save' ? await f.edit('# Local change') : value(await f.api.drafts.get({ draftId: note.id }));
+  competingEdit = true;
+  if (action === 'save') {
+    expect(value(await f.api.notes.save({ draftId: draft.id, expectedEditSeq: draft.editSeq }))).toMatchObject({ state: 'aborted', errorCode: 'EXTERNAL_CHANGE' });
+  } else {
+    expect(await f.api.images.moveFromNotes({ draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg' }))
+      .toMatchObject({ ok: false, error: { code: 'EXTERNAL_CHANGE' } });
+  }
+  expect(await readFile(target, 'utf8')).toBe(external);
 });
 test('reopening after an interrupted delete preserves a file replaced by another editor', async () => {
   let target = '', unlinkTried = false;
@@ -254,6 +279,235 @@ test('native watching notifies a stable external edit and stops when the library
   await writeFile(f.path, '# Watched agent');
   await expect.poll(() => changed.includes(f.noteId), { timeout: 4000 }).toBe(true);
   expect(value(await f.api.notes.search({ query: 'Watched agent' })).items.map(note => note.id)).toContain(f.noteId);
+});
+test('image checks distinguish existing files in notes from missing and out-of-scope paths', async () => {
+  const f = await fixture();
+  const bytes = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#135792' } }).png().toBuffer();
+  const alias = join(f.root, 'notes', 'alias');
+  await mkdir(join(f.root, 'notes', 'folder.svg'));
+  await writeFile(join(f.root, 'notes', 'Diagram.PNG'), bytes);
+  await writeFile(join(f.root, 'assets', 'Proper.png'), bytes);
+  await f.library.reconcileNotes();
+  await symlink(join(f.root, 'assets'), alias, 'junction');
+  try {
+    const urls = ['Diagram.PNG', '../assets/Proper.png', 'folder.svg', 'missing.svg', 'alias/Proper.png', 'https://example.com/Image.svg'];
+    const links = value(await f.api.images.resolveLinks({ draftId: f.draftId, urls }));
+    expect(links.map(link => link.misplacedPath)).toEqual(['notes/Diagram.PNG', undefined, undefined, undefined, undefined, undefined]);
+    expect(links[0].asset).toBeNull();
+    expect(links[1].asset?.extension).toBe('png');
+  } finally { await unlink(alias); }
+});
+const movableSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>';
+
+test('moving a shared image updates the current note and preserves the original for other notes', async () => {
+  const f = await fixture();
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  const draft = await f.edit('# Original\n\n![Diagram](diagram.svg)');
+  value(await f.api.notes.save({ draftId: draft.id, expectedEditSeq: draft.editSeq }));
+  const current = value(await f.api.drafts.get({ draftId: draft.id }));
+  const other = join(f.root, 'notes', 'Second.md');
+  const shared = '# Second\n\n![Shared][image]\n\n[image]: ./diagram.svg';
+  // The second note has not been discovered by the watcher.
+  await writeFile(other, shared);
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: current.editSeq, relativePath: 'notes/diagram.svg',
+  }));
+  expect(moved.moved).toBe(false);
+  expect(moved.destination).toBe('../assets/svg/diagram.svg');
+  expect(await readFile(join(f.root, 'assets', 'svg', 'diagram.svg'), 'utf8')).toBe(movableSvg);
+  expect(moved.draft.editSeq).toBe(moved.draft.savedSeq);
+  expect(await readFile(source, 'utf8')).toBe(movableSvg);
+  expect(await readFile(other, 'utf8')).toBe(shared);
+  expect(await readFile(f.path, 'utf8')).toBe(`# Original\n\n![Diagram](${moved.destination})`);
+});
+test('moving a JPEG keeps its Unicode name and extension and escapes its Markdown link', async () => {
+  const f = await fixture();
+  const name = '示意图 (draft) #1.JPEG';
+  const escaped = '%E7%A4%BA%E6%84%8F%E5%9B%BE%20%28draft%29%20%231.JPEG';
+  const bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'green' } }).jpeg().toBuffer();
+  await writeFile(join(f.root, 'notes', name), bytes);
+  const draft = await f.edit(`# Original\n\n![Illustration](${escaped})`);
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: `notes/${name}`,
+  }));
+  expect(moved).toMatchObject({ moved: true, destination: `../assets/images/${escaped}` });
+  expect(await readFile(join(f.root, 'assets', 'images', name))).toEqual(bytes);
+  expect(await readdir(join(f.root, 'notes'))).not.toContain(name);
+  const links = value(await f.api.images.resolveLinks({ draftId: draft.id, urls: [moved.destination] }));
+  expect(links[0].asset).toMatchObject({ extension: 'jpg', canonicalUrl: moved.destination });
+});
+test('moving a different image numbers a same-name collision and reuses that copy on retry', async () => {
+  const f = await fixture();
+  const directory = join(f.root, 'assets', 'svg');
+  const existing = movableSvg.replace('<rect ', '<rect fill="red" ');
+  await mkdir(directory);
+  await writeFile(join(directory, 'diagram.svg'), existing);
+  await writeFile(join(f.root, 'notes', 'Diagram.SVG'), movableSvg);
+  const body = '# Original\n\n![Diagram](Diagram.SVG)';
+  const draft = await f.edit(body);
+  const request = { draftId: draft.id, leaseId: f.leaseId, relativePath: 'notes/Diagram.SVG' };
+  const first = value(await f.api.images.moveFromNotes({ ...request, expectedEditSeq: draft.editSeq, keepOriginal: true }));
+  const [{ asset: firstAsset }] = value(await f.api.images.resolveLinks({ draftId: draft.id, urls: [first.destination] }));
+  expect(first.destination).toBe('../assets/svg/Diagram%20%282%29.SVG');
+  const retry = await f.edit(body);
+  const second = value(await f.api.images.moveFromNotes({ ...request, expectedEditSeq: retry.editSeq }));
+  const [{ asset: secondAsset }] = value(await f.api.images.resolveLinks({ draftId: draft.id, urls: [second.destination] }));
+  expect(second).toMatchObject({ moved: true, destination: first.destination });
+  expect(secondAsset?.assetId).toBe(firstAsset?.assetId);
+  expect(await readFile(join(directory, 'diagram.svg'), 'utf8')).toBe(existing);
+  expect(await readFile(join(directory, 'Diagram (2).SVG'), 'utf8')).toBe(movableSvg);
+  expect((await readdir(directory)).sort()).toEqual(['Diagram (2).SVG', 'diagram.svg']);
+});
+test('moving an image preserves a same-name file created during publication', async () => {
+  const concurrent = movableSvg.replace('<rect ', '<rect fill="red" ');
+  const f = await fixture({ ...disk, async publishExclusive(staged, target) {
+    if (target.endsWith(join('assets', 'svg', 'diagram.svg'))) await writeFile(target, concurrent, { flag: 'wx' });
+    await disk.publishExclusive!(staged, target);
+  } });
+  await writeFile(join(f.root, 'notes', 'diagram.svg'), movableSvg);
+  const draft = await f.edit('# Original\n\n![Diagram](diagram.svg)');
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg',
+  }));
+  expect(moved).toMatchObject({ moved: true, destination: '../assets/svg/diagram%20%282%29.svg' });
+  expect(await readFile(join(f.root, 'assets', 'svg', 'diagram.svg'), 'utf8')).toBe(concurrent);
+  expect(await readFile(join(f.root, 'assets', 'svg', 'diagram (2).svg'), 'utf8')).toBe(movableSvg);
+});
+test('moving an image preserves a shared SVG referenced with a fragment', async () => {
+  const f = await fixture();
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  await writeFile(join(f.root, 'notes', 'Other.md'), '# Other\n\n[Diagram detail](diagram.svg#detail)');
+  const draft = await f.edit('# Original\n\n![Diagram](diagram.svg)');
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg',
+  }));
+  expect(moved.moved).toBe(false);
+  expect(await readFile(source, 'utf8')).toBe(movableSvg);
+});
+test('moving an image keeps the original in use through a directory link', async () => {
+  const f = await fixture();
+  const directory = join(f.root, 'notes', 'diagrams'), alias = join(f.root, 'notes', 'alias');
+  await mkdir(directory);
+  const source = join(directory, 'diagram.svg');
+  await writeFile(source, movableSvg);
+  await symlink(directory, alias, 'junction');
+  try {
+    await writeFile(join(f.root, 'notes', 'Other.md'), '# Other\n\n![Diagram](alias/diagram.svg)');
+    const draft = await f.edit('# Original\n\n![Diagram](diagrams/diagram.svg)');
+    const moved = value(await f.api.images.moveFromNotes({
+      draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagrams/diagram.svg',
+    }));
+    expect(moved.moved).toBe(false);
+    expect(await readFile(join(alias, 'diagram.svg'), 'utf8')).toBe(movableSvg);
+  } finally { await unlink(alias); }
+});
+
+test.each(['<img alt="Diagram" src="diagram.svg">', '![[diagram.svg|Diagram]]'])('moving an image preserves other notes using %s', async embed => {
+  const f = await fixture();
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  await writeFile(join(f.root, 'notes', 'Other.md'), `# Other\n\n${embed}`);
+  const draft = await f.edit('# Current\n\n![Diagram](diagram.svg)');
+  const result = value(await f.api.images.moveFromNotes({ draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg' }));
+  expect(result.moved).toBe(false);
+  expect(await readFile(source, 'utf8')).toBe(movableSvg);
+});
+
+test('moving an image does not publish it when rewriting the note exceeds the length limit', async () => {
+  const f = await fixture();
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  const image = '![Diagram](diagram.svg)\n\n';
+  const draft = await f.edit(image.padEnd(2_000_000, 'x'));
+  expect(await f.api.images.moveFromNotes({ draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg' }))
+    .toMatchObject({ ok: false, error: { code: 'REQUEST_TOO_LARGE' } });
+  expect(value(await f.api.materials.search({ query: 'diagram' })).items).toHaveLength(0);
+  await expect(readFile(join(f.root, 'assets', 'svg', 'diagram.svg'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(source, 'utf8')).toBe(movableSvg);
+});
+test('moving an image keeps a source that an external-edit recovery can restore', async () => {
+  const f = await fixture();
+  const body = '# Local changes\n\n![Diagram](diagram.svg)';
+  const image = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(image, movableSvg);
+  const dirty = await f.edit(body);
+  await writeFile(f.path, '# External edit');
+  const state = value(await f.api.notes.getExternalState({ draftId: dirty.id }));
+  const adopted = value(await f.api.notes.resolveExternalChange({
+    draftId: dirty.id, expectedEditSeq: dirty.editSeq, diskRevision: state.diskRevision, action: 'adopt', resolutionId: crypto.randomUUID(),
+  }));
+  expect(adopted.draft.bodyMarkdown).toBe('# External edit');
+  const draft = await f.edit('# New content\n\n![Diagram](diagram.svg)');
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: draft.editSeq, relativePath: 'notes/diagram.svg',
+  }));
+  expect(moved.moved).toBe(false);
+  expect(await readFile(image, 'utf8')).toBe(movableSvg);
+  expect(value(await f.api.notes.getExternalRecovery({ draftId: draft.id }))?.bodyMarkdown).toBe(body);
+});
+test('moving an image detects an external write after the note is published', async () => {
+  const body = '# Original\n\n![Diagram](diagram.svg)';
+  const external = '# External edit';
+  let target = '', replaceAfterWrite = false;
+  const f = await fixture({ ...disk, async writeAtomic(path, bytes) {
+    await disk.writeAtomic(path, bytes);
+    if (replaceAfterWrite && path === target) await writeFile(path, external);
+  } });
+  target = f.path;
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  const draft = await f.edit(body);
+  value(await f.api.notes.save({ draftId: draft.id, expectedEditSeq: draft.editSeq }));
+  const saved = value(await f.api.drafts.get({ draftId: draft.id }));
+  replaceAfterWrite = true;
+  const moved = await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: saved.editSeq, relativePath: 'notes/diagram.svg',
+  });
+  expect(moved).toMatchObject({ ok: false, error: { code: 'EXTERNAL_CHANGE' } });
+  expect(await readFile(f.path, 'utf8')).toBe(external);
+  expect(await readFile(source, 'utf8')).toBe(movableSvg);
+  expect(value(await f.api.drafts.get({ draftId: draft.id })).bodyMarkdown).toBe(body);
+});
+test('moving an image accepts a verified note write even when the acknowledgment is lost', async () => {
+  const body = '# Original\n\n![Diagram](diagram.svg)';
+  let target = '', reportFailure = false;
+  const f = await fixture({ ...disk, async writeAtomic(path, bytes) {
+    await disk.writeAtomic(path, bytes);
+    if (reportFailure && path === target) throw Object.assign(Error('Write acknowledgment lost'), { code: 'EIO' });
+  } });
+  target = f.path;
+  await writeFile(join(f.root, 'notes', 'diagram.svg'), movableSvg);
+  const draft = await f.edit(body);
+  value(await f.api.notes.save({ draftId: draft.id, expectedEditSeq: draft.editSeq }));
+  const saved = value(await f.api.drafts.get({ draftId: draft.id }));
+  reportFailure = true;
+  const moved = value(await f.api.images.moveFromNotes({
+    draftId: draft.id, leaseId: f.leaseId, expectedEditSeq: saved.editSeq, relativePath: 'notes/diagram.svg',
+  }));
+  expect(moved.moved).toBe(true);
+  expect(await readFile(f.path, 'utf8')).toBe(moved.draft.bodyMarkdown);
+  expect(moved.draft.bodyMarkdown).toContain(moved.destination);
+});
+test('moving the same image after removing its earlier copy creates a new usable library item', async () => {
+  const f = await fixture();
+  const source = join(f.root, 'notes', 'diagram.svg');
+  await writeFile(source, movableSvg);
+  const body = '# Original\n\n![Diagram](diagram.svg)';
+  const draft = await f.edit(body);
+  const request = { draftId: draft.id, leaseId: f.leaseId, relativePath: 'notes/diagram.svg' };
+  const first = value(await f.api.images.moveFromNotes({ ...request, expectedEditSeq: draft.editSeq, keepOriginal: true }));
+  const [{ asset: original }] = value(await f.api.images.resolveLinks({ draftId: draft.id, urls: [first.destination] }));
+  await f.edit('# Original');
+  const { basketRevision } = value(await f.api.basket.list({ usage: 'all' }));
+  value(await f.api.materials.remove({ materialIds: [original!.assetId], expectedBasketRevision: basketRevision }));
+
+  const retry = await f.edit(body);
+  const second = value(await f.api.images.moveFromNotes({ ...request, expectedEditSeq: retry.editSeq }));
+  const [{ asset: moved }] = value(await f.api.images.resolveLinks({ draftId: draft.id, urls: [second.destination] }));
+  expect(moved!.assetId).not.toBe(original!.assetId);
+  expect(value(await f.api.materials.get({ materialId: moved!.assetId })).name).toBe('diagram');
 });
 test('deletion refuses an externally changed file that has not been reconciled yet', async () => {
   const f = await fixture(), note = value(await f.api.notes.read({ noteId: f.noteId }));

@@ -31,6 +31,7 @@ const bridge: InkNoteBridge = {
   },
   desktop: {
     showWindow: () => ipcRenderer.invoke('inknote:desktop:showWindow'),
+    setModalWindowControls: locked => ipcRenderer.invoke('inknote:desktop:setModalWindowControls', locked),
     getState: () => ipcRenderer.invoke('inknote:desktop:getState'),
     retryScreenshotShortcut: () => ipcRenderer.invoke('inknote:desktop:retryScreenshotShortcut'),
     onStateChanged(callback) {
@@ -63,7 +64,11 @@ const bridge: InkNoteBridge = {
   },
   images: {
     inspect: input => invoke('images.inspect', input),
+    getSvgSource: input => invoke('images.getSvgSource', input),
+    previewSvg: input => invoke('images.previewSvg', input),
+    saveSvg: input => invoke('images.saveSvg', input),
     resolveLinks: input => invoke('images.resolveLinks', input),
+    moveFromNotes: input => invoke('images.moveFromNotes', input),
     prepareOutput: input => invoke('images.prepareOutput', input),
     completeOutput: input => ipcRenderer.invoke('inknote:images:completeOutput', { epoch, ...input }),
   },
@@ -126,8 +131,11 @@ const bridge: InkNoteBridge = {
     async chooseLibrary() { const response = await ipcRenderer.invoke('inknote:runtime:chooseLibrary');
       if (response.ok) epoch = response.value.libraryEpoch; return response; },
     copyText: text => ipcRenderer.invoke('inknote:runtime:copyText', text),
+    reserveClose: () => ipcRenderer.invoke('inknote:runtime:reserveClose'),
+    releaseClose: () => ipcRenderer.invoke('inknote:runtime:releaseClose'),
     confirmClose: () => ipcRenderer.invoke('inknote:runtime:confirmClose'),
     importClipboard: input => ipcRenderer.invoke('inknote:runtime:importClipboard', input ?? {}),
+    importImageFile: input => ipcRenderer.invoke('inknote:runtime:importImageFile', input ?? {}),
     getAssetUrl: assetId => ipcRenderer.invoke('inknote:runtime:getAssetUrl', assetId),
     getGenerationImageUrl: input => ipcRenderer.invoke('inknote:runtime:getGenerationImageUrl', input),
     onCloseRequested(callback) {

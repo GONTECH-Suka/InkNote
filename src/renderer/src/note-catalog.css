@@ -22,7 +22,7 @@
 .catalog-filter-summary>button{flex-shrink:0;border:0;background:transparent;padding:2px;color:var(--ink-accent);font-size:13px}
 .sidebar-note-list>.select-page{margin:0 7px 6px;min-height:28px;font-size:13px;cursor:pointer}
 .note-selection-host{flex-shrink:0}
-.note-selection-host:empty,.workspace>.document-footer:has(+ .note-selection-host:not(:empty)){display:none}
+.note-selection-host:empty{display:none}
 .sidebar-note-row>button.note-collection-action{position:absolute;right:34px;bottom:7px;width:24px;height:24px;padding:5px;background:transparent;border:0;color:var(--ink-text-muted)}
 .note-collection-action .ui-icon{width:14px;height:14px}
 .sidebar-note-row>.note-select-hit{position:absolute;left:2px;top:50%;transform:translateY(-50%);width:28px;height:28px;display:grid;place-items:center;z-index:1;cursor:pointer}

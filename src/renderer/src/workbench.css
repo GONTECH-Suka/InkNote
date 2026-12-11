@@ -54,9 +54,6 @@ button.icon-button:hover{background:#e6ebdf;color:#355c46}
 .writing-tools .ai-toggle{display:flex;align-items:center;gap:6px;padding:7px 10px;border:1px solid #d7e0cf;background:#e9eee1;color:#46663c;white-space:nowrap}
 .writing-tools .ai-toggle:hover,.writing-tools .ai-toggle.is-active{background:#dce8d3;border-color:#b4c7a5}
 .ai-toggle .ui-icon{width:15px;height:15px}
-.workspace>.document-footer{padding:5px 22px;min-height:34px;flex-shrink:0;background:#f2f2e9}
-.document-footer .document-meta{display:flex;justify-content:flex-start;gap:14px;padding:0;font-size:12px;color:#85907c}
-.document-footer>.quiet{padding:4px 0;font-size:12px;color:#7c8b71}
 .pane>.pane-label{display:flex;align-items:center;justify-content:space-between;min-height:36px;padding:9px 0;font-size:12px;letter-spacing:.7px}
 .document-grid.composing>.pane>.pane-label{padding:9px var(--document-inset);border-bottom:0;color:#9aa38f}
 .composition-block{position:relative}
@@ -144,3 +141,5 @@ button.icon-button:hover{background:#e6ebdf;color:#355c46}
   .writing-tools .composition-view-switch button{padding:6px 8px}
   .generation-panel .generation-heading{gap:4px}
 }
+.quit-dialog { width: min(520px, calc(100vw - 40px)); }
+.quit-dialog .actions { flex-wrap: wrap; }

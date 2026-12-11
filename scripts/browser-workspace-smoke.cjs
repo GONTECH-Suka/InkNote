@@ -203,7 +203,7 @@ const sharp = require('sharp');
     await page.locator('.list-item').filter({ hasText: '整夹导入测试' }).click();
     await page.waitForFunction(() => document.querySelector('img[alt="配图"]')?.naturalWidth === 3);
     assert.equal(await readFile(join(restored, 'notes', '迁移示例', '内层', '迁移.md'), 'utf8'),
-      '# 整夹导入测试\n\n![配图](../../../assets/%E8%BF%81%E7%A7%BB%E7%A4%BA%E4%BE%8B/%E9%85%8D%E5%9B%BE.png)');
+      '# 整夹导入测试\n\n![配图](../../../assets/images/%E8%BF%81%E7%A7%BB%E7%A4%BA%E4%BE%8B/%E9%85%8D%E5%9B%BE.png)');
     assert.deepEqual(errors, []);
     console.log('WORKSPACE_BACKUP_PASS: central worker, first-open discovery, folder import and images, manual save before backup, external note and image restoration, narrow/wide settings and reduced motion');
   } finally {

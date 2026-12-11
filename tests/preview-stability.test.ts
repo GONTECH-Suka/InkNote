@@ -62,11 +62,11 @@ test('typing and saving Markdown update text without replacing or reloading an u
     expect(host.querySelector('.preview img')).toBe(nextImage);
     expect(host.querySelector('.preview article')?.textContent).toContain('外部或未知图片已禁用');
     expect(assetRequests).toBe(initialRequests + 1);
-    await rm(join(folder, 'assets', `${next.asset.assetId}.png`));
+    await rm(join(folder, 'assets', 'screenshots', `${next.asset.assetId}.png`));
     await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '暂时移除图片引用' } }));
     await act(async () => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `![缺失图片](../assets/${next.asset.assetId}.png)` } }));
     await settle(() => host.querySelector('.preview article')?.textContent?.includes('图片缺失或不可读') === true);
-    await writeFile(join(folder, 'assets', `${next.asset.assetId}.png`), nextBytes);
+    await writeFile(join(folder, 'assets', 'screenshots', `${next.asset.assetId}.png`), nextBytes);
     await act(async () => Array.from(host.querySelectorAll<HTMLButtonElement>('.preview button')).find(button => button.textContent === '重新读取')!.click());
     await settle(() => Boolean(host.querySelector('.preview img')));
     expect(host.querySelector<HTMLImageElement>('.preview img')!.src).toContain(next.asset.assetId);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import sharp from 'sharp';
@@ -18,13 +18,14 @@ test('registered images cannot read a notes directory through an assets junction
     if (!imported.ok) throw new Error(imported.error.code);
     const assetId = imported.value.asset.assetId;
     expect(await library.inspectAsset({ assetId })).toMatchObject({ ok: true, value: { availability: 'ready' } });
-    await writeFile(join(folder, 'notes', `${assetId}.png`), bytes);
     const movedAssets = join(folder, 'original-assets');
     const rel = relative(folder, movedAssets);
     if (isAbsolute(rel) || rel.startsWith('..')) throw new Error('invalid test directory');
     await rename(join(folder, 'assets'), movedAssets);
     await symlink(join(folder, 'notes'), join(folder, 'assets'), 'junction'); junction = true;
     expect(await library.inspectAsset({ assetId })).toMatchObject({ ok: true, value: { availability: 'unreadable' } });
+    await mkdir(join(folder, 'notes', 'screenshots'));
+    await writeFile(join(folder, 'notes', 'screenshots', `${assetId}.png`), bytes);
     expect(await library.readAsset({ assetId })).toMatchObject({ ok: false });
   } finally {
     library.close(); if (junction) await unlink(join(folder, 'assets'));

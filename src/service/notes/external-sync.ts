@@ -5,6 +5,7 @@ import { BusinessError } from '../errors';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
 import { markdownImages } from '../../shared/markdown';
+import { imageMimeForPath } from '../../shared/images';
 import { projectNote, projectNoteImages } from './projection';
 import type { createImages } from '../images';
 import type { DraftSnapshot } from '../../shared/contracts';
@@ -196,7 +197,7 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
             }
           }
           if (requireIndexed && state.kind === 'unreadable') throw new BusinessError('NOTE_REFERENCES_UNAVAILABLE');
-          if (assetsChanged && state.diskBody !== null && !isChanging(note.id)) {
+          if ((assetsChanged || requireIndexed) && state.diskBody !== null && !isChanging(note.id)) {
             const { relative_path: ref } = db.prepare('SELECT relative_path FROM notes WHERE id=?').get(note.id) as { relative_path: string };
             db.transaction(() => projectNoteImages(db, { id: note.id, body: state.diskBody! }, url => images.resolveLink(ref, url)))();
           }
@@ -230,7 +231,22 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
     })().finally(() => { scanning = undefined; });
     return scanning;
   }
-  return { loaded, assertBaseline, inspect, record, reconcile, recovery, writeJournal, notify,
+  function* retainedEdits() {
+    const rows = db.prepare(`SELECT e.draft_id,e.base_body,e.resolution_json,d.lifecycle,n.relative_path FROM external_edits e
+      JOIN drafts d ON d.id=e.draft_id LEFT JOIN notes n ON n.id=d.target_note_id`).all() as
+      { draft_id: string; base_body: string | null; resolution_json: string | null; lifecycle: string; relative_path: string | null }[];
+    for (const row of rows) {
+      let journal = row.resolution_json ? JSON.parse(row.resolution_json) : null;
+      if ((journal?.result || journal?.resolved) && !journal.pending && journal.createdAt < Date.now() - 7 * 86_400_000) {
+        db.prepare('UPDATE external_edits SET resolution_json=NULL WHERE draft_id=?').run(row.draft_id);
+        journal = null;
+      }
+      const base = ['active', 'retained'].includes(row.lifecycle) ? row.base_body : null;
+      const bodies = [base, journal?.before?.bodyMarkdown, journal?.disk, journal?.mergeBody].filter((body): body is string => typeof body === 'string');
+      yield { ref: row.relative_path ?? 'notes/new.md', bodies, attachmentIds: (journal?.before?.attachmentAssetIds ?? []) as string[] };
+    }
+  }
+  return { loaded, assertBaseline, inspect, record, reconcile, recovery, retainedEdits, writeJournal, notify, discoverPaths,
     complete(draft: DraftSnapshot) {
       const row = db.prepare('SELECT resolution_json FROM external_edits WHERE draft_id=?').get(draft.id) as { resolution_json: string | null } | undefined;
       const journal = row?.resolution_json ? JSON.parse(row.resolution_json) : null;
@@ -263,16 +279,22 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
             return Boolean(ref && ref !== 'notes' && !ref.startsWith('notes/') && ref !== 'assets' && !ref.startsWith('assets/') && !isWorkspaceNoteRef(ref));
           },
           awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 } });
-        const pendingIds = new Set<string>(); let full = false;
+        const pendingIds = new Set<string>();
+        let full = false, noteImagesChanged = false;
         const schedule = () => { clearTimeout(debounce); debounce = setTimeout(() => {
+          if (closed) return;
           const ids = full ? undefined : [...pendingIds]; pendingIds.clear(); full = false;
-          if (!closed && (!ids || ids.length)) void check(ids).catch(() => {});
+          if (noteImagesChanged) { noteImagesChanged = false; notify([]); }
+          if (!ids || ids.length) void check(ids).catch(() => {});
         }, 300); };
         watcher.on('all', (event, path) => {
           if (closed) return;
           const ref = relative(files.root, path).split(sep).join('/');
           if (event.endsWith('Dir') || /^assets\//i.test(ref)) full = true;
-          else {
+          else if (/^notes\//i.test(ref) && imageMimeForPath(ref)) {
+            if (event !== 'add' && event !== 'unlink') return;
+            noteImagesChanged = true;
+          } else {
             const known = db.prepare('SELECT id FROM notes WHERE relative_path=? COLLATE NOCASE').get(ref) as { id: string } | undefined;
             const identity = basename(ref).match(/--([a-f0-9-]{36})\.md$/i)?.[1].toLowerCase();
             if (known) pendingIds.add(known.id);
@@ -291,13 +313,10 @@ export function createExternalSync(db: Database.Database, files: LibraryFiles, i
     close() { closed = true; listeners.clear(); clearTimeout(debounce); clearTimeout(deletionRetry); clearInterval(fallback); void watcher?.close(); },
     retainedAssetIds() {
       const ids = new Set<string>();
-      for (const row of db.prepare(`SELECT e.draft_id,e.base_body,e.resolution_json,d.lifecycle,n.relative_path FROM external_edits e
-        JOIN drafts d ON d.id=e.draft_id LEFT JOIN notes n ON n.id=d.target_note_id`).all() as { draft_id: string; base_body: string | null; resolution_json: string | null; lifecycle: string; relative_path: string | null }[]) {
-        let journal = row.resolution_json ? JSON.parse(row.resolution_json) : null;
-        if ((journal?.result || journal?.resolved) && !journal.pending && journal.createdAt < Date.now() - 7 * 86_400_000) { db.prepare('UPDATE external_edits SET resolution_json=NULL WHERE draft_id=?').run(row.draft_id); journal = null; }
-        for (const id of journal?.before?.attachmentAssetIds ?? []) ids.add(id);
-        const resolve = (url: string) => images.resolveLink(row.relative_path ?? 'notes/new.md', url);
-        for (const body of [['active','retained'].includes(row.lifecycle) ? row.base_body : null, journal?.before?.bodyMarkdown, journal?.disk, journal?.mergeBody]) if (typeof body === 'string') for (const image of markdownImages(body, resolve)) ids.add(image.assetId);
+      for (const { ref, bodies, attachmentIds } of retainedEdits()) {
+        for (const id of attachmentIds) ids.add(id);
+        const resolve = (url: string) => images.resolveLink(ref, url);
+        for (const body of bodies) for (const image of markdownImages(body, resolve)) ids.add(image.assetId);
       }
       return [...ids];
     },

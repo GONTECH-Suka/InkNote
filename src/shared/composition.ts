@@ -3,7 +3,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Root, RootContent, Definition } from 'mdast';
-import { localAssetPath, type AssetLinkResolver } from './markdown';
+import { localAssetPath, type AssetLink, type AssetLinkResolver } from './markdown';
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 export interface ContentBlock { id: string; kind: string; label: string; from: number; to: number; children: ContentBlock[] }
@@ -46,8 +46,10 @@ export function sourceDocument(markdown: string, resolve?: AssetLinkResolver) {
     const complete = blocks.every(block => covered(block.from, block.to));
     function requestSlice(from: number, to: number) {
       let text = markdown.slice(from, to);
-      for (const image of images.filter(image => (image.reference || !localAssetPath(image.url)) && image.from >= from && image.to <= to).reverse()) {
-        text = text.slice(0, image.from - from) + image.markdown.replace(`](${image.url})`, `](../assets/${image.assetId}.${image.extension})`) + text.slice(image.to - from);
+      for (const image of images.filter(image => image.from >= from && image.to <= to).reverse()) {
+        const canonical = `../assets/${image.assetId}.${image.extension}`;
+        if (!image.reference && image.url === canonical) continue;
+        text = text.slice(0, image.from - from) + image.markdown.replace(`](${image.url})`, `](${canonical})`) + text.slice(image.to - from);
       }
       return text;
     }
@@ -86,8 +88,8 @@ export function candidateDocument(markdown: string) {
 export function selectedMarkdown(markdown: string, ids: string[]): string { return candidateDocument(markdown).select(ids); }
 export function documentBlocks(markdown: string) {
   const tree = parser.parse(markdown) as Root;
-  const definitions = tree.children.filter(node => node.type === 'definition').map(node => markdown.slice(start(node), end(node))).join('\n\n');
-  return tree.children.filter(node => node.type !== 'definition').map(node => ({ from: start(node), to: end(node), markdown: markdown.slice(start(node), end(node)) + (definitions ? `\n\n${definitions}` : '') }));
+  return tree.children.filter(node => node.type !== 'definition' && node.type !== 'footnoteDefinition')
+    .map(node => ({ from: start(node), to: end(node) }));
 }
 export function insertMarkdown(markdown: string, offset: number, insert: string): string {
   const before = markdown.slice(0, offset).trimEnd(), after = markdown.slice(offset).trimStart();
@@ -112,14 +114,14 @@ export function nestMarkdownHeadings(markdown: string, minDepth: 3 | 4): string 
 export function imageOccurrences(markdown: string, resolve: AssetLinkResolver = localAssetPath) {
   const tree = parser.parse(markdown) as Root, definitions = new Map<string, string>();
   visit(tree, 'definition', (node: Definition) => { if (!definitions.has(node.identifier.toLowerCase())) definitions.set(node.identifier.toLowerCase(), node.url); });
-  const images: { from: number; to: number; markdown: string; url: string; assetId: string; extension: 'png' | 'jpg'; reference: boolean }[] = [];
+  const images: (AssetLink & { from: number; to: number; markdown: string; url: string; reference: boolean })[] = [];
   visit(tree, node => {
     if (node.type !== 'image' && node.type !== 'imageReference') return;
     const url = node.type === 'image' ? node.url : definitions.get(node.identifier.toLowerCase()); const asset = url ? resolve(url) : null;
     if (asset && url) {
       const protectedUrl = /[\s()<>]/.test(url) ? `<${url.replace(/>/g, '%3E')}>` : url;
       images.push({ from: start(node), to: end(node), markdown: `![${(node.alt || '图片').replace(/[[\]\\]/g, '')}](${protectedUrl})`, url: protectedUrl,
-        assetId: asset.assetId, extension: asset.extension, reference: node.type === 'imageReference' });
+        assetId: asset.assetId, extension: asset.extension, reference: node.type === 'imageReference', canonicalUrl: asset.canonicalUrl });
     }
   });
   return images;

@@ -45,8 +45,5 @@ form.material-filter-panel > footer { display:flex; justify-content:flex-end; ga
 .material-active-filters > button > span { min-width:0; overflow-wrap:anywhere; text-align:left; }
 .material-active-filters .ui-icon { width:12px; height:12px; flex-shrink:0; }
 .material-active-filters > .material-clear-filters { padding:3px 0; border:0; background:transparent; color:var(--ink-text-muted); }
-.sidebar-basket-content .basket-controls { flex-wrap:nowrap; min-height:0; padding:0 12px 8px; }
-.sidebar-basket-content .basket-controls > .basket-paste { order:-1; flex:1 1 auto; min-width:0; }
-.sidebar-basket-content .basket-controls > .icon-button { flex-shrink:0; }
 .sidebar-basket-content .material-card-actions { flex-wrap:wrap; }
 @media(forced-colors:active){.material-status-segments .is-selected,.material-date-options .is-selected { outline:2px solid Highlight; }.material-filter-count { background:Highlight; color:HighlightText; }}

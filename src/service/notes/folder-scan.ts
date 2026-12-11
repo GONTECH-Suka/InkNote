@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { FolderImportIssue, FolderImportProgress } from '../../shared/folder-import';
 import { markdownFolderLinks, relativeAssetUrl, rewriteMarkdownImages } from '../../shared/markdown';
 import { BusinessError } from '../errors';
 import { hash } from '../storage/files';
+import { assetDirectory, imageMimeForPath, maxImageBytes } from '../../shared/images';
 
 export const maxNoteLength = 2_000_000;
 export const maxNoteBytes = maxNoteLength * 3 + 3;
-export const maxImageBytes = 20 * 1024 * 1024;
-export const imageExtension = /\.(png|jpe?g)$/i;
+export { maxImageBytes } from '../../shared/images';
 export const missingPath = (cause: unknown) => ['ENOENT', 'ENOTDIR'].includes((cause as NodeJS.ErrnoException).code ?? '');
 export const cancelled = () => new BusinessError('CANCELLED');
 export const pathKey = (path: string) => path.toLocaleLowerCase('en-US');
@@ -30,6 +30,8 @@ export type ScannedImage = Fingerprint & { width: number; height: number; mime: 
 export interface ScannedNote extends Fingerprint { images: Map<string, { relative?: string }> }
 export interface FolderScan { notes: ScannedNote[]; images: ScannedImage[]; issues: FolderImportIssue[]; issueCount: number; fingerprint: string }
 const run = promisify(execFile);
+
+export const importedImageScope = (ref: string) => assetDirectory(imageMimeForPath(ref));
 
 async function hiddenDirectories(root: string, signal: AbortSignal) {
   if (process.platform !== 'win32') return new Set<string>();
@@ -65,7 +67,9 @@ export function rewriteImportedNote(original: string, images: ScannedNote['image
   return bom + rewriteMarkdownImages(original.slice(bom.length), url => {
     const target = images.get(url);
     if (!target) return url;
-    return target.relative ? relativeAssetUrl(ref, `assets/${folder}/${target.relative}`) : `inknote-unavailable:${encodeURIComponent(url)}`;
+    return target.relative
+      ? relativeAssetUrl(ref, `${importedImageScope(target.relative)}/${folder}/${target.relative}`)
+      : `inknote-unavailable:${encodeURIComponent(url)}`;
   });
 }
 
@@ -152,7 +156,7 @@ export async function scanFolder(root: string, destination: string, validateImag
             if (!missingPath(cause) && !['EACCES', 'EPERM'].includes((cause as NodeJS.ErrnoException).code ?? '')) throw cause;
             add({ note: ref, reason: 'noteUnreadable' });
           }
-        } else if (entry.isFile() && (/\.md$/i.test(ref) || imageExtension.test(ref))) files.set(pathKey(ref), ref);
+        } else if (entry.isFile() && (/\.md$/i.test(ref) || imageMimeForPath(ref))) files.set(pathKey(ref), ref);
         else if (entry.isSymbolicLink()) files.set(pathKey(ref), null);
       }
     }
@@ -179,7 +183,7 @@ export async function scanFolder(root: string, destination: string, validateImag
     for (const url of links.images) {
       check();
       const candidate = relativeReference(ref, url);
-      if (!candidate || !imageExtension.test(candidate)) {
+      if (!candidate || !imageMimeForPath(candidate)) {
         add({ note: ref, reference: url, reason: candidate ? 'unsupportedImage' : 'outsideImage' });
         if (!/^(?:https?:|\/\/)/i.test(url)) imageRefs.set(url, {});
         continue;
@@ -194,7 +198,7 @@ export async function scanFolder(root: string, destination: string, validateImag
           const image = await readFolderSource(root, resolved, maxImageBytes);
           const rev = hash(image.bytes), cached = imageCache.get(resolved);
           const metadata = cached?.rev === rev ? cached : await validateImage(image.bytes);
-          if ((extname(resolved).toLowerCase() === '.png') !== (metadata.mime === 'image/png')) throw Error('IMAGE_FORMAT_UNSUPPORTED');
+          if (imageMimeForPath(resolved) !== metadata.mime) throw Error('IMAGE_FORMAT_UNSUPPORTED');
           images.set(resolved, { ...metadata, ref: resolved, rev, size: image.bytes.length, modified: image.modified });
         } catch (cause) {
           images.set(resolved, missingPath(cause) ? 'missingImage' : 'unsupportedImage');
